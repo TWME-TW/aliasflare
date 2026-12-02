@@ -48,7 +48,7 @@ import {
 	updateMailboxFlags,
 	type MailboxFolder,
 } from "./mailbox";
-import { mailboxComposePage, mailboxDetailPage, mailboxListPage } from "./mailbox-ui";
+import { DEFAULT_MAILBOX_PAGE_SIZE, mailboxComposePage, mailboxDetailPage, mailboxListPage } from "./mailbox-ui";
 import { listMailflareEmails, mailflareConfig, sendViaMailflare } from "./mailflare";
 import { buildMime, newMessageId } from "./mime";
 import { sendOutbound } from "./outbound";
@@ -730,7 +730,8 @@ app.get("/mailbox", async (c) => {
 	const folder: MailboxFolder | "all" = isMailboxFolder(rawFolder) ? rawFolder : "all";
 	const query = (c.req.query("q") ?? "").trim().slice(0, 200);
 	const pageNum = pageParam(c.req.query("page"), 1);
-	const perPage = 30;
+	const requestedSize = Number(c.req.query("per"));
+	const perPage = (ALIAS_PAGE_SIZES as readonly number[]).includes(requestedSize) ? requestedSize : DEFAULT_MAILBOX_PAGE_SIZE;
 	const stats = await folderStats(db);
 	const storageBackend = resolveStorageBackend(c.env, config, settings.mailboxStorageBackend);
 
@@ -785,6 +786,7 @@ app.get("/mailbox", async (c) => {
 			storageBackend,
 			query,
 			page: pageNum,
+			perPage,
 			lastPage,
 			total,
 			notice: noticeFrom(c),
