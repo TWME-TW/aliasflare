@@ -9,7 +9,10 @@ import type { Email } from "postal-mime";
 import type { Translate } from "./i18n";
 import { MAILBOX_FOLDERS, type MailboxFolder, type MailboxFolderStats, type MailboxMessage } from "./mailbox";
 import type { MailflareEmailSummary } from "./mailflare";
-import { noticeBox, page, type Notice } from "./ui";
+import { ALIAS_PAGE_SIZES, noticeBox, page, type Notice } from "./ui";
+
+/** Messages per page in the mailbox list when the URL does not choose one. */
+export const DEFAULT_MAILBOX_PAGE_SIZE = 50;
 
 type Html = HtmlEscapedString | Promise<HtmlEscapedString>;
 
@@ -48,13 +51,19 @@ export function mailboxListPage(
 		storageBackend: string;
 		query: string;
 		page: number;
+		perPage?: number;
 		lastPage: number;
 		total: number;
 		notice?: Notice;
 	},
 ): Html {
 	const { folder, source, messages, mailflareMessages, mailflareError, mailflareEnabled, stats, storageBackend, query, page: cur, lastPage, total, notice } = input;
-	const folderHref = (f: MailboxFolder | "all") => `/mailbox?folder=${encodeURIComponent(f)}${query ? `&q=${encodeURIComponent(query)}` : ""}`;
+	const perPage = input.perPage ?? DEFAULT_MAILBOX_PAGE_SIZE;
+	const listHref = (f: MailboxFolder | "all", changes: { page?: number; query?: string } = {}) => {
+		const q = changes.query ?? query;
+		return `/mailbox?folder=${encodeURIComponent(f)}${q ? `&q=${encodeURIComponent(q)}` : ""}${perPage !== DEFAULT_MAILBOX_PAGE_SIZE ? `&per=${perPage}` : ""}${changes.page && changes.page > 1 ? `&page=${changes.page}` : ""}`;
+	};
+	const folderHref = (f: MailboxFolder | "all") => listHref(f);
 	const totalNonTrash = stats.INBOX.total + stats.Skipped.total + stats.Failed.total + stats.Sent.total;
 	const unreadNonTrash = stats.INBOX.unread + stats.Skipped.unread + stats.Failed.unread + stats.Sent.unread;
 
@@ -97,6 +106,9 @@ ${mailflareMessages.map(
 	: html`<form class="toolbar" method="get" action="/mailbox" role="search">
 <input type="hidden" name="folder" value="${folder}" />
 <input type="search" name="q" value="${query}" placeholder="${t("mb.searchPlaceholder")}" aria-label="${t("dash.search")}" />
+<select name="per" aria-label="${t("dash.perPageLabel")}" data-autosubmit>
+${ALIAS_PAGE_SIZES.map((size) => html`<option value="${size}" ${perPage === size ? "selected" : ""}>${t("dash.perPage", { count: String(size) })}</option>`)}
+</select>
 <button>${t("dash.searchButton")}</button>
 ${folder === "Trash" || folder === "Skipped"
 	? html`<button type="submit" form="empty-folder-form" class="danger">${t("mb.emptyFolder")}</button>`
@@ -105,7 +117,7 @@ ${folder === "Trash" || folder === "Skipped"
 ${folder === "Trash" || folder === "Skipped"
 	? html`<form id="empty-folder-form" method="post" action="/mailbox/empty" data-confirm="${t("mb.confirmEmpty")}"><input type="hidden" name="folder" value="${folder}" /></form>`
 	: ""}
-<p class="muted">${t("activity.results", { count: String(total) })}${query ? html` · <a href="${folderHref(folder).replace(/&q=.*$/, "")}">${t("dash.clear")}</a>` : ""}</p>
+<p class="muted">${t("activity.results", { count: String(total) })}${query ? html` · <a href="${listHref(folder, { query: "" })}">${t("dash.clear")}</a>` : ""}</p>
 
 ${messages.length === 0
 	? html`<p class="muted mt12">${t("mb.empty")}</p>`
@@ -123,9 +135,9 @@ ${messages.map((msg) => {
 </tbody></table></div>
 ${lastPage > 1
 	? html`<nav class="pager" aria-label="${t("dash.pages")}">
-${cur > 1 ? html`<a class="pg" href="/mailbox?folder=${encodeURIComponent(folder)}&page=${cur - 1}${query ? `&q=${encodeURIComponent(query)}` : ""}">← ${t("dash.prev")}</a>` : html`<span class="pg" aria-disabled="true">← ${t("dash.prev")}</span>`}
+${cur > 1 ? html`<a class="pg" href="${listHref(folder, { page: cur - 1 })}">← ${t("dash.prev")}</a>` : html`<span class="pg" aria-disabled="true">← ${t("dash.prev")}</span>`}
 <span class="at">${cur} / ${lastPage}</span>
-${cur < lastPage ? html`<a class="pg" href="/mailbox?folder=${encodeURIComponent(folder)}&page=${cur + 1}${query ? `&q=${encodeURIComponent(query)}` : ""}">${t("dash.next")} →</a>` : html`<span class="pg" aria-disabled="true">${t("dash.next")} →</span>`}
+${cur < lastPage ? html`<a class="pg" href="${listHref(folder, { page: cur + 1 })}">${t("dash.next")} →</a>` : html`<span class="pg" aria-disabled="true">${t("dash.next")} →</span>`}
 </nav>`
 	: ""}`}`}
 </section>

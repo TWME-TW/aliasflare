@@ -308,6 +308,34 @@ describe("compose from a new address", () => {
 	});
 });
 
+describe("mailbox page size", () => {
+	it("lists 50 messages by default, honours ?per= from the allowed sizes, and keeps it in the links", async () => {
+		const cookie = await signIn(db);
+		await db.batch(
+			Array.from({ length: 60 }, (_, i) =>
+				db
+					.prepare("INSERT INTO mailbox_messages (id, folder, uid, subject, created_at, updated_at) VALUES (?, 'INBOX', ?, ?, ?, ?)")
+					.bind(`m${i}`, i + 1, `Subject ${i}`, 1000 + i, 1000 + i),
+			),
+		);
+		const list = async (qs: string) => (await (await app.fetch(new Request(`${ORIGIN}/mailbox?folder=INBOX${qs}`, { headers: { cookie } }), env)).text());
+		const rows = (page: string) => (page.match(/href="\/mailbox\/m\d+"/g) ?? []).length;
+
+		const def = await list("");
+		expect(rows(def)).toBe(50);
+		expect(def).toContain('<option value="50" selected>');
+		expect(def).toContain("&amp;page=2");
+
+		const small = await list("&per=25");
+		expect(rows(small)).toBe(25);
+		expect(small).toContain("&amp;per=25&amp;page=2");
+
+		expect(rows(await list("&per=100"))).toBe(60);
+		// A size that is not offered falls back to the default.
+		expect(rows(await list("&per=7"))).toBe(50);
+	});
+});
+
 describe("compose recipient search", () => {
 	it("suggests the people the aliases have mail with, newest first, with the alias each knows", async () => {
 		const cookie = await signIn(db);
