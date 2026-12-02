@@ -281,6 +281,33 @@ describe("dashboard Webmail UI, sandboxed HTML preview & compose", () => {
 	});
 });
 
+describe("compose from a new address", () => {
+	it("creates the alias on an alias domain, and refuses other domains and deleted aliases", async () => {
+		const cookie = await signIn(db);
+		await db
+			.prepare("INSERT INTO aliases (address, num_id, uid, forward_mode, forward_enabled, created_at, updated_at, deleted_at) VALUES ('gone@a.test', 1, 'u1', 'all', 1, 1, 1, 5)")
+			.run();
+		const post = (from: string) =>
+			app.fetch(
+				new Request(`${ORIGIN}/mailbox/compose`, {
+					method: "POST",
+					headers: { cookie, origin: ORIGIN, "content-type": "application/x-www-form-urlencoded" },
+					body: new URLSearchParams({ from, to: "friend@outside.test", subject: "Hi", text: "Body" }),
+				}),
+				env,
+			);
+		const count = async (address: string) => (await db.prepare("SELECT COUNT(*) AS n FROM aliases WHERE address = ?").bind(address).first<{ n: number }>())!.n;
+
+		await post("brand-new@other.test");
+		await post("gone@a.test");
+		expect(await count("brand-new@other.test")).toBe(0);
+		expect((await db.prepare("SELECT deleted_at FROM aliases WHERE address = 'gone@a.test'").first<{ deleted_at: number }>())!.deleted_at).toBe(5);
+
+		await post("Fresh@A.test");
+		expect(await count("fresh@a.test")).toBe(1);
+	});
+});
+
 describe("compose recipient search", () => {
 	it("suggests the people the aliases have mail with, newest first, with the alias each knows", async () => {
 		const cookie = await signIn(db);

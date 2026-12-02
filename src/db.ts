@@ -112,7 +112,7 @@ export async function ensureAlias(
 	db: D1Database,
 	address: string,
 	mailboxId: string,
-	defaults: { forwardEnabled: boolean },
+	defaults: { forwardEnabled: boolean; note?: string },
 	existing: AliasRow | null = null,
 ): Promise<AliasRow> {
 	const timestamp = now();
@@ -132,7 +132,7 @@ export async function ensureAlias(
 				defaults.forwardEnabled ? 1 : 0,
 				defaults.forwardEnabled ? "all" : "none",
 				null,
-				CATCH_ALL_NOTE,
+				defaults.note ?? CATCH_ALL_NOTE,
 				crypto.randomUUID(),
 				timestamp,
 				timestamp,
