@@ -55,7 +55,8 @@ export function normalizeS3Prefix(prefix: string): string {
 
 /** Validates an S3 endpoint URL (public https, optional port for self-hosted MinIO/Garage, never own hosts). */
 export function validS3Endpoint(value: string, blockedHosts: string[] = []): string | null {
-	const trimmed = value.trim().replace(/\/+$/, "");
+	let trimmed = value.trim();
+	while (trimmed.endsWith("/")) trimmed = trimmed.slice(0, -1);
 	if (!trimmed) return "";
 	let url: URL;
 	try {

@@ -30,7 +30,8 @@ import { ConfigError, DOMAIN_PATTERN, envOverrides, isWorkersPlan, loadConfig, m
 import { customValues, fillTemplate, isOutboundProvider, normalizeOutboundOptions, parseHeaderLines, SES_REGION, type OutboundOptions } from "./outbound";
 import { aliasDomainOfReverse, clashingDomain, contactReverseAddress, isOwnAddress } from "./domains";
 import { verifyWebhookSignature } from "./crypto";
-import { ensureContact, getAlias, isForwardMode, newId, now, setForwardMode, type AliasRow, type BlocklistRow, type ContactRow } from "./db";
+import { ensureAlias, ensureContact, getAlias, isForwardMode, newId, now, setForwardMode, type AliasRow, type BlocklistRow, type ContactRow } from "./db";
+import { getDomainRow } from "./domain-settings";
 import { cleanAttachment, cleanDisplayName, cleanSubjectLine, domainOf, extractEmail, hostnameOf, isPublicHost, MAX_NOTE_LENGTH, normalizeEmail, pageParam } from "./format";
 import { handleDirectInbound, handleInbound, resendMailboxMessage, type InboundEvent } from "./forward";
 import {
@@ -875,10 +876,18 @@ app.post("/mailbox/compose", async (c) => {
 	const toAddr = extractEmail(typeof form.to === "string" ? form.to : "");
 	const subject = cleanSubjectLine(typeof form.subject === "string" ? form.subject : "").slice(0, 500) || "(no subject)";
 	const text = typeof form.text === "string" ? form.text : "";
-	const alias = await getAlias(c.env.DB, fromAddr);
-	if (!alias || alias.deleted_at || !toAddr) return redirectWithNotice(c, "/mailbox/compose", "notice.mbSendFailed");
 	const config = c.get("config");
 	const settings = c.get("settings") ?? (await loadSettings(c.env.DB));
+	let alias = fromAddr ? await getAlias(c.env.DB, fromAddr) : null;
+	if (alias?.deleted_at || !toAddr || !fromAddr) return redirectWithNotice(c, "/mailbox/compose", "notice.mbSendFailed");
+	if (!alias) {
+		// A new From address on one of our alias domains creates that alias, then sends from it.
+		const domain = domainOf(fromAddr);
+		if (!settings.aliasDomains.includes(domain)) return redirectWithNotice(c, "/mailbox/compose", "notice.mbSendFailed");
+		const domainRow = await getDomainRow(c.env.DB, domain);
+		if (domainRow && domainRow.active === 0) return redirectWithNotice(c, "/mailbox/compose", "notice.mbSendFailed");
+		alias = await ensureAlias(c.env.DB, fromAddr, "", { forwardEnabled: settings.autoForwardNewAliases, note: "Created from compose" });
+	}
 	const displayName = cleanDisplayName(alias.name || settings.defaultFromName) ?? "";
 	const fromHeader = displayName ? { name: displayName, email: alias.address } : alias.address;
 	try {

@@ -161,7 +161,7 @@ function extractHeaderBlock(raw: Uint8Array): string {
 }
 
 function makeSnippet(text?: string | null, html?: string | null): string {
-	const source = text?.trim() || (html ? html.replace(/<style[\s\S]*?<\/style>/gi, " ").replace(/<script[\s\S]*?<\/script>/gi, " ").replace(/<[^>]+>/g, " ") : "");
+	const source = text?.trim() || (html ? html.replace(/<style\b[\s\S]*?<\/style[^>]*>/gi, " ").replace(/<script\b[\s\S]*?<\/script[^>]*>/gi, " ").replace(/<[^>]+>/g, " ") : "");
 	return source.replace(/\s+/g, " ").trim().slice(0, 300);
 }
 
