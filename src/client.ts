@@ -736,6 +736,12 @@ export const APP_SCRIPT = `(() => {
   // A click on a link to another page answers at once: the menu shows where you are going while the
   // next page loads, and a slow load shows a bar along the top.
   const root = document.documentElement;
+  const originalCurrent = [...document.querySelectorAll(".sidebar a[aria-current]")].map((a) => [a, a.getAttribute("aria-current") || "page"]);
+  const restoreNav = () => {
+    root.removeAttribute("data-navigating");
+    for (const a of document.querySelectorAll(".sidebar a[aria-current]")) a.removeAttribute("aria-current");
+    for (const [a, value] of originalCurrent) a.setAttribute("aria-current", value);
+  };
   const leaving = (link) => {
     root.setAttribute("data-navigating", "");
     const item = link && link.closest(".sidebar a");
@@ -757,7 +763,9 @@ export const APP_SCRIPT = `(() => {
   for (const form of document.querySelectorAll('form[method="get"], form:not([method])')) {
     form.addEventListener("submit", (event) => { if (!event.defaultPrevented && !form.hasAttribute("data-autosave")) leaving(null); });
   }
-  // Coming back with the Back button shows the page as it was left: take the bar away.
-  addEventListener("pageshow", (event) => { if (event.persisted) root.removeAttribute("data-navigating"); });
+  // Coming back with the Back button shows the page as it was left: take the bar away and put the
+  // sidebar highlight back on this page's item.
+  addEventListener("pagehide", (event) => { if (event.persisted) restoreNav(); });
+  addEventListener("pageshow", (event) => { if (event.persisted) restoreNav(); });
 })();
 `;

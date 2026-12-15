@@ -255,6 +255,85 @@ describe("moving between pages", () => {
 		expect(css).toMatch(/html\[data-navigating\] body::before \{[^}]*opacity:0;[^}]*nav-show 0s \.3s/);
 	});
 
+	it("restores the sidebar highlight and clears data-navigating on back/forward cache navigation", async () => {
+		const js = await (await app.fetch(new Request(`${ORIGIN}/assets/app.js`), env)).text();
+		class FakeElement {
+			attrs = new Map<string, string>();
+			href = "";
+			target = "";
+			constructor(public kind: "html" | "sidebar-link", init: { href?: string; ariaCurrent?: string } = {}) {
+				if (init.href) this.href = init.href;
+				if (init.ariaCurrent) this.attrs.set("aria-current", init.ariaCurrent);
+			}
+			getAttribute(name: string) { return this.attrs.get(name) ?? null; }
+			setAttribute(name: string, value: string) { this.attrs.set(name, value); }
+			removeAttribute(name: string) { this.attrs.delete(name); }
+			hasAttribute(name: string) { return this.attrs.has(name); }
+			closest(selector: string) {
+				if (this.kind === "sidebar-link" && (selector === "a[href]" || selector === ".sidebar a")) return this;
+				return null;
+			}
+		}
+		const root = new FakeElement("html");
+		const aliasesLink = new FakeElement("sidebar-link", { href: `${ORIGIN}/`, ariaCurrent: "page" });
+		const settingsLink = new FakeElement("sidebar-link", { href: `${ORIGIN}/settings` });
+		const sidebarLinks = [aliasesLink, settingsLink];
+		const docListeners = new Map<string, Array<(event: unknown) => void>>();
+		const winListeners = new Map<string, Array<(event: unknown) => void>>();
+		const add = (map: Map<string, Array<(event: unknown) => void>>) => (type: string, fn: (event: unknown) => void) => {
+			const list = map.get(type) ?? [];
+			list.push(fn);
+			map.set(type, list);
+		};
+		const doc = {
+			documentElement: root,
+			getElementById: () => null,
+			querySelector: () => null,
+			querySelectorAll: (selector: string) =>
+				selector === ".sidebar a[aria-current]" ? sidebarLinks.filter((a) => a.hasAttribute("aria-current")) : [],
+			addEventListener: add(docListeners),
+		};
+		const win = { addEventListener: add(winListeners) };
+		const run = new Function("window", "document", "location", "Element", "addEventListener", "sessionStorage", js);
+		run(win, doc, { href: `${ORIGIN}/`, origin: ORIGIN, pathname: "/", search: "" }, FakeElement, win.addEventListener, {
+			getItem: () => null,
+			setItem: () => {},
+			removeItem: () => {},
+		});
+
+		const click = (target: FakeElement) => {
+			for (const fn of docListeners.get("click") ?? []) fn({ target, button: 0, defaultPrevented: false });
+		};
+		const fire = (type: string, event: unknown) => {
+			for (const fn of winListeners.get(type) ?? []) fn(event);
+		};
+
+		// Clicking Settings immediately moves the sidebar highlight while the next page loads.
+		click(settingsLink);
+		expect(root.hasAttribute("data-navigating")).toBe(true);
+		expect(aliasesLink.getAttribute("aria-current")).toBeNull();
+		expect(settingsLink.getAttribute("aria-current")).toBe("page");
+
+		// A non-persisted pageshow must not disturb an in-flight navigation.
+		fire("pageshow", { persisted: false });
+		expect(root.hasAttribute("data-navigating")).toBe(true);
+		expect(settingsLink.getAttribute("aria-current")).toBe("page");
+
+		// Returning via Back button (bfcache) restores the original sidebar highlight and clears data-navigating.
+		fire("pageshow", { persisted: true });
+		expect(root.hasAttribute("data-navigating")).toBe(false);
+		expect(aliasesLink.getAttribute("aria-current")).toBe("page");
+		expect(settingsLink.getAttribute("aria-current")).toBeNull();
+
+		// Entering bfcache (persisted pagehide) also leaves the cached DOM clean.
+		click(settingsLink);
+		expect(settingsLink.getAttribute("aria-current")).toBe("page");
+		fire("pagehide", { persisted: true });
+		expect(root.hasAttribute("data-navigating")).toBe(false);
+		expect(aliasesLink.getAttribute("aria-current")).toBe("page");
+		expect(settingsLink.getAttribute("aria-current")).toBeNull();
+	});
+
 	it("reads the configuration, settings and session in one round trip", async () => {
 		let batches = 0;
 		let others = 0;
