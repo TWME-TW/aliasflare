@@ -32,7 +32,7 @@ import { aliasDomainOfReverse, clashingDomain, contactReverseAddress, isOwnAddre
 import { verifyWebhookSignature } from "./crypto";
 import { ensureAlias, ensureContact, getAlias, isForwardMode, newId, now, setForwardMode, type AliasRow, type BlocklistRow, type ContactRow } from "./db";
 import { getDomainRow } from "./domain-settings";
-import { cleanAttachment, cleanDisplayName, cleanSubjectLine, domainOf, extractEmail, hostnameOf, isPublicHost, MAX_NOTE_LENGTH, normalizeEmail, pageParam } from "./format";
+import { parseInlineSend, cleanAttachment, cleanDisplayName, cleanSubjectLine, domainOf, extractEmail, hostnameOf, isPublicHost, MAX_NOTE_LENGTH, normalizeEmail, pageParam } from "./format";
 import { handleDirectInbound, handleInbound, resendMailboxMessage, type InboundEvent } from "./forward";
 import {
 	deleteMailboxMessage,
@@ -2464,6 +2464,13 @@ export default {
 		if (!settings.aliasDomains.includes(domain)) {
 			if (aliasDomainOfReverse(domain)) await handleReverseAliasMail(message, env, config, settings);
 			else message.setReject("This address does not exist");
+			return;
+		}
+		// addy.io-style inline send: alias+recipient=domain.com@alias-domain, from the owner only.
+		const inline = known ? null : parseInlineSend(address);
+		if (inline) {
+			const aliasAddress = `${inline.aliasLocal}@${domain}`;
+			await handleReverseAliasMail(message, env, config, settings, { aliasAddress, recipient: inline.recipient });
 			return;
 		}
 		const outcome = await handleDirectInbound(message, env, config, { settings, known });

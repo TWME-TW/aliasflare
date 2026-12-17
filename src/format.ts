@@ -313,3 +313,37 @@ export function ensureAngle(id: string | null | undefined): string | null {
 	const wrapped = trimmed.startsWith("<") ? trimmed : `<${trimmed}>`;
 	return /^<[\x21-\x3b\x3d\x3f-\x7e]{1,250}>$/.test(wrapped) ? wrapped : null;
 }
+
+/**
+ * An inline send address, as addy.io has them: `alias+recipient=domain.com@alias-domain`.
+ * Mail the owner sends to it goes out from `alias@alias-domain` to `recipient@domain.com`,
+ * creating the alias if it is new on an alias domain, with no reverse alias created beforehand.
+ * Null for any other address.
+ */
+export function parseInlineSend(address: string): { aliasLocal: string; recipient: string } | null {
+	const trimmed = address.trim().toLowerCase();
+	if (!trimmed || /\s/.test(trimmed)) return null;
+	const at = trimmed.indexOf("@");
+	if (at <= 0 || at !== trimmed.lastIndexOf("@")) return null;
+	const local = trimmed.slice(0, at);
+	const plus = local.indexOf("+");
+	if (plus <= 0) return null;
+	const aliasLocal = local.slice(0, plus);
+	if (aliasLocal.includes("=")) return null;
+	const encoded = local.slice(plus + 1);
+	const eq = encoded.indexOf("=");
+	if (eq <= 0 || eq !== encoded.lastIndexOf("=")) return null;
+	const recipientLocal = encoded.slice(0, eq);
+	const recipientDomain = encoded.slice(eq + 1);
+	if (
+		!recipientLocal ||
+		!recipientDomain ||
+		!recipientDomain.includes(".") ||
+		recipientDomain.startsWith(".") ||
+		recipientDomain.endsWith(".") ||
+		recipientDomain.includes("..")
+	) {
+		return null;
+	}
+	return { aliasLocal, recipient: `${recipientLocal}@${recipientDomain}` };
+}
