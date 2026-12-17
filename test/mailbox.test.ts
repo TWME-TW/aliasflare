@@ -401,3 +401,37 @@ describe("emptying a large folder", () => {
 		expect(prepared.mock.calls.length).toBeLessThan(40);
 	});
 });
+
+describe("mailbox layout with long URLs", () => {
+	it("constrains the subject column, snippet, and detail header without inline styles", async () => {
+		const cookie = await signIn(db);
+		const longUrl = `https://track.example.com/click?token=${"a".repeat(160)}`;
+		await db
+			.prepare(
+				"INSERT INTO mailbox_messages (id, folder, uid, alias_address, from_address, subject, snippet, reason_detail, created_at, updated_at) VALUES ('m_url', 'Failed', 1, 'shop@a.test', 'noreply@track.example.com', ?, ?, ?, 1000, 1000)",
+			)
+			.bind(`Check ${longUrl}`, `Open ${longUrl}`, `550 see ${longUrl}`)
+			.run();
+
+		const listHtml = await (await app.fetch(new Request(`${ORIGIN}/mailbox`, { headers: { cookie } }), env)).text();
+		expect(listHtml).toContain('<table class="rt mailbox mt12">');
+		expect(listHtml).toContain('<td class="mb-subject"');
+		expect(listHtml).toContain('<div class="mb-subj">');
+		expect(listHtml).toContain('class="mb-subj-link"');
+		expect(listHtml).toContain('class="pill mb-reason bad"');
+		expect(listHtml).toContain('<div class="muted mb-snippet">');
+		expect(listHtml).not.toMatch(/<style|style="/);
+
+		const detailHtml = await (await app.fetch(new Request(`${ORIGIN}/mailbox/m_url`, { headers: { cookie } }), env)).text();
+		expect(detailHtml).toContain('<h2 class="mb-detail-subject">');
+		expect(detailHtml).toContain('<p class="help mb-detail-meta">');
+		expect(detailHtml).toContain('<p class="muted mb-detail-snippet">');
+		expect(detailHtml).not.toMatch(/<style|style="/);
+
+		const css = await (await app.fetch(new Request(`${ORIGIN}/assets/app.css`), env)).text();
+		expect(css).toContain("table.mailbox { table-layout:fixed; width:100%; }");
+		expect(css).toContain(".mb-snippet { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; max-width:100%; }");
+		expect(css).toContain(".mb-subj-link { min-width:0; max-width:100%; overflow-wrap:anywhere;");
+		expect(css).toContain("table.rt.mailbox td.mb-subject > .mb-subj");
+	});
+});

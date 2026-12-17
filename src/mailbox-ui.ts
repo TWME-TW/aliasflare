@@ -93,13 +93,13 @@ ${source === "mailflare"
 	? html`${mailflareError ? html`<p class="notice bad">${mailflareError}</p>` : ""}
 ${!mailflareMessages?.length
 	? html`<p class="muted mt12">${t("mb.empty")}</p>`
-	: html`<div class="table-wrap"><table class="rt mt12"><thead><tr><th>${t("mb.colFrom")}</th><th>${t("mb.colSubject")}</th><th>${t("mb.colTo")}</th><th>${t("dash.colWhen")}</th></tr></thead><tbody>
+	: html`<div class="table-wrap"><table class="rt mailbox mailflare mt12"><thead><tr><th class="mb-from">${t("mb.colFrom")}</th><th class="mb-subject">${t("mb.colSubject")}</th><th class="mb-to">${t("mb.colTo")}</th><th class="mb-when">${t("dash.colWhen")}</th></tr></thead><tbody>
 ${mailflareMessages.map(
 	(m) => html`<tr>
-<td data-label="${t("mb.colFrom")}">${m.from || "—"}</td>
-<td data-label="${t("mb.colSubject")}"><b>${m.subject}</b><div class="muted">${m.preview}</div></td>
-<td data-label="${t("mb.colTo")}"><code>${m.to}</code></td>
-<td data-label="${t("dash.colWhen")}">${m.receivedAt.slice(0, 16).replace("T", " ")}</td>
+<td class="mb-from" data-label="${t("mb.colFrom")}">${m.from || "—"}</td>
+<td class="mb-subject" data-label="${t("mb.colSubject")}"><div class="mb-subj"><div class="mb-subj-head"><b class="mb-subj-link">${m.subject}</b></div>${m.preview ? html`<div class="muted mb-snippet">${m.preview.slice(0, 160)}</div>` : ""}</div></td>
+<td class="mb-to" data-label="${t("mb.colTo")}"><code>${m.to}</code></td>
+<td class="mb-when" data-label="${t("dash.colWhen")}">${m.receivedAt.slice(0, 16).replace("T", " ")}</td>
 </tr>`,
 )}
 </tbody></table></div>`}`
@@ -121,15 +121,15 @@ ${folder === "Trash" || folder === "Skipped"
 
 ${messages.length === 0
 	? html`<p class="muted mt12">${t("mb.empty")}</p>`
-	: html`<div class="table-wrap"><table class="rt mt12"><thead><tr><th>${t("mb.colFrom")}</th><th>${t("mb.colSubject")}</th><th>${t("mb.colAlias")}</th><th>${t("mb.colFolder")}</th><th>${t("dash.colWhen")}</th></tr></thead><tbody>
+	: html`<div class="table-wrap"><table class="rt mailbox mt12"><thead><tr><th class="mb-from">${t("mb.colFrom")}</th><th class="mb-subject">${t("mb.colSubject")}</th><th class="mb-alias">${t("mb.colAlias")}</th><th class="mb-folder">${t("mb.colFolder")}</th><th class="mb-when">${t("dash.colWhen")}</th></tr></thead><tbody>
 ${messages.map((msg) => {
 	const unread = !msg.flags.includes("\\Seen");
 	return html`<tr>
-<td data-label="${t("mb.colFrom")}">${unread ? html`<b>${msg.from_name || msg.from_address || "—"}</b>` : (msg.from_name || msg.from_address || "—")}</td>
-<td data-label="${t("mb.colSubject")}"><a href="/mailbox/${encodeURIComponent(msg.id)}">${unread ? html`<b>${msg.subject}</b>` : msg.subject}</a>${msg.reason_detail ? html` <span class="pill ${msg.folder === "Failed" ? "bad" : ""}">${msg.reason_detail.slice(0, 80)}</span>` : ""}${msg.snippet ? html`<div class="muted">${msg.snippet.slice(0, 120)}</div>` : ""}</td>
-<td data-label="${t("mb.colAlias")}">${msg.alias_address ? html`<code>${msg.alias_address}</code>` : "—"}</td>
-<td data-label="${t("mb.colFolder")}"><span class="pill">${t(`mb.folder.${msg.folder}`)}</span></td>
-<td data-label="${t("dash.colWhen")}">${fmtTime(msg.created_at, t.locale)}</td>
+<td class="mb-from" data-label="${t("mb.colFrom")}">${unread ? html`<b>${msg.from_name || msg.from_address || "—"}</b>` : (msg.from_name || msg.from_address || "—")}</td>
+<td class="mb-subject" data-label="${t("mb.colSubject")}"><div class="mb-subj"><div class="mb-subj-head"><a class="mb-subj-link" href="/mailbox/${encodeURIComponent(msg.id)}">${unread ? html`<b>${msg.subject}</b>` : msg.subject}</a>${msg.reason_detail ? html`<span class="pill mb-reason ${msg.folder === "Failed" ? "bad" : ""}" title="${msg.reason_detail}">${msg.reason_detail.slice(0, 80)}</span>` : ""}</div>${msg.snippet ? html`<div class="muted mb-snippet">${msg.snippet.slice(0, 120)}</div>` : ""}</div></td>
+<td class="mb-alias" data-label="${t("mb.colAlias")}">${msg.alias_address ? html`<code>${msg.alias_address}</code>` : "—"}</td>
+<td class="mb-folder" data-label="${t("mb.colFolder")}"><span class="pill">${t(`mb.folder.${msg.folder}`)}</span></td>
+<td class="mb-when" data-label="${t("dash.colWhen")}">${fmtTime(msg.created_at, t.locale)}</td>
 </tr>`;
 })}
 </tbody></table></div>
@@ -170,8 +170,8 @@ export function mailboxDetailPage(
 <p class="m0"><a href="/mailbox?folder=${encodeURIComponent(message.folder)}"><span class="arrow" aria-hidden="true">←</span> ${t("mb.title")}</a></p>
 ${noticeBox(notice)}
 <section>
-<h2>${message.subject}</h2>
-<p class="help">
+<h2 class="mb-detail-subject">${message.subject}</h2>
+<p class="help mb-detail-meta">
 <b>${t("mb.colFrom")}:</b> <code>${message.from_name ? `${message.from_name} <${message.from_address}>` : message.from_address || "—"}</code> ·
 <b>${t("mb.colTo")}:</b> <code>${message.to_address || "—"}</code> ·
 <b>${t("dash.colWhen")}:</b> ${fmtTime(message.created_at, t.locale)} ·
@@ -210,7 +210,7 @@ ${parsed?.html
 ${parsed?.text
 	? html`<details ${parsed?.html ? "" : "open"}><summary>${t("mb.plainText")}</summary><pre class="mono mb-pre">${parsed.text}</pre></details>`
 	: !parsed?.html
-		? html`<p class="muted">${message.snippet || t("mb.headersOnly")}</p>${message.raw_headers ? html`<pre class="mono mb-pre">${message.raw_headers}</pre>` : ""}`
+		? html`<p class="muted mb-detail-snippet">${message.snippet || t("mb.headersOnly")}</p>${message.raw_headers ? html`<pre class="mono mb-pre">${message.raw_headers}</pre>` : ""}`
 		: ""}
 </section>
 </main>`,
