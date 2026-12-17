@@ -336,7 +336,7 @@ function noticeFrom(c: C): Notice | undefined {
 	const key = c.req.query("notice");
 	if (!isNoticeKey(key)) return undefined;
 	const params: Record<string, string> = {};
-	for (const [name, value] of Object.entries(c.req.query())) if (name.startsWith("n.")) params[name.slice(2)] = value.slice(0, 200);
+	for (const [name, value] of Object.entries(c.req.query())) if (value !== undefined && name.startsWith("n.")) params[name.slice(2)] = value.slice(0, 200);
 	// Values come from this site's redirects. A link from elsewhere (Sec-Fetch-Site is
 	// cross-site or none) could put its own words into them, so such a notice is not shown.
 	if (Object.keys(params).length && c.req.header("Sec-Fetch-Site") !== "same-origin") return undefined;
