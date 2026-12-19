@@ -33,7 +33,7 @@ import { verifyWebhookSignature } from "./crypto";
 import { ensureAlias, ensureContact, getAlias, isForwardMode, newId, now, setForwardMode, type AliasRow, type BlocklistRow, type ContactRow } from "./db";
 import { getDomainRow } from "./domain-settings";
 import { parseInlineSend, cleanAttachment, cleanDisplayName, cleanSubjectLine, domainOf, extractEmail, hostnameOf, isPublicHost, MAX_NOTE_LENGTH, normalizeEmail, pageParam } from "./format";
-import { handleDirectInbound, handleInbound, resendMailboxMessage, type InboundEvent } from "./forward";
+import { dmarcVerifiedSender, handleDirectInbound, handleInbound, resendMailboxMessage, type InboundEvent } from "./forward";
 import {
 	deleteMailboxMessage,
 	emptyMailboxFolder,
@@ -2467,27 +2467,25 @@ export default {
 			return;
 		}
 		// addy.io-style inline send: alias+recipient=domain.com@alias-domain, from the owner only.
-		// Route to inline send only when the sender matches a known owner/destination address so
-		// external mail to +extension subaddresses (e.g. shop+ref=store.com@domain) still forwards.
+		// Only a sender that passed DMARC and is a known destination gets there. Everyone else's mail is
+		// handled like any other, so mail to +extension addresses (shop+ref=store.com@domain) still
+		// forwards, and a forged From cannot tell from the answer whether it named the owner's mailbox.
 		const inline = known ? null : parseInlineSend(address);
-		if (inline) {
-			const headerFrom = extractEmail(message.headers?.get("From"));
-			const envelopeFrom = extractEmail(message.from);
-			if (headerFrom || envelopeFrom) {
-				const aliasAddress = `${inline.aliasLocal}@${domain}`;
-				const ownerCandidates = await listKnownDestinationEmails(db, settings);
-				const [domainRow, baseContact] = await db.batch<Record<string, unknown>>([
-					db.prepare("SELECT default_recipient FROM domains WHERE domain = ?").bind(domain),
-					db.prepare("SELECT destination FROM contacts WHERE alias_address = ? AND email = ?").bind(aliasAddress, inline.recipient),
-				]);
-				const domainDefault = (domainRow?.results?.[0] as { default_recipient?: string | null } | undefined)?.default_recipient;
-				const contactDest = (baseContact?.results?.[0] as { destination?: string | null } | undefined)?.destination;
-				if (domainDefault) ownerCandidates.add(normalizeEmail(domainDefault));
-				if (contactDest) ownerCandidates.add(normalizeEmail(contactDest));
-				if ((headerFrom && ownerCandidates.has(headerFrom)) || (envelopeFrom && ownerCandidates.has(envelopeFrom))) {
-					await handleReverseAliasMail(message, env, config, settings, { aliasAddress, recipient: inline.recipient });
-					return;
-				}
+		const sender = inline ? dmarcVerifiedSender(message.headers) : null;
+		if (inline && sender) {
+			const aliasAddress = `${inline.aliasLocal}@${domain}`;
+			const ownerCandidates = await listKnownDestinationEmails(db, settings);
+			const [domainRow, baseContact] = await db.batch<Record<string, unknown>>([
+				db.prepare("SELECT default_recipient FROM domains WHERE domain = ?").bind(domain),
+				db.prepare("SELECT destination FROM contacts WHERE alias_address = ? AND email = ?").bind(aliasAddress, inline.recipient),
+			]);
+			const domainDefault = (domainRow?.results?.[0] as { default_recipient?: string | null } | undefined)?.default_recipient;
+			const contactDest = (baseContact?.results?.[0] as { destination?: string | null } | undefined)?.destination;
+			if (domainDefault) ownerCandidates.add(normalizeEmail(domainDefault));
+			if (contactDest) ownerCandidates.add(normalizeEmail(contactDest));
+			if (ownerCandidates.has(sender)) {
+				await handleReverseAliasMail(message, env, config, settings, { aliasAddress, recipient: inline.recipient });
+				return;
 			}
 		}
 		const outcome = await handleDirectInbound(message, env, config, { settings, known });

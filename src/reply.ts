@@ -237,14 +237,14 @@ function isAutoReply(headers: { key: string; value: string }[]): boolean {
 	});
 }
 
+/** A send addressed inline (`alias+recipient=domain@alias-domain`): the alias it goes out from and who it goes to. */
+export type InlineSend = { aliasAddress: string; recipient: string };
+
 /**
  * Handles mail to a reverse alias: the user's reply (or new message) to a correspondent.
  * It must come from the alias's destination address with a DMARC pass, and is sent
  * as the alias (through Mailflare or Email Sending) so the correspondent never sees the real address.
  */
-/** A send addressed inline (`alias+recipient=domain@alias-domain`): the alias it goes out from and who it goes to. */
-export type InlineSend = { aliasAddress: string; recipient: string };
-
 export async function handleReverseAliasMail(message: ForwardableEmailMessage, env: Env, config: AppConfig, preloaded?: Settings, inline?: InlineSend): Promise<void> {
 	const db = env.DB;
 	const recipient = normalizeEmail(message.to);
@@ -363,7 +363,9 @@ export async function handleReverseAliasMail(message: ForwardableEmailMessage, e
 	}
 	// Drop automatic replies silently (no bounce, per RFC 3834) to prevent vacation/auto-responder loops.
 	const incomingAutoReply = isAutoReply(headerOnly?.headers ?? []);
-	const automatic = automaticReason(headerOnly?.headers, settings.sendAutoReplies);
+	// Never through an inline address, which anyone can make up: a stranger could write to the owner's
+	// mailbox from one, and its out-of-office reply would be sent on to them, proving whose alias domain it is.
+	const automatic = automaticReason(headerOnly?.headers, settings.sendAutoReplies && !inlineTarget);
 	if (automatic) {
 		await recordEvent(db, { kind: "reply", contactId: contact.id || null, aliasAddress: contact.alias_address, status: "rejected", detail: automatic });
 		return;

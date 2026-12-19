@@ -45,11 +45,18 @@ const run = async (raw: string, target = alias, to = ADDRESS) => {
 
 const deliverEmail = async (to: string, from: string, raw: string, fromHeader = from) => {
 	let rejected: string | null = null;
+	const authResults = raw.match(/^Authentication-Results: (.*)$/im)?.[1]?.trim();
 	await worker.email!(
 		{
 			to,
 			from,
-			headers: new Headers({ From: fromHeader, To: to, Subject: "Hello", Date: "Sat, 19 Dec 2026 00:00:00 +0000" }),
+			headers: new Headers({
+				From: fromHeader,
+				To: to,
+				Subject: "Hello",
+				Date: "Sat, 19 Dec 2026 00:00:00 +0000",
+				...(authResults ? { "Authentication-Results": authResults } : {}),
+			}),
 			raw: new Response(raw).body,
 			rawSize: raw.length,
 			setReject: (why: string) => void (rejected = why),
@@ -267,13 +274,43 @@ describe("email() handler inline send routing", () => {
 		expect(JSON.stringify(sent[0]!.to)).toContain("me@home.test");
 	});
 
-	it("rejects spoofed owner From without DMARC pass and writes nothing to D1", async () => {
-		const freshTo = "fresh+bob=store.test@a.test";
-		const rejected = await deliverEmail(freshTo, "spoof@evil.test", mail("me@home.test", "evil.test", freshTo), "me@home.test");
-		expect(rejected).toMatch(/owner/i);
+	it.each([true, false])("answers a forged From alike whether or not it names the owner's mailbox (catch-all %s)", async (catchAll) => {
+		await saveSettings(db, { ...(await loadSettings(db)), createAliasesFromMail: catchAll });
+		const outcomes: unknown[] = [];
+		for (const [index, [from, envelope, dmarcDomain]] of [
+			["guess@home.test", "spoof@evil.test", "evil.test"],
+			["me@home.test", "spoof@evil.test", "evil.test"],
+			["spoof@evil.test", "me@home.test", "evil.test"],
+		].entries()) {
+			sent = [];
+			const to = `fresh${index}+bob=store.test@a.test`;
+			const rejected = await deliverEmail(to, envelope!, mail(from!, dmarcDomain!, to), from);
+			// Never sent on to bob: at most forwarded to the owner, like any other mail.
+			expect(JSON.stringify(sent.map((message) => message.to))).not.toContain("bob@store.test");
+			expect(await db.prepare("SELECT address FROM aliases WHERE address = ?").bind(`fresh${index}@a.test`).first()).toBeNull();
+			outcomes.push({ rejected, sent: sent.length });
+		}
+		expect(outcomes[0]).toEqual(catchAll ? { rejected: null, sent: 1 } : { rejected: "This address does not exist", sent: 0 });
+		expect(outcomes[1]).toEqual(outcomes[0]);
+		expect(outcomes[2]).toEqual(outcomes[0]);
+	});
+
+	it("trusts only Cloudflare's own Authentication-Results, the first one", async () => {
+		const to = "shop+bob=store.test@a.test";
+		const raw = mail("me@home.test", "home.test", to).replace(
+			/^Authentication-Results: (.*)\r\n/,
+			"Authentication-Results: mx.cloudflare.net; dmarc=fail header.from=home.test, $1\r\n",
+		);
+		await deliverEmail(to, "me@home.test", raw);
+		expect(JSON.stringify(sent.map((message) => message.to))).not.toContain("bob@store.test");
+	});
+
+	it("never sends an automatic reply through an inline address, even when automatic replies are on", async () => {
+		await saveSettings(db, { ...(await loadSettings(db)), sendAutoReplies: true });
+		const to = "fresh+bob=store.test@a.test";
+		const raw = mail("me@home.test", "home.test", to).replace("Subject:", "Auto-Submitted: auto-replied\r\nSubject:");
+		expect(await deliverEmail(to, "me@home.test", raw)).toBeNull();
 		expect(sent).toHaveLength(0);
 		expect(await db.prepare("SELECT address FROM aliases WHERE address = 'fresh@a.test'").first()).toBeNull();
-		expect(await db.prepare("SELECT COUNT(*) AS n FROM contacts").first()).toEqual({ n: 0 });
-		expect(await db.prepare("SELECT COUNT(*) AS n FROM events").first()).toEqual({ n: 0 });
 	});
 });
