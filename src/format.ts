@@ -326,24 +326,20 @@ export function parseInlineSend(address: string): { aliasLocal: string; recipien
 	const at = trimmed.indexOf("@");
 	if (at <= 0 || at !== trimmed.lastIndexOf("@")) return null;
 	const local = trimmed.slice(0, at);
+	const domain = trimmed.slice(at + 1);
 	const plus = local.indexOf("+");
 	if (plus <= 0) return null;
 	const aliasLocal = local.slice(0, plus);
-	if (aliasLocal.includes("=")) return null;
+	if (aliasLocal.includes("=") || aliasLocal.length > 64) return null;
+	// Both the alias address and the decoded recipient must be valid plain addresses.
+	if (!parseBareEmail(`${aliasLocal}@${domain}`)) return null;
 	const encoded = local.slice(plus + 1);
 	const eq = encoded.indexOf("=");
 	if (eq <= 0 || eq !== encoded.lastIndexOf("=")) return null;
 	const recipientLocal = encoded.slice(0, eq);
 	const recipientDomain = encoded.slice(eq + 1);
-	if (
-		!recipientLocal ||
-		!recipientDomain ||
-		!recipientDomain.includes(".") ||
-		recipientDomain.startsWith(".") ||
-		recipientDomain.endsWith(".") ||
-		recipientDomain.includes("..")
-	) {
-		return null;
-	}
-	return { aliasLocal, recipient: `${recipientLocal}@${recipientDomain}` };
+	if (recipientLocal.length > 64) return null;
+	const recipient = parseBareEmail(`${recipientLocal}@${recipientDomain}`);
+	if (!recipient) return null;
+	return { aliasLocal, recipient };
 }

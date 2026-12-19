@@ -9,6 +9,7 @@ import {
 	extractEmail,
 	findAddressesOnDomain,
 	normalizeEmail,
+	parseBareEmail,
 	parseMessageIds,
 	replaceAddresses,
 	reverseAddress,
@@ -247,19 +248,27 @@ export type InlineSend = { aliasAddress: string; recipient: string };
 export async function handleReverseAliasMail(message: ForwardableEmailMessage, env: Env, config: AppConfig, preloaded?: Settings, inline?: InlineSend): Promise<void> {
 	const db = env.DB;
 	const recipient = normalizeEmail(message.to);
-	const aliasDomain = inline ? domainOf(inline.aliasAddress) : aliasDomainOfReverse(domainOf(recipient));
-	const reverseDomain = inline ? reverseDomainFor(domainOf(inline.aliasAddress)) : domainOf(recipient);
+	const normalizedInline = inline
+		? { aliasAddress: parseBareEmail(inline.aliasAddress), recipient: parseBareEmail(inline.recipient) }
+		: null;
+	if (inline && (!normalizedInline?.aliasAddress || !normalizedInline.recipient)) {
+		message.setReject("This address does not exist");
+		return;
+	}
+	const inlineTarget = normalizedInline ? { aliasAddress: normalizedInline.aliasAddress!, recipient: normalizedInline.recipient! } : undefined;
+	const aliasDomain = inlineTarget ? domainOf(inlineTarget.aliasAddress) : aliasDomainOfReverse(domainOf(recipient));
+	const reverseDomain = inlineTarget ? reverseDomainFor(domainOf(inlineTarget.aliasAddress)) : domainOf(recipient);
 	if (!aliasDomain) {
 		message.setReject("This address does not exist");
 		return;
 	}
 	let contact: ContactRow | null;
-	if (inline) {
+	if (inlineTarget) {
 		// An existing contact keeps its history. A new one is only written after the sender
-		// is proven to be the alias owner (below), so a stranger cannot create contacts.
+		// is proven to be the alias owner and all checks pass, so a stranger cannot create contacts.
 		contact =
-			(await db.prepare("SELECT * FROM contacts WHERE alias_address = ? AND email = ?").bind(inline.aliasAddress, inline.recipient).first<ContactRow>()) ??
-			({ id: "", alias_address: inline.aliasAddress, email: inline.recipient, name: null, reverse_local: "", blocked: 0, destination: null, forward_count: 0, reply_count: 0, last_forward_at: null, last_reply_at: null } as ContactRow);
+			(await db.prepare("SELECT * FROM contacts WHERE alias_address = ? AND email = ?").bind(inlineTarget.aliasAddress, inlineTarget.recipient).first<ContactRow>()) ??
+			({ id: "", alias_address: inlineTarget.aliasAddress, email: inlineTarget.recipient, name: null, reverse_local: "", blocked: 0, destination: null, forward_count: 0, reply_count: 0, last_forward_at: null, last_reply_at: null } as ContactRow);
 	} else {
 		const reverseLocal = reverseLocalOf(recipient);
 		contact = reverseLocal ? await getContactByReverseLocal(db, reverseLocal) : null;
@@ -271,7 +280,7 @@ export async function handleReverseAliasMail(message: ForwardableEmailMessage, e
 		return;
 	}
 	let alias = await getAlias(db, contact.alias_address);
-	if (alias?.deleted_at || (!alias && !inline)) {
+	if (alias?.deleted_at || (!alias && !inlineTarget)) {
 		message.setReject("This address does not exist");
 		return;
 	}
@@ -281,16 +290,19 @@ export async function handleReverseAliasMail(message: ForwardableEmailMessage, e
 		return;
 	}
 	const domainRow = await getDomainRow(db, aliasDomain);
-	if (domainRow && domainRow.active === 0) {
-		await recordEvent(db, { kind: "reply", contactId: contact.id || null, aliasAddress: contact.alias_address, status: "rejected", detail: "Not sent: this domain is deactivated" });
+	// For existing reverse aliases (which carry an unguessable token), deactivated domains fail fast.
+	// For inline sends, verify the owner + DMARC first so strangers neither learn domain status nor write events.
+	if (!inlineTarget && domainRow && domainRow.active === 0) {
+		await recordEvent(db, { kind: "reply", contactId: contact.id, aliasAddress: contact.alias_address, status: "rejected", detail: "Not sent: this domain is deactivated" });
 		message.setReject("Not sent: this domain is deactivated");
 		return;
 	}
 	// The owner writes from one of the alias's destination addresses (or contact.destination / rule target unless attached_recipients_only).
+	const attachedOnly = alias ? !!alias.attached_recipients_only : !!domainRow?.default_attached_recipients_only;
 	const knownDestinations = await listKnownDestinationEmails(db, settings);
 	const attachedTargets = await effectiveAliasDestinations(db, alias ?? { address: contact.alias_address, destination: null }, settings, domainRow?.default_recipient);
-	const ruleOwners = alias?.attached_recipients_only ? [] : (await ruleForwardAddresses(db)).filter((address) => knownDestinations.has(normalizeEmail(address)));
-	const owners = [...new Set([...attachedTargets, ...(alias?.attached_recipients_only ? [] : [contact.destination]), ...ruleOwners].filter((value): value is string => !!value))];
+	const ruleOwners = attachedOnly ? [] : (await ruleForwardAddresses(db)).filter((address) => knownDestinations.has(normalizeEmail(address)));
+	const owners = [...new Set([...attachedTargets, ...(attachedOnly ? [] : [contact.destination]), ...ruleOwners].filter((value): value is string => !!value))];
 
 	// A reply always has to be rewritten (it goes out as the alias), so on the Free plan, with
 	// 10 ms of CPU, a large one is refused with a clear reason rather than cut off midway.
@@ -299,7 +311,9 @@ export async function handleReverseAliasMail(message: ForwardableEmailMessage, e
 	if (!raw) {
 		await message.raw.cancel().catch(() => undefined);
 		const why = config.workersPlan === "free" ? `at most ${sizeLimit / 1024} KB on the Workers Free plan` : `at most ${sizeLimit} bytes`;
-		await recordEvent(db, { kind: "reply", contactId: contact.id || null, aliasAddress: contact.alias_address, status: "rejected", detail: `Too large: ${why}` });
+		if (!inlineTarget || alias) {
+			await recordEvent(db, { kind: "reply", contactId: contact.id || null, aliasAddress: contact.alias_address, status: "rejected", detail: `Too large: ${why}` });
+		}
 		message.setReject(`Message too large: ${why}`);
 		return;
 	}
@@ -314,14 +328,23 @@ export async function handleReverseAliasMail(message: ForwardableEmailMessage, e
 	const destination = owners.find((owner) => normalizeEmail(owner) === headerFrom) ?? owners[0] ?? "";
 	const dmarcPass = !!destination && dmarcPassedByCloudflare(authResults, domainOf(destination));
 	if (!destination || headerFrom !== normalizeEmail(destination) || !dmarcPass) {
-		await recordEvent(db, {
-			kind: "reply",
-			contactId: contact.id || null,
-			aliasAddress: contact.alias_address,
-			status: "rejected",
-			detail: `Not accepted from ${headerFrom ?? "unknown sender"} (DMARC: ${dmarcPass ? "pass" : "not pass"})`,
-		});
+		const claimedOwner = !!headerFrom && owners.some((owner) => normalizeEmail(owner) === headerFrom);
+		// Inline sends carry no secret token, so skip D1 event writes for strangers and nonexistent aliases.
+		if (!inlineTarget || (alias && claimedOwner)) {
+			await recordEvent(db, {
+				kind: "reply",
+				contactId: contact.id || null,
+				aliasAddress: contact.alias_address,
+				status: "rejected",
+				detail: `Not accepted from ${headerFrom ?? "unknown sender"} (DMARC: ${dmarcPass ? "pass" : "not pass"})`,
+			});
+		}
 		message.setReject("Only the owner of this alias can send through this address");
+		return;
+	}
+	if (inlineTarget && domainRow && domainRow.active === 0) {
+		await recordEvent(db, { kind: "reply", contactId: contact.id || null, aliasAddress: contact.alias_address, status: "rejected", detail: "Not sent: this domain is deactivated" });
+		message.setReject("Not sent: this domain is deactivated");
 		return;
 	}
 	// Check recipient's can_reply_send and active permissions before creating any new alias or contact.
@@ -330,6 +353,12 @@ export async function handleReverseAliasMail(message: ForwardableEmailMessage, e
 		const why = !senderPolicy.active ? "the recipient is deactivated" : "this recipient is not allowed to reply or send";
 		await recordEvent(db, { kind: "reply", contactId: contact.id || null, aliasAddress: contact.alias_address, status: "rejected", detail: `Not sent: ${why}` });
 		message.setReject(`Not sent: ${why}`);
+		return;
+	}
+	// Never allow inline sends to target an own alias or reverse-alias domain (loop + invalid contact).
+	if (inlineTarget && isOwnAddress(contact.email, [...settings.aliasDomains, aliasDomain])) {
+		await recordEvent(db, { kind: "reply", contactId: contact.id || null, aliasAddress: contact.alias_address, status: "rejected", detail: "Not sent: recipient address would loop" });
+		message.setReject("Not sent: recipient address would loop");
 		return;
 	}
 	// Drop automatic replies silently (no bounce, per RFC 3834) to prevent vacation/auto-responder loops.
@@ -358,10 +387,6 @@ export async function handleReverseAliasMail(message: ForwardableEmailMessage, e
 		message.setReject(`Not sent: ${why}`);
 		return;
 	}
-	if (!alias) {
-		alias = await ensureAlias(db, contact.alias_address, "", { forwardEnabled: settings.autoForwardNewAliases, note: "Created from inline send" });
-	}
-	if (inline && !contact.id) contact = await ensureContact(db, contact.alias_address, contact.email, null, settings.includeSenderInReverseAlias);
 	// Distinguish a fresh outbound send from a reply: a reply either has In-Reply-To / References,
 	// starts with "Re:", or answers a contact who has already emailed this alias.
 	const isReply =
@@ -375,11 +400,11 @@ export async function handleReverseAliasMail(message: ForwardableEmailMessage, e
 		sender: contact.email,
 		subject: headerOnly?.subject ?? "",
 		alias: contact.alias_address,
-		aliasDescription: alias.note,
+		aliasDescription: alias?.note ?? null,
 		recipient: destination,
 	});
 	if (rules.block) {
-		await recordEvent(db, { kind: isReply ? "reply" : "send", contactId: contact.id, aliasAddress: contact.alias_address, status: "rejected", detail: `Not sent: the rule ${rules.block}` });
+		await recordEvent(db, { kind: isReply ? "reply" : "send", contactId: contact.id || null, aliasAddress: contact.alias_address, status: "rejected", detail: `Not sent: the rule ${rules.block}` });
 		message.setReject(`Not sent: blocked by the rule ${rules.block}`);
 		return;
 	}
@@ -390,7 +415,7 @@ export async function handleReverseAliasMail(message: ForwardableEmailMessage, e
 		email = await PostalMime.parse(raw, { attachmentEncoding: "arraybuffer" });
 	} catch (error) {
 		const detail = `Unreadable message: ${error instanceof Error ? error.message : String(error)}`;
-		await recordEvent(db, { kind: "reply", contactId: contact.id, aliasAddress: contact.alias_address, status: "rejected", detail });
+		await recordEvent(db, { kind: "reply", contactId: contact.id || null, aliasAddress: contact.alias_address, status: "rejected", detail });
 		message.setReject("This message could not be read");
 		return;
 	} finally {
@@ -400,10 +425,10 @@ export async function handleReverseAliasMail(message: ForwardableEmailMessage, e
 	if (rules.removeAttachments) email.attachments = [];
 	// An alias Mailflare receives also sends through Mailflare, so the reply is kept in its
 	// mailbox there. Every other alias sends with the provider chosen on the Connection page.
-	const viaMailflare = !!alias.mailbox_id && mailflareReady(config);
+	const viaMailflare = !!alias?.mailbox_id && mailflareReady(config);
 	const limit = viaMailflare ? MAX_ATTACHMENTS : Math.min(MAX_SENDING_ATTACHMENTS, OUTBOUND_ATTACHMENT_LIMITS[config.outboundProvider]);
 	if (email.attachments.length > limit) {
-		await recordEvent(db, { kind: "reply", contactId: contact.id, aliasAddress: contact.alias_address, status: "rejected", detail: `${email.attachments.length} attachments; at most ${limit}` });
+		await recordEvent(db, { kind: "reply", contactId: contact.id || null, aliasAddress: contact.alias_address, status: "rejected", detail: `${email.attachments.length} attachments; at most ${limit}` });
 		message.setReject(`Too many attachments: at most ${limit} per message`);
 		return;
 	}
@@ -443,7 +468,7 @@ export async function handleReverseAliasMail(message: ForwardableEmailMessage, e
 		}
 	}
 	// Always scrub the owner's own forwarding addresses from quoted replies, even when reverse-alias replacement is off.
-	const ownerAddresses = [...new Set([...owners, ...knownDestinations].map(normalizeEmail))].filter((address) => address !== normalizeEmail(contact.email));
+	const ownerAddresses = [...new Set([...owners, ...knownDestinations].map(normalizeEmail))].filter((address) => address !== contactEmail);
 	for (const owner of ownerAddresses) replacements.push({ from: owner, to: contact.alias_address });
 	const scrubText = (value: string) => {
 		let out = stripSignedLinks(value);
@@ -488,10 +513,28 @@ export async function handleReverseAliasMail(message: ForwardableEmailMessage, e
 	}
 	const refused = viaMailflare ? null : unsendableAttachments(config.outboundProvider, files.map((file) => file.filename));
 	if (refused) {
-		await recordEvent(db, { kind: "reply", contactId: contact.id, aliasAddress: contact.alias_address, status: "rejected", detail: refused });
+		await recordEvent(db, { kind: "reply", contactId: contact.id || null, aliasAddress: contact.alias_address, status: "rejected", detail: refused });
 		message.setReject(refused);
 		return;
 	}
+	// Persist any new alias and contact only after every pre-send check has passed.
+	if (!alias) {
+		alias = await ensureAlias(db, contact.alias_address, "", {
+			forwardEnabled: settings.autoForwardNewAliases,
+			note: "Created from inline send",
+			attachedRecipientsOnly: !!domainRow?.default_attached_recipients_only,
+		});
+		if (alias.deleted_at) {
+			message.setReject("This address does not exist");
+			return;
+		}
+		if (alias.forward_mode === "none" && settings.autoForwardNewAliases) {
+			await recordEvent(db, { kind: "reply", contactId: contact.id || null, aliasAddress: contact.alias_address, status: "rejected", detail: "Not sent: the alias is turned off" });
+			message.setReject("Not sent: the alias is turned off");
+			return;
+		}
+	}
+	if (inlineTarget && !contact.id) contact = await ensureContact(db, contact.alias_address, contact.email, null, settings.includeSenderInReverseAlias);
 	const subject = cleanSubjectLine(scrubText(rules.subject ?? email.subject ?? "")) || "(no subject)";
 	const rawName = alias.name || domainRow?.from_name || settings.defaultFromName || "";
 	const name = rawName.replace(/[\u0000-\u001f\u007f"\\<>]/g, "").trim() || "";

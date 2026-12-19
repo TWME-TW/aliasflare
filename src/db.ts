@@ -112,7 +112,7 @@ export async function ensureAlias(
 	db: D1Database,
 	address: string,
 	mailboxId: string,
-	defaults: { forwardEnabled: boolean; note?: string },
+	defaults: { forwardEnabled: boolean; note?: string; attachedRecipientsOnly?: boolean },
 	existing: AliasRow | null = null,
 ): Promise<AliasRow> {
 	const timestamp = now();
@@ -123,8 +123,8 @@ export async function ensureAlias(
 	for (let attempt = 0; attempt < 3 && !row; attempt += 1) {
 		await db
 			.prepare(
-				`INSERT INTO aliases (address, mailbox_id, forward_enabled, forward_mode, destination, note, num_id, uid, created_at, updated_at)
-				 VALUES (?, ?, ?, ?, ?, ?, (SELECT MAX(COALESCE(MAX(num_id), 0), COALESCE((SELECT value FROM num_id_floor WHERE tbl = 'aliases'), 0)) + 1 FROM aliases), ?, ?, ?) ON CONFLICT DO NOTHING`,
+				`INSERT INTO aliases (address, mailbox_id, forward_enabled, forward_mode, destination, note, attached_recipients_only, num_id, uid, created_at, updated_at)
+				 VALUES (?, ?, ?, ?, ?, ?, ?, (SELECT MAX(COALESCE(MAX(num_id), 0), COALESCE((SELECT value FROM num_id_floor WHERE tbl = 'aliases'), 0)) + 1 FROM aliases), ?, ?, ?) ON CONFLICT DO NOTHING`,
 			)
 			.bind(
 				address,
@@ -133,6 +133,7 @@ export async function ensureAlias(
 				defaults.forwardEnabled ? "all" : "none",
 				null,
 				defaults.note ?? CATCH_ALL_NOTE,
+				defaults.attachedRecipientsOnly ? 1 : 0,
 				crypto.randomUUID(),
 				timestamp,
 				timestamp,
