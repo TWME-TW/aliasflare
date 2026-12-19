@@ -25,15 +25,15 @@ import { createMailPassword, deleteMailPassword, listMailPasswords } from "./mai
 import { mcp } from "./mcp";
 import { setUpCloudflare, type DomainSetup } from "./cloudflare";
 import { api, apiThrottled } from "./compat/api";
-import { ClientError, cleanPrefix, createAlias, createRandomAlias, forgetStatements, listDestinations } from "./compat/aliases";
+import { ClientError, cleanPrefix, createAlias, createRandomAlias, forgetStatements, listDestinations, listKnownDestinationEmails } from "./compat/aliases";
 import { ConfigError, DOMAIN_PATTERN, envOverrides, isWorkersPlan, loadConfig, mailflareReady, missingConnection, ownHosts, saveConfig, validOrigin, WORKER_NAME_PATTERN, type AppConfig } from "./config";
 import { customValues, fillTemplate, isOutboundProvider, normalizeOutboundOptions, parseHeaderLines, SES_REGION, type OutboundOptions } from "./outbound";
 import { aliasDomainOfReverse, clashingDomain, contactReverseAddress, isOwnAddress } from "./domains";
 import { verifyWebhookSignature } from "./crypto";
 import { ensureAlias, ensureContact, getAlias, isForwardMode, newId, now, setForwardMode, type AliasRow, type BlocklistRow, type ContactRow } from "./db";
 import { getDomainRow } from "./domain-settings";
-import { cleanAttachment, cleanDisplayName, cleanSubjectLine, domainOf, extractEmail, hostnameOf, isPublicHost, MAX_NOTE_LENGTH, normalizeEmail, pageParam } from "./format";
-import { handleDirectInbound, handleInbound, resendMailboxMessage, type InboundEvent } from "./forward";
+import { parseInlineSend, cleanAttachment, cleanDisplayName, cleanSubjectLine, domainOf, extractEmail, hostnameOf, isPublicHost, MAX_NOTE_LENGTH, normalizeEmail, pageParam } from "./format";
+import { dmarcVerifiedSender, handleDirectInbound, handleInbound, resendMailboxMessage, type InboundEvent } from "./forward";
 import {
 	deleteMailboxMessage,
 	emptyMailboxFolder,
@@ -2465,6 +2465,28 @@ export default {
 			if (aliasDomainOfReverse(domain)) await handleReverseAliasMail(message, env, config, settings);
 			else message.setReject("This address does not exist");
 			return;
+		}
+		// addy.io-style inline send: alias+recipient=domain.com@alias-domain, from the owner only.
+		// Only a sender that passed DMARC and is a known destination gets there. Everyone else's mail is
+		// handled like any other, so mail to +extension addresses (shop+ref=store.com@domain) still
+		// forwards, and a forged From cannot tell from the answer whether it named the owner's mailbox.
+		const inline = known ? null : parseInlineSend(address);
+		const sender = inline ? dmarcVerifiedSender(message.headers) : null;
+		if (inline && sender) {
+			const aliasAddress = `${inline.aliasLocal}@${domain}`;
+			const ownerCandidates = await listKnownDestinationEmails(db, settings);
+			const [domainRow, baseContact] = await db.batch<Record<string, unknown>>([
+				db.prepare("SELECT default_recipient FROM domains WHERE domain = ?").bind(domain),
+				db.prepare("SELECT destination FROM contacts WHERE alias_address = ? AND email = ?").bind(aliasAddress, inline.recipient),
+			]);
+			const domainDefault = (domainRow?.results?.[0] as { default_recipient?: string | null } | undefined)?.default_recipient;
+			const contactDest = (baseContact?.results?.[0] as { destination?: string | null } | undefined)?.destination;
+			if (domainDefault) ownerCandidates.add(normalizeEmail(domainDefault));
+			if (contactDest) ownerCandidates.add(normalizeEmail(contactDest));
+			if (ownerCandidates.has(sender)) {
+				await handleReverseAliasMail(message, env, config, settings, { aliasAddress, recipient: inline.recipient });
+				return;
+			}
 		}
 		const outcome = await handleDirectInbound(message, env, config, { settings, known });
 		if (outcome.status === 404) {

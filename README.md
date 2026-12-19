@@ -38,6 +38,7 @@ Give every site its own address on your domains. aliasflare forwards their mail 
 - **Reply through reverse aliases.** Each correspondent gets a private address. Mail you send to it goes out from the alias. Your real address is also replaced in calendar answers and in the headers of attached messages (not inside their encoded parts).
 - **One reverse-alias domain per alias domain.** Correspondents of `shop@a.com` write to `reply+…@r.a.com`, those of `me@b.net` to `reply+…@r.b.net`. Nothing a correspondent sees ties your domains together, and a reverse alias only works on its own domain.
 - **Write to someone new.** Create a reverse alias for any address and start the conversation from your real inbox.
+- **Inline send addresses (addy.io style).** From your own mailbox, write to `alias+recipient=domain.com@alias-domain` and the message goes out from `alias@alias-domain` to `recipient@domain.com`, with no reverse alias created first. If `alias@alias-domain` does not exist yet on an active alias domain, it is created automatically after proving the sender is the owner (a destination address that passes DMARC); deleted aliases are not resurrected. Mail from anyone else, or without a DMARC pass, is handled as ordinary mail to that address, and automatic replies are never sent on this way.
 - **Threading.** Message-IDs are mapped both ways, so conversations stay threaded on both sides.
 
 **SimpleLogin-style settings**

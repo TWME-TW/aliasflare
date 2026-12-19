@@ -8,7 +8,7 @@ import { getStoredMessage, mailflareConfig, MailflareError, MAX_MESSAGE_BYTES, t
 import { sha256Hex } from "./apikeys";
 import { isOwnAddress, isReverseDomainOf, reverseDomainFor } from "./domains";
 import { LINK_TTL_SECONDS } from "./unsubscribe";
-import { authResultClauses, firstAuthenticationResults, hasSingleFromHeader } from "./reply";
+import { authResultClauses, dmarcPassedByCloudflare, firstAuthenticationResults, hasSingleFromHeader } from "./reply";
 import { createsAliasesFromMail, settingsFromRows } from "./settings";
 import { readLimited } from "./streams";
 import { calendarOrganizers, carriesAddresses, rewriteAttachment } from "./attachments";
@@ -208,6 +208,16 @@ export function dmarcFailedAtCloudflare(authResults: string | null): boolean {
 	const [authserv, ...results] = authResultClauses(first);
 	if (authserv?.split(/\s+/)[0]?.toLowerCase() !== "mx.cloudflare.net") return false;
 	return results.some((result) => /^dmarc\s*=\s*(?:fail|permerror)\b/i.test(result));
+}
+
+/**
+ * The one From address of a message whose DMARC check passed at Cloudflare, or null. Read from the
+ * headers alone, so it can decide where a message goes before its body is read.
+ */
+export function dmarcVerifiedSender(headers: Headers): string | null {
+	const from = addressParser(headers.get("From") ?? "", { flatten: true });
+	const address = from.length === 1 ? parseBareEmail(from[0]!.address) : null;
+	return address && dmarcPassedByCloudflare(firstHeaderValue(headers.get("Authentication-Results")), domainOf(address)) ? address : null;
 }
 
 /** The header block, or null when it does not end within 64 KiB (then nothing in it is trusted). */
