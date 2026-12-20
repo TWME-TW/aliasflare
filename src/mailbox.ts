@@ -160,9 +160,141 @@ function extractHeaderBlock(raw: Uint8Array): string {
 	return sep >= 0 ? text.slice(0, sep) : text;
 }
 
-function makeSnippet(text?: string | null, html?: string | null): string {
-	const source = text?.trim() || (html ? html.replace(/<style\b[\s\S]*?<\/style[^>]*>/gi, " ").replace(/<script\b[\s\S]*?<\/script[^>]*>/gi, " ").replace(/<[^>]+>/g, " ") : "");
-	return source.replace(/\s+/g, " ").trim().slice(0, 300);
+const MAX_SNIPPET_LENGTH = 300;
+const MAX_SNIPPET_SCAN_CHARS = 64 * 1024;
+
+function isAsciiWhitespace(code: number): boolean {
+	return code === 32 || code === 9 || code === 10 || code === 11 || code === 12 || code === 13;
+}
+
+function isTagNameBoundary(code: number): boolean {
+	return Number.isNaN(code) || isAsciiWhitespace(code) || code === 62 /* > */ || code === 47 /* / */;
+}
+
+function isTagStartChar(code: number): boolean {
+	return (
+		(code >= 65 && code <= 90) || // A-Z
+		(code >= 97 && code <= 122) || // a-z
+		code === 47 || // /
+		code === 33 || // !
+		code === 63 // ?
+	);
+}
+
+function matchAsciiLower(input: string, offset: number, target: string): boolean {
+	if (offset + target.length > input.length) return false;
+	for (let j = 0; j < target.length; j += 1) {
+		if ((input.charCodeAt(offset + j) | 32) !== target.charCodeAt(j)) return false;
+	}
+	return true;
+}
+
+function findClosingTagEnd(slice: string, closeRe: RegExp, fromIndex: number): number {
+	closeRe.lastIndex = fromIndex;
+	const match = closeRe.exec(slice);
+	if (!match) return -1;
+	const gt = slice.indexOf(">", match.index + match[0].length);
+	return gt === -1 ? -1 : gt + 1;
+}
+
+function collapseSnippetText(input: string): string {
+	const limit = Math.min(input.length, MAX_SNIPPET_SCAN_CHARS);
+	let out = "";
+	let pendingSpace = false;
+	for (let i = 0; i < limit && out.length < MAX_SNIPPET_LENGTH; i += 1) {
+		const code = input.charCodeAt(i);
+		const ch = input[i]!;
+		if (isAsciiWhitespace(code) || (code >= 0x80 && /\s/.test(ch))) {
+			if (out.length > 0) pendingSpace = true;
+			continue;
+		}
+		if (pendingSpace) {
+			if (out.length + 1 >= MAX_SNIPPET_LENGTH) break;
+			out += " ";
+			pendingSpace = false;
+		}
+		out += ch;
+	}
+	return out;
+}
+
+/**
+ * Extracts a short plain-text snippet from HTML in strictly linear, bounded time.
+ * Avoids regexes like `/<style\b[\s\S]*?<\/style[^>]*>/gi` and `/<[^>]+>/g`, which degrade to
+ * O(n^2) on inputs with many unclosed `<style`, `<script`, or `<` sequences.
+ */
+function htmlToSnippet(html: string): string {
+	const truncated = html.length > MAX_SNIPPET_SCAN_CHARS;
+	const slice = truncated ? html.slice(0, MAX_SNIPPET_SCAN_CHARS) : html;
+	const closeStyleRe = /<\/style(?=[\t\n\f\r />])/gi;
+	const closeScriptRe = /<\/script(?=[\t\n\f\r />])/gi;
+	let out = "";
+	let pendingSpace = false;
+	let noMoreGt = false;
+	let i = 0;
+
+	while (i < slice.length && out.length < MAX_SNIPPET_LENGTH) {
+		const code = slice.charCodeAt(i);
+		if (code === 60 /* < */) {
+			if (i + 1 === slice.length && truncated) break;
+			const next = slice.charCodeAt(i + 1);
+			if (next === 33 /* ! */ && slice.charCodeAt(i + 2) === 45 /* - */ && slice.charCodeAt(i + 3) === 45 /* - */) {
+				const end = slice.indexOf("-->", i + 4);
+				if (end === -1) break;
+				i = end + 3;
+				if (out.length > 0) pendingSpace = true;
+				continue;
+			}
+			if ((next | 32) === 115 /* s */) {
+				if (matchAsciiLower(slice, i + 1, "style") && isTagNameBoundary(slice.charCodeAt(i + 6))) {
+					const end = findClosingTagEnd(slice, closeStyleRe, i + 6);
+					if (end === -1) break;
+					i = end;
+					if (out.length > 0) pendingSpace = true;
+					continue;
+				}
+				if (matchAsciiLower(slice, i + 1, "script") && isTagNameBoundary(slice.charCodeAt(i + 7))) {
+					const end = findClosingTagEnd(slice, closeScriptRe, i + 7);
+					if (end === -1) break;
+					i = end;
+					if (out.length > 0) pendingSpace = true;
+					continue;
+				}
+			}
+			if (!noMoreGt && isTagStartChar(next)) {
+				const end = slice.indexOf(">", i + 2);
+				if (end === -1) {
+					noMoreGt = true;
+				} else {
+					i = end + 1;
+					if (out.length > 0) pendingSpace = true;
+					continue;
+				}
+			}
+		}
+
+		const ch = slice[i]!;
+		i += 1;
+		if (isAsciiWhitespace(code) || (code >= 0x80 && /\s/.test(ch))) {
+			if (out.length > 0) pendingSpace = true;
+			continue;
+		}
+		if (pendingSpace) {
+			if (out.length + 1 >= MAX_SNIPPET_LENGTH) break;
+			out += " ";
+			pendingSpace = false;
+		}
+		out += ch;
+	}
+	return out;
+}
+
+export function makeSnippet(text?: string | null, html?: string | null): string {
+	if (text) {
+		const plain = collapseSnippetText(text);
+		if (plain) return plain;
+	}
+	return html ? htmlToSnippet(html) : "";
 }
 
 /**
