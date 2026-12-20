@@ -29,6 +29,7 @@ const dictionary: Dictionary = {
 	"dash.finishConnection": "Ayarları aç",
 	"dash.setDestination": "E-postaların gidecek bir yeri olması için varsayılan yönlendirme adresinizi belirleyin.",
 	"dash.goToSettings": "Ayarları aç",
+	"dash.unusableRules": "Bu kurallar açık ama hiç uygulanmıyor, çünkü aliasflare içlerindeki bir düzenli ifadeyi çalıştıramıyor; engelleme kuralıysa hiçbir şeyi engellemez: {names}.",
 	"dash.aliasesHelp": "Takma ad, oluşturduğunuzda veya ilk e-postasını aldıktan sonra burada görünür.",
 	"dash.noAliases": "Henüz takma ad yok. Yukarıdan bir tane oluşturun veya bir takma ad alan adındaki herhangi bir adrese test iletisi gönderin.",
 	"dash.colAlias": "Takma ad",

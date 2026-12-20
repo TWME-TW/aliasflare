@@ -29,6 +29,7 @@ const dictionary: Dictionary = {
 	"dash.finishConnection": "Buka pengaturan",
 	"dash.setDestination": "Atur alamat penerusan default agar email punya tujuan.",
 	"dash.goToSettings": "Buka pengaturan",
+	"dash.unusableRules": "Aturan ini aktif tetapi tidak pernah diterapkan karena aliasflare tidak dapat menjalankan ekspresi reguler di dalamnya; aturan blokir di antaranya tidak memblokir apa pun: {names}.",
 	"dash.aliasesHelp": "Alias muncul di sini saat Anda membuatnya, atau setelah pertama kali menerima email.",
 	"dash.noAliases": "Belum ada alias. Buat satu di atas, atau kirim pesan uji ke alamat mana pun di domain alias.",
 	"dash.colAlias": "Alias",

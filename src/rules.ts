@@ -401,6 +401,12 @@ export function hasUnusableRegex(rule: Pick<Rule, "conditions">): boolean {
 	return rule.conditions.some((condition) => isRegexMatch(condition.match) && condition.values.some((value) => !isSafeRegex(value)));
 }
 
+/** The active rules that never apply because of such an expression, for the owner to be told about. */
+export async function unusableRules(db: D1Database): Promise<Rule[]> {
+	const { results } = await db.prepare("SELECT * FROM rules WHERE active = 1 AND conditions LIKE '%regex%' ORDER BY position, created_at").all<RuleRow>();
+	return results.map(parse).filter(hasUnusableRegex);
+}
+
 function ruleMatchesNormalized(rule: Rule, message: NormalizedMessage): boolean {
 	if (!rule.conditions.length || hasUnusableRegex(rule)) return false;
 	return rule.operator === "OR" ? rule.conditions.some((c) => meets(c, message)) : rule.conditions.every((c) => meets(c, message));

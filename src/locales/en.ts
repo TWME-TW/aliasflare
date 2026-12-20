@@ -35,6 +35,7 @@ export const en = {
 	"dash.finishConnection": "Open Settings",
 	"dash.setDestination": "Set your default forwarding address so mail has somewhere to go.",
 	"dash.goToSettings": "Open settings",
+	"dash.unusableRules": "These rules are on but never apply, because aliasflare cannot run a regular expression in them, so a Block rule among them blocks nothing: {names}.",
 	"dash.aliasesHelp": "An alias appears here when you create it, or after it first receives mail.",
 	"dash.noAliases": "No aliases yet. Create one above, or send a test message to any address on an alias domain.",
 	"dash.colAlias": "Alias",

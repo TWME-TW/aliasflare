@@ -88,7 +88,7 @@ import {
 import { deviceLabel, listSessions, sessionHandle } from "./sessions";
 import { handleReverseAliasMail } from "./reply";
 import { createLabel, deleteLabel, LabelError, labelsOf, listLabels, MAX_LABELS, setAliasLabels, toggleAliasLabels, updateLabel } from "./labels";
-import { cleanRule, createRule, deleteRule, getRule, listRules, MAX_CONDITIONS, MAX_RULES, MAX_VALUE_LENGTH, MAX_VALUES, moveRule, RuleError, setRuleActive, updateRule, webhookKey, type Rule } from "./rules";
+import { cleanRule, createRule, deleteRule, getRule, listRules, MAX_CONDITIONS, MAX_RULES, MAX_VALUE_LENGTH, MAX_VALUES, moveRule, RuleError, setRuleActive, unusableRules, updateRule, webhookKey, type Rule } from "./rules";
 import { isRandomAliasFormat, loadSettings, MAX_ALIAS_DOMAINS, normalizeSettings, saveSettingKeys, settingsFromRows, type Settings } from "./settings";
 import {
 	aliasPage,
@@ -117,7 +117,7 @@ import {
 	type ActivityItem,
 	type Notice,
 } from "./ui";
-import { readLimited, readTextLimited } from "./streams";
+import { rawMessage, readLimited, readTextLimited } from "./streams";
 import { clientKey } from "./ratelimit";
 import { cleanUp } from "./cleanup";
 import { claimLink, describeAction, isLinkUsed, performAction, releaseLink, resolveLink, safeHttpsUrl } from "./unsubscribe";
@@ -1073,8 +1073,9 @@ app.get("/", async (c) => {
 		params.push(like, like, like, like);
 	}
 	const clause = `WHERE ${where.join(" AND ")}`;
-	const [labels, [aliasesRes, countedRes, activityRes]] = await Promise.all([
+	const [labels, unusable, [aliasesRes, countedRes, activityRes]] = await Promise.all([
 		listLabels(db),
+		unusableRules(db),
 		db.batch([
 			db
 				.prepare(
@@ -1093,7 +1094,7 @@ app.get("/", async (c) => {
 	const byAlias = labels.length ? await labelsOf(db, aliases.map((alias) => alias.address)) : new Map();
 	const withLabels = aliases.map((alias) => ({ ...alias, labels: byAlias.get(alias.address) ?? [] }));
 	return c.html(
-		dashboardPage(c.get("t"), { settings, aliases: withLabels, labels, list, activity, missing: missingConnection(settings), notice: noticeFrom(c) }),
+		dashboardPage(c.get("t"), { settings, aliases: withLabels, labels, list, activity, missing: missingConnection(settings), unusableRules: unusable.map((rule) => rule.name), notice: noticeFrom(c) }),
 	);
 });
 
@@ -2475,7 +2476,8 @@ export default {
 		// handled like any other, so mail to +extension addresses (shop+ref=store.com@domain) still
 		// forwards, and a forged From cannot tell from the answer whether it named the owner's mailbox.
 		const inline = known ? null : parseInlineSend(address);
-		const sender = inline ? dmarcVerifiedSender(message.headers) : null;
+		const source = rawMessage(message);
+		const sender = inline ? dmarcVerifiedSender(await source.head(), message.headers.get("From")) : null;
 		if (inline && sender) {
 			const aliasAddress = `${inline.aliasLocal}@${domain}`;
 			const ownerCandidates = await listKnownDestinationEmails(db, settings);
@@ -2488,11 +2490,11 @@ export default {
 			if (domainDefault) ownerCandidates.add(normalizeEmail(domainDefault));
 			if (contactDest) ownerCandidates.add(normalizeEmail(contactDest));
 			if (ownerCandidates.has(sender)) {
-				await handleReverseAliasMail(message, env, config, settings, { aliasAddress, recipient: inline.recipient });
+				await handleReverseAliasMail(message, env, config, settings, { aliasAddress, recipient: inline.recipient }, () => source.body());
 				return;
 			}
 		}
-		const outcome = await handleDirectInbound(message, env, config, { settings, known });
+		const outcome = await handleDirectInbound(message, env, config, { settings, known }, source);
 		if (outcome.status === 404) {
 			message.setReject("This address does not exist");
 			return;

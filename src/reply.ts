@@ -23,7 +23,7 @@ import { mailflareConfig, sendViaMailflare } from "./mailflare";
 import { loadSettings, type Settings } from "./settings";
 import { MAX_MESSAGE_BYTES } from "./mailflare";
 import { FREE_PLAN_REWRITE_BYTES, LOOP_HEADER } from "./forward";
-import { readLimited } from "./streams";
+import { headerSection, readLimited } from "./streams";
 import { attachmentSearchText, carriesAddresses, MAX_NESTED_EML_PARSES, rewriteAttachment, rewriteContentId, scrubAttachedMessage, scrubContentId } from "./attachments";
 import { listKnownDestinationEmails } from "./compat/aliases";
 import { getDomainRow } from "./domain-settings";
@@ -204,17 +204,6 @@ async function removeBanner(html: string): Promise<string> {
 }
 
 /**
- * The header block. Headers end at the first blank line; 64 KiB is far more than any real
- * header block, so one that does not end by then is refused (null) rather than read in part:
- * a second From or Sender past the cut would be seen by the parser but not by the checks.
- */
-function headerSection(raw: Uint8Array): string | null {
-	const head = new TextDecoder("utf-8", { fatal: false, ignoreBOM: true }).decode(raw.subarray(0, 65536));
-	const end = head.search(/\r?\n\r?\n/);
-	return end >= 0 ? head.slice(0, end) : null;
-}
-
-/**
  * Why a message to a reverse alias is not sent on: one this Worker sent itself (a real loop, always
  * dropped), or an automatic reply (out of office, a delivery report) unless the owner lets those go
  * out. Null when it is sent.
@@ -245,7 +234,7 @@ export type InlineSend = { aliasAddress: string; recipient: string };
  * It must come from the alias's destination address with a DMARC pass, and is sent
  * as the alias (through Mailflare or Email Sending) so the correspondent never sees the real address.
  */
-export async function handleReverseAliasMail(message: ForwardableEmailMessage, env: Env, config: AppConfig, preloaded?: Settings, inline?: InlineSend): Promise<void> {
+export async function handleReverseAliasMail(message: ForwardableEmailMessage, env: Env, config: AppConfig, preloaded?: Settings, inline?: InlineSend, body: () => ReadableStream<Uint8Array> = () => message.raw): Promise<void> {
 	const db = env.DB;
 	const recipient = normalizeEmail(message.to);
 	const normalizedInline = inline
@@ -307,9 +296,10 @@ export async function handleReverseAliasMail(message: ForwardableEmailMessage, e
 	// A reply always has to be rewritten (it goes out as the alias), so on the Free plan, with
 	// 10 ms of CPU, a large one is refused with a clear reason rather than cut off midway.
 	const sizeLimit = config.workersPlan === "free" ? FREE_PLAN_REWRITE_BYTES : MAX_MESSAGE_BYTES;
-	let raw = message.rawSize > sizeLimit ? null : await readLimited(message.raw, sizeLimit);
+	let raw = message.rawSize > sizeLimit ? null : await readLimited(body(), sizeLimit);
 	if (!raw) {
-		await message.raw.cancel().catch(() => undefined);
+		// Nothing more to let go of when readLimited cancelled it.
+		if (message.rawSize > sizeLimit) await body().cancel().catch(() => undefined);
 		const why = config.workersPlan === "free" ? `at most ${sizeLimit / 1024} KB on the Workers Free plan` : `at most ${sizeLimit} bytes`;
 		if (!inlineTarget || alias) {
 			await recordEvent(db, { kind: "reply", contactId: contact.id || null, aliasAddress: contact.alias_address, status: "rejected", detail: `Too large: ${why}` });

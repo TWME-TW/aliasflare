@@ -29,6 +29,7 @@ const dictionary: Dictionary = {
 	"dash.finishConnection": "Mở cài đặt",
 	"dash.setDestination": "Hãy đặt địa chỉ chuyển tiếp mặc định để thư có nơi để đến.",
 	"dash.goToSettings": "Mở cài đặt",
+	"dash.unusableRules": "Các quy tắc này đang bật nhưng không bao giờ được áp dụng vì aliasflare không thể chạy biểu thức chính quy trong đó; nếu là quy tắc chặn thì sẽ không chặn gì cả: {names}.",
 	"dash.aliasesHelp": "Bí danh xuất hiện ở đây khi bạn tạo nó, hoặc sau khi nó nhận được thư đầu tiên.",
 	"dash.noAliases": "Chưa có bí danh nào. Hãy tạo một bí danh ở trên, hoặc gửi thư thử nghiệm đến bất kỳ địa chỉ nào trên tên miền bí danh.",
 	"dash.colAlias": "Bí danh",

@@ -10,7 +10,7 @@ import { isOwnAddress, isReverseDomainOf, reverseDomainFor } from "./domains";
 import { LINK_TTL_SECONDS } from "./unsubscribe";
 import { authResultClauses, dmarcPassedByCloudflare, firstAuthenticationResults, hasSingleFromHeader } from "./reply";
 import { createsAliasesFromMail, settingsFromRows } from "./settings";
-import { readLimited } from "./streams";
+import { headerSection, rawMessage, readLimited, type RawMessage } from "./streams";
 import { calendarOrganizers, carriesAddresses, rewriteAttachment } from "./attachments";
 import type { Replacement } from "./format";
 import { callWebhooks, runRules } from "./rules";
@@ -169,9 +169,10 @@ export function isPromotional(headers: { key: string; value: string }[]): boolea
 }
 
 /**
- * Takes only the first Authentication-Results header when Fetch `Headers.get()` joined multiple
- * headers with `, `. RFC 8601 forbids unquoted commas outside comments, so the first top-level
- * comma marks where a second (sender-supplied) Authentication-Results header begins.
+ * An Authentication-Results value up to its first top-level comma. Callers pass the first header
+ * field of the raw message, never `Headers.get()`, which joins Cloudflare's field with any the
+ * sender wrote (or returns only the sender's). RFC 8601 allows no unquoted comma outside comments,
+ * so whatever follows one is not Cloudflare's either.
  */
 function firstHeaderValue(value: string | null): string | null {
 	if (!value) return null;
@@ -212,19 +213,18 @@ export function dmarcFailedAtCloudflare(authResults: string | null): boolean {
 
 /**
  * The one From address of a message whose DMARC check passed at Cloudflare, or null. Read from the
- * headers alone, so it can decide where a message goes before its body is read.
+ * raw header section alone, so it can decide where a message goes before its body is read.
  */
-export function dmarcVerifiedSender(headers: Headers): string | null {
-	const from = addressParser(headers.get("From") ?? "", { flatten: true });
+export function dmarcVerifiedSender(head: string | null, fromHeader: string | null): string | null {
+	if (head === null || !hasSingleFromHeader(head)) return null;
+	const from = addressParser(fromHeader ?? "", { flatten: true });
 	const address = from.length === 1 ? parseBareEmail(from[0]!.address) : null;
-	return address && dmarcPassedByCloudflare(firstHeaderValue(headers.get("Authentication-Results")), domainOf(address)) ? address : null;
+	return address && dmarcPassedByCloudflare(firstHeaderValue(firstAuthenticationResults(head)), domainOf(address)) ? address : null;
 }
 
 /** The header block, or null when it does not end within 64 KiB (then nothing in it is trusted). */
 function rawHeaderSection(raw: ArrayBuffer): string | null {
-	const head = new TextDecoder("utf-8", { fatal: false, ignoreBOM: true }).decode(new Uint8Array(raw).subarray(0, 65536));
-	const end = head.search(/\r?\n\r?\n/);
-	return end >= 0 ? head.slice(0, end) : null;
+	return headerSection(new Uint8Array(raw));
 }
 
 /**
@@ -285,7 +285,7 @@ async function readRaw(stream: ReadableStream<Uint8Array>, declared: number): Pr
  * alias domain). Email Routing does not redeliver an accepted message, so the key only has to
  * tell retries of a failed delivery apart: the Message-ID with the recipient.
  */
-export async function handleDirectInbound(message: ForwardableEmailMessage, env: Env, config: AppConfig, preloaded?: Preloaded): Promise<ForwardOutcome> {
+export async function handleDirectInbound(message: ForwardableEmailMessage, env: Env, config: AppConfig, preloaded?: Preloaded, source: RawMessage = rawMessage(message)): Promise<ForwardOutcome> {
 	const aliasAddress = normalizeEmail(message.to);
 	const messageId = message.headers.get("Message-ID")?.trim();
 	const date = message.headers.get("Date")?.trim() ?? "";
@@ -304,10 +304,11 @@ export async function handleDirectInbound(message: ForwardableEmailMessage, env:
 		aliasAddress,
 		envelopeFrom: message.from,
 		origin: config.siteOrigin,
-		load: async () => ({ mailboxId: "", raw: await readRaw(message.raw, message.rawSize) }),
+		load: async () => ({ mailboxId: "", raw: await readRaw(source.body(), message.rawSize) }),
 		size: message.rawSize,
 		preloaded,
 		headers: message.headers,
+		head: () => source.head(),
 		// Email Routing's own forward: no parsing, so no CPU, but the message goes as it is.
 		passThrough: async (destination) => {
 			await message.forward(destination, new Headers({ [LOOP_HEADER]: aliasAddress }));
@@ -338,6 +339,8 @@ type ForwardInput = {
 	claimUnknown?: boolean;
 	/** The message's headers, when they are known before it is read. */
 	headers?: Headers;
+	/** The raw header section, read before the rest of the message: the only place Cloudflare's verdict is taken from. */
+	head?: () => Promise<string | null>;
 	/** Delivers the message unchanged, when it is too large to rewrite on the Free plan. */
 	passThrough?: (destination: string) => Promise<void>;
 	/** When true (Mailflare webhooks), archiving a skipped message will not trigger an external download. */
@@ -427,7 +430,10 @@ async function forwardMessage(env: Env, config: AppConfig, input: ForwardInput):
 	const createsHere =
 		createsAliasesFromMail(settings, aliasDomain) ||
 		(settings.aliasDomains.includes(aliasDomain) && !!domainRow?.auto_create_regex && matchesSafeRegex(domainRow.auto_create_regex, localPart));
-	const aliasSource = aliasSourceOf(event.from, input.headers?.get("Authentication-Results") ?? null);
+	// Only a new alias is counted, so only mail that would make one has its headers read for it here.
+	// A copy this Worker sent itself makes none and is not read at all.
+	const sourceHead = !known && createsHere && !input.headers?.get(LOOP_HEADER) ? ((await input.head?.()) ?? null) : null;
+	const aliasSource = aliasSourceOf(event.from, sourceHead === null ? null : firstAuthenticationResults(sourceHead));
 	const unknown = !known && (!createsHere || (await catchAllBudgetExhausted(db, settings, aliasSource)));
 	if (unknown && !input.claimUnknown) {
 		if (shouldStoreSkipped(settings, "unknown_alias")) {
@@ -580,7 +586,9 @@ async function forwardMessage(env: Env, config: AppConfig, input: ForwardInput):
 				return await skip("promotional mail is blocked for this alias", "promotions");
 			}
 			// The message is passed on unchanged, so of a rule's actions only Block, Store, Quarantine and Forward to act on it.
-			const passSpoofed = rawFromEntries.length !== 1 || parsedFrom.length !== 1 || dmarcFailedAtCloudflare(headers.get("Authentication-Results"));
+			const head = (await input.head?.()) ?? null;
+			const passSpoofed =
+				rawFromEntries.length !== 1 || parsedFrom.length !== 1 || head === null || !hasSingleFromHeader(head) || dmarcFailedAtCloudflare(firstAuthenticationResults(head));
 			const ruleSubject = await decodedSubject(headers.get("Subject"));
 			const rules = await runRules(db, "forwards", {
 				sender: primarySender,

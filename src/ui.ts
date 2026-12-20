@@ -747,10 +747,12 @@ export function dashboardPage(
 		list: AliasListState;
 		activity: ActivityItem[];
 		missing: MessageKey[];
+		/** Names of active rules that never apply, as their regular expression cannot be run. */
+		unusableRules?: string[];
 		notice?: Notice;
 	},
 ): Html {
-	const { settings, aliases, list, activity, missing, notice } = input;
+	const { settings, aliases, list, activity, missing, unusableRules = [], notice } = input;
 	const labels = input.labels ?? [];
 	const listUrl = (changes: Partial<AliasListState>) => {
 		const next = { ...list, ...changes };
@@ -787,6 +789,7 @@ ${noticeBox(notice)}
 ${missing.length
 	? html`<p class="notice">${t("dash.notConnected", { missing: missing.map((key) => t(key)).join(", ") })} <a href="/onboarding">${t("dash.startWizard")} <span class="arrow" aria-hidden="true">→</span></a></p>`
 	: ""}
+${unusableRules.length ? html`<p class="notice bad">${t("dash.unusableRules", { names: unusableRules.join(", ") })} <a href="/rules">${t("rules.title")} <span class="arrow" aria-hidden="true">→</span></a></p>` : ""}
 ${!settings.defaultDestination && !missing.length ? html`<p class="notice">${t("dash.setDestination")} <a href="/settings">${t("dash.goToSettings")}</a></p>` : ""}
 <section>
 <h2>${t("dash.title")}</h2>
