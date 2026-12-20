@@ -8,7 +8,7 @@ import { getStoredMessage, mailflareConfig, MailflareError, MAX_MESSAGE_BYTES, t
 import { sha256Hex } from "./apikeys";
 import { isOwnAddress, isReverseDomainOf, reverseDomainFor } from "./domains";
 import { LINK_TTL_SECONDS } from "./unsubscribe";
-import { authResultClauses, dmarcPassedByCloudflare, firstAuthenticationResults, hasSingleFromHeader } from "./reply";
+import { authResultClauses, dmarcPassedByCloudflare, firstAuthenticationResults, hasSingleFromHeader, singleFromHeader } from "./reply";
 import { createsAliasesFromMail, settingsFromRows } from "./settings";
 import { headerSection, rawMessage, readLimited, type RawMessage } from "./streams";
 import { calendarOrganizers, carriesAddresses, rewriteAttachment } from "./attachments";
@@ -215,11 +215,12 @@ export function dmarcFailedAtCloudflare(authResults: string | null): boolean {
  * The one From address of a message whose DMARC check passed at Cloudflare, or null. Read from the
  * raw header section alone, so it can decide where a message goes before its body is read.
  */
-export function dmarcVerifiedSender(head: string | null, fromHeader: string | null): string | null {
-	if (head === null || !hasSingleFromHeader(head)) return null;
-	const from = addressParser(fromHeader ?? "", { flatten: true });
+export function dmarcVerifiedSender(head: string | null): string | null {
+	const fromHeader = head === null ? null : singleFromHeader(head);
+	if (fromHeader === null) return null;
+	const from = addressParser(fromHeader, { flatten: true });
 	const address = from.length === 1 ? parseBareEmail(from[0]!.address) : null;
-	return address && dmarcPassedByCloudflare(firstHeaderValue(firstAuthenticationResults(head)), domainOf(address)) ? address : null;
+	return address && dmarcPassedByCloudflare(firstHeaderValue(firstAuthenticationResults(head!)), domainOf(address)) ? address : null;
 }
 
 /** The header block, or null when it does not end within 64 KiB (then nothing in it is trusted). */
@@ -285,7 +286,9 @@ async function readRaw(stream: ReadableStream<Uint8Array>, declared: number): Pr
  * alias domain). Email Routing does not redeliver an accepted message, so the key only has to
  * tell retries of a failed delivery apart: the Message-ID with the recipient.
  */
-export async function handleDirectInbound(message: ForwardableEmailMessage, env: Env, config: AppConfig, preloaded?: Preloaded, source: RawMessage = rawMessage(message)): Promise<ForwardOutcome> {
+export async function handleDirectInbound(message: ForwardableEmailMessage, env: Env, config: AppConfig, preloaded?: Preloaded, source?: RawMessage): Promise<ForwardOutcome> {
+	const ownedSource = !source;
+	const raw = source ?? rawMessage(message);
 	const aliasAddress = normalizeEmail(message.to);
 	const messageId = message.headers.get("Message-ID")?.trim();
 	const date = message.headers.get("Date")?.trim() ?? "";
@@ -299,21 +302,25 @@ export async function handleDirectInbound(message: ForwardableEmailMessage, env:
 			? ["no-mid", aliasAddress, normalizeEmail(message.from ?? ""), date, message.headers.get("Subject")?.trim() ?? "", String(message.rawSize)]
 			: [crypto.randomUUID()];
 	const key = `cf:${await sha256Hex(parts.join("\n"))}`;
-	return forwardMessage(env, config, {
-		key,
-		aliasAddress,
-		envelopeFrom: message.from,
-		origin: config.siteOrigin,
-		load: async () => ({ mailboxId: "", raw: await readRaw(source.body(), message.rawSize) }),
-		size: message.rawSize,
-		preloaded,
-		headers: message.headers,
-		head: () => source.head(),
-		// Email Routing's own forward: no parsing, so no CPU, but the message goes as it is.
-		passThrough: async (destination) => {
-			await message.forward(destination, new Headers({ [LOOP_HEADER]: aliasAddress }));
-		},
-	});
+	try {
+		return await forwardMessage(env, config, {
+			key,
+			aliasAddress,
+			envelopeFrom: message.from,
+			origin: config.siteOrigin,
+			load: async () => ({ mailboxId: "", raw: await readRaw(raw.body(), message.rawSize) }),
+			size: message.rawSize,
+			preloaded,
+			headers: message.headers,
+			head: () => raw.head(),
+			// Email Routing's own forward: no parsing, so no CPU, but the message goes as it is.
+			passThrough: async (destination) => {
+				await message.forward(destination, new Headers({ [LOOP_HEADER]: aliasAddress }));
+			},
+		});
+	} finally {
+		if (ownedSource) await raw.cancel();
+	}
 }
 
 /**
@@ -351,14 +358,16 @@ type ForwardInput = {
 /**
  * Who a new alias counts against: the envelope sender's domain, when Cloudflare's SPF check passed
  * for it. Anyone can write another domain there, so mail that did not pass is counted together
- * under "?", and cannot use up the allowance of the domain it names. Without a verdict from
- * Cloudflare (mail from Mailflare) the domain is counted apart from verified mail, as "?domain".
+ * under "?", and cannot use up the allowance of the domain it names. When Cloudflare is expected to
+ * have checked the mail (direct Email Routing), a missing or unreadable verdict also falls into "?"
+ * so oversized headers cannot split unverified mail across forged envelope domains. Without a
+ * verdict from Cloudflare (mail from Mailflare) the domain is counted apart from verified mail, as "?domain".
  */
-export function aliasSourceOf(envelopeFrom: string | null | undefined, authResults: string | null): string {
+export function aliasSourceOf(envelopeFrom: string | null | undefined, authResults: string | null, expectCloudflare = false): string {
 	const address = parseBareEmail(envelopeFrom);
 	const domain = address ? domainOf(address) : "";
 	const [authserv, ...results] = authResultClauses(firstHeaderValue(authResults) ?? "");
-	if (authserv?.split(/\s+/)[0]?.toLowerCase() !== "mx.cloudflare.net") return `?${domain}`;
+	if (authserv?.split(/\s+/)[0]?.toLowerCase() !== "mx.cloudflare.net") return expectCloudflare ? "?" : `?${domain}`;
 	const passed = results.some((result) => {
 		if (!/^spf\s*=\s*pass\b/i.test(result)) return false;
 		const mailFrom = result.match(/(?:^|\s)smtp\.mailfrom\s*=\s*"?([^\s"]+)/i)?.[1]?.toLowerCase();
@@ -433,7 +442,7 @@ async function forwardMessage(env: Env, config: AppConfig, input: ForwardInput):
 	// Only a new alias is counted, so only mail that would make one has its headers read for it here.
 	// A copy this Worker sent itself makes none and is not read at all.
 	const sourceHead = !known && createsHere && !input.headers?.get(LOOP_HEADER) ? ((await input.head?.()) ?? null) : null;
-	const aliasSource = aliasSourceOf(event.from, sourceHead === null ? null : firstAuthenticationResults(sourceHead));
+	const aliasSource = aliasSourceOf(event.from, sourceHead === null ? null : firstAuthenticationResults(sourceHead), !!input.head);
 	const unknown = !known && (!createsHere || (await catchAllBudgetExhausted(db, settings, aliasSource)));
 	if (unknown && !input.claimUnknown) {
 		if (shouldStoreSkipped(settings, "unknown_alias")) {

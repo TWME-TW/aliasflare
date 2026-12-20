@@ -29,7 +29,7 @@ function quoteImap(value: string): string {
 
 /** Flags as IMAP atoms only: anything else in one would read as more of the response than a flag. */
 export function formatFlags(flags: string[]): string {
-	return flags.filter((flag) => /^\\?[^\s\x00-\x1f\x7f-\uffff(){%*"\\\]]+$/.test(flag)).join(" ");
+	return flags.filter((flag) => flag.length <= 64 && /^\\?[^\s\x00-\x1f\x7f-\uffff(){%*"\\\]]+$/.test(flag)).join(" ");
 }
 
 function formatImapDate(epochSec: number): string {

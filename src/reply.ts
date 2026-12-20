@@ -101,15 +101,24 @@ export function dmarcPassedByCloudflare(value: string | null, fromDomain?: strin
 }
 
 /**
+ * The value of the sole From header when the raw header block has exactly one holding a single
+ * address (no list or group), or null. Unlike singleSender, Sender headers may differ (e.g. lists).
+ */
+export function singleFromHeader(rawHeaders: string): string | null {
+	const unfolded = rawHeaders.replace(/\r?\n[ \t]+/g, " ").split(/\r?\n/);
+	const fromHeaders = unfolded.filter((line) => /^from\s*:/i.test(line));
+	if (fromHeaders.length !== 1) return null;
+	const raw = fromHeaders[0]!.replace(/^from\s*:/i, "");
+	const stripped = raw.replace(/"(?:[^"\\]|\\.)*"/g, '""');
+	return (stripped.match(/@/g) ?? []).length === 1 && !/[,;:]/.test(stripped.replace(/<[^<>]*>/g, "")) ? raw.trim() : null;
+}
+
+/**
  * True when the raw header block has exactly one From header holding a single address
  * (no list or group). Unlike singleSender, Sender headers are allowed to differ (e.g. lists).
  */
 export function hasSingleFromHeader(rawHeaders: string): boolean {
-	const unfolded = rawHeaders.replace(/\r?\n[ \t]+/g, " ").split(/\r?\n/);
-	const fromHeaders = unfolded.filter((line) => /^from\s*:/i.test(line));
-	if (fromHeaders.length !== 1) return false;
-	const value = fromHeaders[0]!.replace(/^from\s*:/i, "").replace(/"(?:[^"\\]|\\.)*"/g, '""');
-	return (value.match(/@/g) ?? []).length === 1 && !/[,;:]/.test(value.replace(/<[^<>]*>/g, ""));
+	return singleFromHeader(rawHeaders) !== null;
 }
 
 /**

@@ -2477,33 +2477,37 @@ export default {
 		// forwards, and a forged From cannot tell from the answer whether it named the owner's mailbox.
 		const inline = known ? null : parseInlineSend(address);
 		const source = rawMessage(message);
-		const sender = inline ? dmarcVerifiedSender(await source.head(), message.headers.get("From")) : null;
-		if (inline && sender) {
-			const aliasAddress = `${inline.aliasLocal}@${domain}`;
-			const ownerCandidates = await listKnownDestinationEmails(db, settings);
-			const [domainRow, baseContact] = await db.batch<Record<string, unknown>>([
-				db.prepare("SELECT default_recipient FROM domains WHERE domain = ?").bind(domain),
-				db.prepare("SELECT destination FROM contacts WHERE alias_address = ? AND email = ?").bind(aliasAddress, inline.recipient),
-			]);
-			const domainDefault = (domainRow?.results?.[0] as { default_recipient?: string | null } | undefined)?.default_recipient;
-			const contactDest = (baseContact?.results?.[0] as { destination?: string | null } | undefined)?.destination;
-			if (domainDefault) ownerCandidates.add(normalizeEmail(domainDefault));
-			if (contactDest) ownerCandidates.add(normalizeEmail(contactDest));
-			if (ownerCandidates.has(sender)) {
-				await handleReverseAliasMail(message, env, config, settings, { aliasAddress, recipient: inline.recipient }, () => source.body());
+		try {
+			const sender = inline ? dmarcVerifiedSender(await source.head()) : null;
+			if (inline && sender) {
+				const aliasAddress = `${inline.aliasLocal}@${domain}`;
+				const ownerCandidates = await listKnownDestinationEmails(db, settings);
+				const [domainRow, baseContact] = await db.batch<Record<string, unknown>>([
+					db.prepare("SELECT default_recipient FROM domains WHERE domain = ?").bind(domain),
+					db.prepare("SELECT destination FROM contacts WHERE alias_address = ? AND email = ?").bind(aliasAddress, inline.recipient),
+				]);
+				const domainDefault = (domainRow?.results?.[0] as { default_recipient?: string | null } | undefined)?.default_recipient;
+				const contactDest = (baseContact?.results?.[0] as { destination?: string | null } | undefined)?.destination;
+				if (domainDefault) ownerCandidates.add(normalizeEmail(domainDefault));
+				if (contactDest) ownerCandidates.add(normalizeEmail(contactDest));
+				if (ownerCandidates.has(sender)) {
+					await handleReverseAliasMail(message, env, config, settings, { aliasAddress, recipient: inline.recipient }, () => source.body());
+					return;
+				}
+			}
+			const outcome = await handleDirectInbound(message, env, config, { settings, known }, source);
+			if (outcome.status === 404) {
+				message.setReject("This address does not exist");
 				return;
 			}
+			if (outcome.status === 413) {
+				message.setReject("Message too large");
+				return;
+			}
+			// A failure or in-progress race the next attempt may fix: throwing makes the sending server try again later.
+			if (outcome.status === 409 || outcome.status >= 500) throw new Error(`Forwarding failed: ${outcome.result}`);
+		} finally {
+			await source.cancel();
 		}
-		const outcome = await handleDirectInbound(message, env, config, { settings, known }, source);
-		if (outcome.status === 404) {
-			message.setReject("This address does not exist");
-			return;
-		}
-		if (outcome.status === 413) {
-			message.setReject("Message too large");
-			return;
-		}
-		// A failure or in-progress race the next attempt may fix: throwing makes the sending server try again later.
-		if (outcome.status === 409 || outcome.status >= 500) throw new Error(`Forwarding failed: ${outcome.result}`);
 	},
 } satisfies ExportedHandler<Env>;

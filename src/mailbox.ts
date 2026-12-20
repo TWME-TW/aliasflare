@@ -52,15 +52,15 @@ export type MailboxMessageRow = {
 
 export type MailboxMessage = Omit<MailboxMessageRow, "flags"> & { flags: string[] };
 
-/** An IMAP flag (RFC 9051): an atom, with a backslash in front for a system flag. */
-const IMAP_FLAG = /^\\?[!#$&'+,\-./0-9:;<=>?@A-Z[^_`a-z|}~]{1,63}$/;
+/** An IMAP flag (RFC 9051): an atom, with a backslash in front for a system flag (at most 64 chars). */
+const IMAP_FLAG = /^\\?[!#$&'+,\-./0-9:;<=>?@A-Z[^_`a-z|}~]+$/;
 
 /**
  * The entries that are IMAP flags. The bridge writes flags into its responses as they are, so one
  * with a space, a parenthesis or a line break in it would read as more than a flag.
  */
 export function validFlags(flags: unknown): string[] {
-	return Array.isArray(flags) ? flags.filter((flag): flag is string => typeof flag === "string" && IMAP_FLAG.test(flag)) : [];
+	return Array.isArray(flags) ? flags.filter((flag): flag is string => typeof flag === "string" && flag.length <= 64 && IMAP_FLAG.test(flag)) : [];
 }
 
 export function parseFlags(raw: string): string[] {
@@ -352,9 +352,9 @@ export async function deleteMailboxMessages(
 
 /**
  * Enforces mailboxQuotaMb before inserting a new blob: either evicts the oldest messages (Trash
- * first, then Skipped, then the rest) or refuses blob storage. A message for Skipped, Failed or
- * Trash only evicts from Trash and Skipped, so mail that was refused or could not be delivered
- * (which a stranger can bring about) cannot push out mail the owner kept.
+ * first, then Skipped, then Failed, then the rest) or refuses blob storage. A message for Skipped,
+ * Failed or Trash only evicts from Trash and Skipped, so mail that was refused or could not be
+ * delivered (which a stranger can bring about) cannot push out mail the owner kept.
  */
 async function enforceQuota(env: Env, config: AppConfig, settings: Settings, folder: MailboxFolder, incomingBytes: number): Promise<boolean> {
 	const quotaBytes = settings.mailboxQuotaMb * 1024 * 1024;
@@ -371,7 +371,7 @@ async function enforceQuota(env: Env, config: AppConfig, settings: Settings, fol
 	const { results } = await env.DB.prepare(
 		`SELECT id, size_bytes, storage_kind, storage_key FROM mailbox_messages
 		 WHERE storage_kind != 'headers_only' ${disposableOnly ? "AND folder IN ('Trash', 'Skipped')" : ""}
-		 ORDER BY CASE folder WHEN 'Trash' THEN 0 WHEN 'Skipped' THEN 1 ELSE 2 END ASC, created_at ASC LIMIT 50`,
+		 ORDER BY CASE folder WHEN 'Trash' THEN 0 WHEN 'Skipped' THEN 1 WHEN 'Failed' THEN 2 ELSE 3 END ASC, created_at ASC LIMIT 50`,
 	).all<{ id: string; size_bytes: number; storage_kind: string; storage_key: string | null }>();
 	const toEvict: { id: string; size_bytes: number; storage_kind: string; storage_key: string | null }[] = [];
 	for (const candidate of results) {

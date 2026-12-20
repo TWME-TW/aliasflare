@@ -50,6 +50,8 @@ export type RawMessage = {
 	head(): Promise<string | null>;
 	/** The whole message, from its first byte. To be taken once, after any call to head(). */
 	body(): ReadableStream<Uint8Array>;
+	/** Lets go of the underlying reader if head() opened one and body() was never taken. */
+	cancel(): Promise<void>;
 };
 
 /**
@@ -79,13 +81,19 @@ export function rawMessage(message: { readonly raw: ReadableStream<Uint8Array> }
 	let reader: ReadableStreamDefaultReader<Uint8Array> | null = null;
 	let chunks: Uint8Array[] = [];
 	let head: Promise<string | null> | null = null;
+	let bodyTaken = false;
+	let cancelled = false;
+	let eof = false;
 	const readHead = async (): Promise<string | null> => {
 		reader = message.raw.getReader();
 		const start = new Uint8Array(MAX_HEADER_BYTES);
 		let length = 0;
 		while (length < MAX_HEADER_BYTES) {
 			const { done, value } = await reader.read();
-			if (done) break;
+			if (done) {
+				eof = true;
+				break;
+			}
 			chunks.push(value);
 			const part = value.subarray(0, MAX_HEADER_BYTES - length);
 			start.set(part, length);
@@ -98,21 +106,38 @@ export function rawMessage(message: { readonly raw: ReadableStream<Uint8Array> }
 	return {
 		head: () => (head ??= readHead()),
 		body: () => {
+			if (bodyTaken) throw new Error("rawMessage.body() may only be taken once");
+			if (cancelled) throw new Error("rawMessage has already been cancelled");
+			bodyTaken = true;
 			if (!reader) return message.raw;
 			const rest = reader;
+			const drained = eof;
 			return new ReadableStream<Uint8Array>({
 				async pull(controller) {
 					const kept = chunks.shift();
 					if (kept) return controller.enqueue(kept);
+					if (drained) {
+						controller.close();
+						return;
+					}
 					const { done, value } = await rest.read();
 					if (done) controller.close();
 					else controller.enqueue(value);
 				},
 				async cancel(reason) {
 					chunks = [];
-					await rest.cancel(reason);
+					await rest.cancel(reason).catch(() => undefined);
 				},
 			});
+		},
+		cancel: async () => {
+			if (cancelled || bodyTaken) return;
+			cancelled = true;
+			chunks = [];
+			if (!reader) return;
+			const open = reader;
+			reader = null;
+			await open.cancel().catch(() => undefined);
 		},
 	};
 }
