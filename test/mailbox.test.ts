@@ -1,7 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createApiKey } from "../src/apikeys";
+import { CATCH_ALL_NOTE } from "../src/db";
 import worker, { app } from "../src/index";
-import { cleanupMailbox, emptyMailboxFolder, LOCAL_MAILBOX_ADDRESS, makeSnippet, readMailboxRaw } from "../src/mailbox";
+import { cleanupMailbox, emptyMailboxFolder, LOCAL_MAILBOX_ADDRESS, makeSnippet, readMailboxRaw, storeMailboxMessage } from "../src/mailbox";
+import { callWebhooks } from "../src/rules";
 import { loadSettings, saveSettings } from "../src/settings";
 import { signS3Request, testS3Connection } from "../src/storage";
 import { testDb } from "./helpers/d1";
@@ -470,5 +472,78 @@ describe("makeSnippet linear HTML stripping", () => {
 		expect(performance.now() - mailStart).toBeLessThan(500);
 		const stored = await db.prepare("SELECT subject, snippet FROM mailbox_messages WHERE folder = 'Skipped'").first<{ subject: string; snippet: string }>();
 		expect(stored).toEqual({ subject: "Adversarial HTML", snippet: "" });
+	});
+});
+
+describe("quota eviction protection, webhook rate limiting, and per-sender catch-all cap", () => {
+	it("never evicts INBOX or Sent messages when evict_oldest quota is filled by Skipped mail", async () => {
+		const settings = {
+			...(await loadSettings(db)),
+			mailboxEnabled: true,
+			mailboxQuotaMb: 1,
+			mailboxQuotaPolicy: "evict_oldest" as const,
+			mailboxMaxMessageKb: 2048,
+		};
+		const config = { workersPlan: "paid" as const, mailboxS3: { endpoint: "", bucket: "", region: "auto", accessKeyId: "", secretAccessKey: "", pathStyle: true, prefix: "" } } as any;
+		const body = new TextEncoder().encode("From: a@x.test\r\nTo: shop@a.test\r\nSubject: Big\r\n\r\n" + "X".repeat(600 * 1024));
+
+		// Seed an INBOX message (~600 KB) and a Trash message (~300 KB).
+		const inboxMsg = await storeMailboxMessage(env, config, settings, { folder: "INBOX", subject: "Important INBOX", raw: body });
+		const trashBody = new TextEncoder().encode("From: a@x.test\r\nTo: shop@a.test\r\nSubject: Trash\r\n\r\n" + "Y".repeat(300 * 1024));
+		const trashMsg = await storeMailboxMessage(env, config, settings, { folder: "Trash", subject: "Old Trash", raw: trashBody });
+		expect(inboxMsg?.storage_kind).toBe("d1");
+		expect(trashMsg?.storage_kind).toBe("d1");
+
+		// Incoming Skipped message (~600 KB) exceeds 1 MB quota: Trash is evicted, INBOX survives,
+		// and since remaining INBOX (600 KB) + Skipped (600 KB) > 1 MB, Skipped falls back to headers_only.
+		const skippedMsg = await storeMailboxMessage(env, config, settings, { folder: "Skipped", subject: "Spam flood", raw: body });
+		expect(skippedMsg?.storage_kind).toBe("headers_only");
+		const remaining = await db.prepare("SELECT id, folder FROM mailbox_messages ORDER BY folder").all<{ id: string; folder: string }>();
+		expect(remaining.results.map((r) => r.id)).toContain(inboxMsg!.id);
+		expect(remaining.results.map((r) => r.id)).not.toContain(trashMsg!.id);
+	});
+
+	it("deduplicates rule webhooks per message and rate-limits bursts per target", async () => {
+		let calls = 0;
+		vi.stubGlobal("fetch", async () => {
+			calls += 1;
+			return new Response("ok", { status: 200 });
+		});
+		const url = `https://hooks.example.com/unique-${crypto.randomUUID()}`;
+		// Duplicate URLs in one message fire only once.
+		await callWebhooks(TEST_SECRET, [{ rule: "r1", url }, { rule: "r2", url }], { alias: "a@a.test", sender: "s@x.test", subject: "hi" });
+		expect(calls).toBe(1);
+
+		// Burst past 30/min cap is throttled.
+		for (let i = 0; i < 35; i += 1) {
+			await callWebhooks(TEST_SECRET, [{ rule: "r1", url }], { alias: "a@a.test", sender: "s@x.test", subject: `hi ${i}` });
+		}
+		expect(calls).toBe(30);
+	});
+
+	it("enforces a per-sender-domain daily cap on catch-all alias creation so one sender cannot exhaust the site quota", async () => {
+		const ts = Math.floor(Date.now() / 1000);
+		const stmts: D1PreparedStatement[] = [];
+		for (let i = 0; i < 25; i += 1) {
+			const addr = `rand${i}@a.test`;
+			stmts.push(
+				db
+					.prepare("INSERT INTO aliases (address, num_id, uid, forward_mode, forward_enabled, note, created_at, updated_at) VALUES (?, ?, ?, 'all', 1, ?, ?, ?)")
+					.bind(addr, 500 + i, `uc_${i}`, CATCH_ALL_NOTE, ts, ts),
+				db
+					.prepare("INSERT INTO contacts (id, num_id, alias_address, email, reverse_local, created_at) VALUES (?, ?, ?, ?, ?, ?)")
+					.bind(`ct_${i}`, 500 + i, addr, `bot${i}@spammer.test`, `rev_${i}`, ts),
+			);
+		}
+		await db.batch(stmts);
+
+		// 26th catch-all address from spammer.test is rejected (per-sender-domain cap reached).
+		const rejected = await deliver("brandnew1@a.test", { from: "bot99@spammer.test", subject: "Flood" });
+		expect(rejected).toBe("This address does not exist");
+
+		// A different sender domain can still create a catch-all alias.
+		const allowed = await deliver("brandnew2@a.test", { from: "legit@friendly.test", subject: "Welcome" });
+		expect(allowed).toBeNull();
+		expect(sent).toHaveLength(1);
 	});
 });

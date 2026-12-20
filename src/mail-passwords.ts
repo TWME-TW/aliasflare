@@ -104,14 +104,15 @@ export function parseMailCredentials(headers: { get(name: string): string | null
 	return null;
 }
 
-/** Verifies a mail app password and optional protocol scope; updates last_used_at/last_country. */
+/** Verifies a mail app password against an explicit protocol scope (or "status"); updates last_used_at/last_country. */
 export async function verifyMailPassword(
 	db: D1Database,
 	creds: { username: string | null; password: string },
-	protocol?: MailProtocol,
+	protocol: MailProtocol | "status",
 	country: string | null = null,
 ): Promise<MailPasswordRow | null> {
 	if (!creds.password.startsWith(PASSWORD_PREFIX)) return null;
+	if (protocol !== "imap" && protocol !== "pop3" && protocol !== "smtp" && protocol !== "status") return null;
 	const row = await db
 		.prepare("SELECT id, name, username, prefix, allow_imap, allow_pop3, allow_smtp, created_at, last_used_at, last_country FROM mail_passwords WHERE hash = ?")
 		.bind(await sha256Hex(creds.password))
@@ -122,6 +123,7 @@ export async function verifyMailPassword(
 	if (protocol === "imap" && !row.allow_imap) return null;
 	if (protocol === "pop3" && !row.allow_pop3) return null;
 	if (protocol === "smtp" && !row.allow_smtp) return null;
+	if (protocol === "status" && !row.allow_imap && !row.allow_pop3 && !row.allow_smtp) return null;
 
 	const moved = !!country && country !== row.last_country;
 	// Match sessions' 5-minute throttle so active IMAP/Bridge polling does not burn D1 writes.

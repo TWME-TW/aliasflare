@@ -347,10 +347,29 @@ type ForwardInput = {
 
 /** Aliases incoming mail may create in 24 hours; past that, mail to a new address is refused until the next day. */
 export const MAX_NEW_ALIASES_FROM_MAIL_PER_DAY = 200;
+/** Per-sender-domain cap within 24 hours so one sender cannot exhaust the whole site's catch-all budget. */
+export const MAX_NEW_ALIASES_PER_SENDER_DOMAIN_PER_DAY = 25;
 
-async function newAliasesFromMailToday(db: D1Database): Promise<number> {
-	const row = await db.prepare("SELECT COUNT(*) AS n FROM aliases WHERE note = ? AND created_at > ?").bind(CATCH_ALL_NOTE, now() - 86400).first<{ n: number }>();
-	return Number(row?.n ?? 0);
+async function catchAllBudgetExhausted(db: D1Database, envelopeFrom?: string | null): Promise<boolean> {
+	const cutoff = now() - 86400;
+	const senderDomain = envelopeFrom ? domainOf(envelopeFrom) : "";
+	if (!senderDomain) {
+		const row = await db.prepare("SELECT COUNT(*) AS n FROM aliases WHERE note = ? AND created_at > ?").bind(CATCH_ALL_NOTE, cutoff).first<{ n: number }>();
+		return Number(row?.n ?? 0) >= MAX_NEW_ALIASES_FROM_MAIL_PER_DAY;
+	}
+	const [totalRes, senderRes] = await db.batch<{ n: number }>([
+		db.prepare("SELECT COUNT(*) AS n FROM aliases WHERE note = ? AND created_at > ?").bind(CATCH_ALL_NOTE, cutoff),
+		db
+			.prepare(
+				`SELECT COUNT(DISTINCT a.address) AS n FROM aliases a
+				 JOIN contacts c ON c.alias_address = a.address
+				 WHERE a.note = ? AND a.created_at > ? AND lower(substr(c.email, instr(c.email, '@') + 1)) = ?`,
+			)
+			.bind(CATCH_ALL_NOTE, cutoff, senderDomain),
+	]);
+	const total = Number(totalRes?.results?.[0]?.n ?? 0);
+	const bySender = Number(senderRes?.results?.[0]?.n ?? 0);
+	return total >= MAX_NEW_ALIASES_FROM_MAIL_PER_DAY || bySender >= MAX_NEW_ALIASES_PER_SENDER_DOMAIN_PER_DAY;
 }
 
 /** The settings and the alias in one D1 round trip. */
@@ -401,7 +420,7 @@ async function forwardMessage(env: Env, config: AppConfig, input: ForwardInput):
 	const createsHere =
 		createsAliasesFromMail(settings, aliasDomain) ||
 		(settings.aliasDomains.includes(aliasDomain) && !!domainRow?.auto_create_regex && matchesSafeRegex(domainRow.auto_create_regex, localPart));
-	const unknown = !known && (!createsHere || (await newAliasesFromMailToday(db)) >= MAX_NEW_ALIASES_FROM_MAIL_PER_DAY);
+	const unknown = !known && (!createsHere || (await catchAllBudgetExhausted(db, event.from)));
 	if (unknown && !input.claimUnknown) {
 		if (shouldStoreSkipped(settings, "unknown_alias")) {
 			try {

@@ -505,11 +505,35 @@ export function webhookKey(signingSecret: string): Promise<string> {
 	return hmacHex(signingSecret, "aliasflare rule webhook");
 }
 
+const MAX_WEBHOOKS_PER_MESSAGE = 5;
+const MAX_WEBHOOKS_PER_MINUTE_PER_TARGET = 30;
+const WEBHOOK_RATE_WINDOW_MS = 60_000;
+const webhookWindow = new Map<string, number[]>();
+
+function allowWebhookCall(targetKey: string, nowMs: number): boolean {
+	if (webhookWindow.size > 256) {
+		for (const [k, stamps] of webhookWindow) {
+			const recent = stamps.filter((t) => nowMs - t < WEBHOOK_RATE_WINDOW_MS);
+			if (recent.length) webhookWindow.set(k, recent);
+			else webhookWindow.delete(k);
+		}
+	}
+	const recent = (webhookWindow.get(targetKey) ?? []).filter((t) => nowMs - t < WEBHOOK_RATE_WINDOW_MS);
+	if (recent.length >= MAX_WEBHOOKS_PER_MINUTE_PER_TARGET) {
+		webhookWindow.set(targetKey, recent);
+		return false;
+	}
+	recent.push(nowMs);
+	webhookWindow.set(targetKey, recent);
+	return true;
+}
+
 /**
  * Calls the webhooks of the rules that matched: a JSON POST about the message (never its body),
  * signed in X-Aliasflare-Signature (HMAC-SHA256 of the body with the key on the Rules page, hex).
  * A slow or failing receiver never holds up or fails the message: each call gets 5 seconds, and
- * the outcome is only logged.
+ * the outcome is only logged. Deduplicates identical URLs per message and applies a per-target
+ * minute cap so inbound mail bursts cannot flood third-party endpoints.
  */
 export async function callWebhooks(
 	signingSecret: string,
@@ -519,11 +543,24 @@ export async function callWebhooks(
 ): Promise<void> {
 	if (!webhooks?.length) return;
 	const key = await webhookKey(signingSecret);
+	const seenUrls = new Set<string>();
+	const unique: NonNullable<RuleOutcome["webhooks"]> = [];
+	for (const item of webhooks) {
+		if (seenUrls.has(item.url)) continue;
+		seenUrls.add(item.url);
+		unique.push(item);
+		if (unique.length >= MAX_WEBHOOKS_PER_MESSAGE) break;
+	}
+	const nowMs = Date.now();
 	await Promise.all(
-		webhooks.map(async ({ rule, url }) => {
+		unique.map(async ({ rule, url }) => {
 			const safe = safeHttpsUrl(url, blockedHosts);
 			if (!safe) {
 				console.warn(JSON.stringify({ event: "webhook", rule, error: "disallowed url" }));
+				return;
+			}
+			if (!allowWebhookCall(`${safe.origin}${safe.pathname}`, nowMs)) {
+				console.warn(JSON.stringify({ event: "webhook", rule, error: "rate limited" }));
 				return;
 			}
 			const body = JSON.stringify({ event: "rule.matched", rule, alias: message.alias, sender: message.sender, subject: message.subject, received_at: new Date().toISOString() });
@@ -538,7 +575,8 @@ export async function callWebhooks(
 				await response.body?.cancel();
 				if (!response.ok) console.warn(JSON.stringify({ event: "webhook", rule, status: response.status }));
 			} catch (error) {
-				console.warn(JSON.stringify({ event: "webhook", rule, error: error instanceof Error ? error.message : String(error) }));
+				const errMsg = (error instanceof Error ? error.message : String(error)).replace(/[\r\n]+/g, " ").slice(0, 200);
+				console.warn(JSON.stringify({ event: "webhook", rule, error: errMsg }));
 			}
 		}),
 	);

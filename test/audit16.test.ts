@@ -100,12 +100,23 @@ describe("Audit 16: Security fixes & Cloudflare efficiency optimizations", () =>
 			expect(isSafeRegex("((x|xx)*)")).toBe(false);
 			expect(isSafeRegex(".*.*.*.*.*.*X")).toBe(false);
 			expect(isSafeRegex("a+b+c+d+e+")).toBe(false);
+			expect(isSafeRegex("a*a*b")).toBe(false);
+			expect(isSafeRegex("a*a*a*b")).toBe(false);
+			expect(isSafeRegex(".*.*.*x")).toBe(false);
+			expect(isSafeRegex(".*-.*x")).toBe(false);
+			expect(isSafeRegex("[a-z]+[a-z]+b")).toBe(false);
+			expect(isSafeRegex("[a-z-]+-[a-z]+$")).toBe(false);
+			expect(isSafeRegex("([a-z]+)([a-z]+)!")).toBe(false);
+			expect(isSafeRegex("a*b?a*c")).toBe(false);
+			expect(isSafeRegex("a{0,50}a{0,50}b")).toBe(false);
+			expect(isSafeRegex("a?a?a?a?a?a?a?a?a?a?aaaaaaaaaa")).toBe(false);
 		});
 
 		it("accepts legitimate domain auto-create patterns", () => {
 			expect(isSafeRegex("^[a-z0-9]+-[a-z0-9]+$")).toBe(true);
 			expect(isSafeRegex("^(shop|news)-[0-9]{2,6}$")).toBe(true);
 			expect(isSafeRegex("^dev\\.[a-z0-9._-]+$")).toBe(true);
+			expect(isSafeRegex("^([a-z0-9]+)-([a-z0-9]+)$")).toBe(true);
 		});
 	});
 

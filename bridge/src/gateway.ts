@@ -14,10 +14,10 @@ export type GatewayStatus = {
 	username: string;
 	mailboxEnabled: boolean;
 	protocols: { imap: boolean; pop3: boolean; smtp: boolean };
-	pop3Folders: string[];
-	pop3DeleteAction: "trash" | "archive" | "expunge";
-	smtpFromPolicy: "existing_aliases" | "auto_create";
-	smtpRateLimitPerHour: number;
+	pop3Folders?: string[];
+	pop3DeleteAction?: "trash" | "archive" | "expunge";
+	smtpFromPolicy?: "existing_aliases" | "auto_create";
+	smtpRateLimitPerHour?: number;
 };
 
 export type ImapFolderInfo = {

@@ -340,7 +340,10 @@ export async function deleteMailboxMessages(
 	return { deletedIds, s3Remaining: remainingS3 };
 }
 
-/** Enforces mailboxQuotaMb before inserting a new blob: either evicts oldest messages or refuses blob storage. */
+/**
+ * Enforces mailboxQuotaMb before inserting a new blob: either evicts oldest disposable messages
+ * (Trash first, then Skipped — never INBOX, Sent, or Failed) or refuses blob storage.
+ */
 async function enforceQuota(env: Env, config: AppConfig, settings: Settings, incomingBytes: number): Promise<boolean> {
 	const quotaBytes = settings.mailboxQuotaMb * 1024 * 1024;
 	if (quotaBytes <= 0) return true;
@@ -348,12 +351,16 @@ async function enforceQuota(env: Env, config: AppConfig, settings: Settings, inc
 	let current = Number(totalRow?.total ?? 0);
 	if (current + incomingBytes <= quotaBytes) return true;
 	if (settings.mailboxQuotaPolicy === "stop_storing") return false;
+	// Hard ceiling against concurrent deliveries racing past the quota check.
+	if (current >= Math.floor(quotaBytes * 1.2)) return false;
 
-	// Evict oldest messages (Trash first, then Skipped, then others) in one batched deletion until under quota.
+	// Evict oldest disposable messages (Trash first, then Skipped) in one batched deletion until under quota.
+	// Protected folders (INBOX, Sent, Failed) are never auto-evicted so unauthenticated inbound mail
+	// cannot destroy the owner's stored messages.
 	const { results } = await env.DB.prepare(
 		`SELECT id, size_bytes, storage_kind, storage_key FROM mailbox_messages
-		 WHERE storage_kind != 'headers_only'
-		 ORDER BY CASE folder WHEN 'Trash' THEN 0 WHEN 'Skipped' THEN 1 ELSE 2 END ASC, created_at ASC LIMIT 50`,
+		 WHERE storage_kind != 'headers_only' AND folder IN ('Trash', 'Skipped')
+		 ORDER BY CASE folder WHEN 'Trash' THEN 0 ELSE 1 END ASC, created_at ASC LIMIT 50`,
 	).all<{ id: string; size_bytes: number; storage_kind: string; storage_key: string | null }>();
 	const toEvict: { id: string; size_bytes: number; storage_kind: string; storage_key: string | null }[] = [];
 	for (const candidate of results) {
@@ -445,7 +452,8 @@ export async function storeMailboxMessage(
 				}
 			}
 		} catch (error) {
-			console.warn("Mailbox raw blob storage failed, kept headers_only:", id, error instanceof Error ? error.message : error);
+			const msg = (error instanceof Error ? error.message : String(error)).replace(/[\r\n]+/g, " ").slice(0, 200);
+			console.warn("Mailbox raw blob storage failed, kept headers_only:", id, msg);
 			storageKind = "headers_only";
 			storageKey = null;
 			d1BlobStmt = null;
@@ -485,7 +493,8 @@ export async function storeMailboxMessage(
 			// Insert metadata and D1 blob together in one round trip (metadata first so FK passes).
 			await env.DB.batch([insertMsg("d1", null, null), d1BlobStmt]);
 		} catch (error) {
-			console.warn("Mailbox D1 blob storage failed, kept headers_only:", id, error instanceof Error ? error.message : error);
+			const msg = (error instanceof Error ? error.message : String(error)).replace(/[\r\n]+/g, " ").slice(0, 200);
+			console.warn("Mailbox D1 blob storage failed, kept headers_only:", id, msg);
 			storageKind = "headers_only";
 			storageKey = null;
 			rawHeaders = rawBytes ? extractHeaderBlock(rawBytes) : null;
