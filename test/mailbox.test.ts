@@ -660,7 +660,7 @@ describe("quota eviction protection, webhook rate limiting, and per-sender catch
 			const addr = `rand${i}@a.test`;
 			stmts.push(
 				db
-					.prepare("INSERT INTO aliases (address, num_id, uid, forward_mode, forward_enabled, note, auto_source, created_at, updated_at) VALUES (?, ?, ?, 'all', 1, ?, '?spammer.test', ?, ?)")
+					.prepare("INSERT INTO aliases (address, num_id, uid, forward_mode, forward_enabled, note, auto_source, created_at, updated_at) VALUES (?, ?, ?, 'all', 1, ?, 'spammer.test', ?, ?)")
 					.bind(addr, 500 + i, `uc_${i}`, CATCH_ALL_NOTE, ts, ts),
 			);
 		}
@@ -668,11 +668,12 @@ describe("quota eviction protection, webhook rate limiting, and per-sender catch
 		await saveSettings(db, { ...(await loadSettings(db)), newAliasesPerSender: 50 });
 
 		// 51st catch-all address from spammer.test is rejected (per-sender-domain cap reached).
-		const rejected = await deliver("brandnew1@a.test", { from: "bot99@spammer.test", subject: "Flood" });
+		const spfPass = (addr: string) => [`Authentication-Results: mx.cloudflare.net; spf=pass smtp.mailfrom=${addr}`];
+		const rejected = await deliver("brandnew1@a.test", { from: "bot99@spammer.test", subject: "Flood", extraHeaders: spfPass("bot99@spammer.test") });
 		expect(rejected).toBe("This address does not exist");
 
-		// A different sender domain can still create a catch-all alias.
-		const allowed = await deliver("brandnew2@a.test", { from: "legit@friendly.test", subject: "Welcome" });
+		// A different SPF-verified sender domain can still create a catch-all alias.
+		const allowed = await deliver("brandnew2@a.test", { from: "legit@friendly.test", subject: "Welcome", extraHeaders: spfPass("legit@friendly.test") });
 		expect(allowed).toBeNull();
 		expect(sent).toHaveLength(1);
 	});
