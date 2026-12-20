@@ -594,6 +594,7 @@ describe("quota eviction protection, webhook rate limiting, and per-sender catch
 			);
 			return rejected;
 		};
+		await saveSettings(db, { ...(await loadSettings(db)), newAliasesPerSender: 50 });
 		// One sender, a different From each time, half of them naming gmail.test.
 		let accepted = 0;
 		for (let i = 0; i < 60; i += 1) {
@@ -602,6 +603,20 @@ describe("quota eviction protection, webhook rate limiting, and per-sender catch
 		expect(accepted).toBe(50);
 		// The domain it named is not held to account for it.
 		expect(await mail("real@a.test", "b@gmail.test", "b@gmail.test", pass("gmail.test"))).toBeNull();
+
+		// Both limits come from Settings: raised, or 0 for none.
+		const next = (to: string) => mail(to, "b@evil.test", "b@evil.test", pass("evil.test"));
+		const limits = async (newAliasesPerDay: number, newAliasesPerSender: number) => saveSettings(db, { ...(await loadSettings(db)), newAliasesPerDay, newAliasesPerSender });
+		await limits(1000, 51);
+		expect(await next("s1@a.test")).toBeNull();
+		expect(await next("s2@a.test")).not.toBeNull();
+		await limits(52, 0);
+		expect(await next("s3@a.test")).not.toBeNull();
+		// Aliases SMTP made have an allowance of their own.
+		await db.prepare("UPDATE aliases SET auto_source = 'smtp' WHERE address = 's1@a.test'").run();
+		expect(await next("s3@a.test")).toBeNull();
+		await limits(0, 0);
+		expect(await next("s4@a.test")).toBeNull();
 	});
 
 	it("never applies a rule whose stored regex cannot be run, and says so on the Rules page", async () => {
@@ -631,6 +646,7 @@ describe("quota eviction protection, webhook rate limiting, and per-sender catch
 			);
 		}
 		await db.batch(stmts);
+		await saveSettings(db, { ...(await loadSettings(db)), newAliasesPerSender: 50 });
 
 		// 51st catch-all address from spammer.test is rejected (per-sender-domain cap reached).
 		const rejected = await deliver("brandnew1@a.test", { from: "bot99@spammer.test", subject: "Flood" });

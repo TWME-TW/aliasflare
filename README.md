@@ -33,7 +33,7 @@ Give every site its own address on your domains. aliasflare forwards their mail 
 ## Features
 
 **Aliases and replies**
-- **Any number of alias domains.** Mail to any address on them arrives (an Email Routing catch-all), and you can create aliases ahead of time on the alias page or from the apps. Mail creates at most 200 new aliases a day, so mail to thousands of made-up addresses does not make thousands of aliases, and you can turn this off for all alias domains or for some (addy.io's catch-all setting).
+- **Any number of alias domains.** Mail to any address on them arrives (an Email Routing catch-all), and you can create aliases ahead of time on the alias page or from the apps. Mail creates at most 1,000 new aliases a day, 200 of them from one sender domain, so mail to thousands of made-up addresses does not fill the list; both limits can be changed or removed in Settings. Sending from new addresses over SMTP has the same daily allowance of its own. You can also turn this off for all alias domains or for some (addy.io's catch-all setting).
 - **Forward to your real inbox.** Every alias forwards to a default address, or to its own.
 - **Reply through reverse aliases.** Each correspondent gets a private address. Mail you send to it goes out from the alias. Your real address is also replaced in calendar answers and in the headers of attached messages (not inside their encoded parts).
 - **One reverse-alias domain per alias domain.** Correspondents of `shop@a.com` write to `reply+…@r.a.com`, those of `me@b.net` to `reply+…@r.b.net`. Nothing a correspondent sees ties your domains together, and a reverse alias only works on its own domain.

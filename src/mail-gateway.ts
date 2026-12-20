@@ -34,7 +34,6 @@ import { mailflareReady } from "./config";
 import { mailflareConfig, sendViaMailflare } from "./mailflare";
 import { parseMailCredentials, verifyMailPassword, type MailPasswordRow, type MailProtocol } from "./mail-passwords";
 import { OUTBOUND_ATTACHMENT_LIMITS, sendOutbound, unsendableAttachments, type OutboundAttachment } from "./outbound";
-import { MAX_NEW_ALIASES_FROM_MAIL_PER_DAY } from "./forward";
 import { runRules } from "./rules";
 import { clientKey } from "./ratelimit";
 import { loadSettings, type Settings } from "./settings";
@@ -492,7 +491,7 @@ mailGateway.post("/smtp/send", async (c) => {
 			.prepare("SELECT COUNT(*) AS n FROM aliases WHERE auto_source = ? AND created_at > ?")
 			.bind(SMTP_AUTO_SOURCE, now() - 86400)
 			.first<{ n: number }>();
-		if (Number(createdToday?.n ?? 0) >= MAX_NEW_ALIASES_FROM_MAIL_PER_DAY) {
+		if (settings.newAliasesPerDay > 0 && Number(createdToday?.n ?? 0) >= settings.newAliasesPerDay) {
 			return c.json({ error: "Daily alias creation limit exceeded" }, 429);
 		}
 		alias = await ensureAlias(db, mailFrom, "", { forwardEnabled: settings.autoForwardNewAliases, autoSource: SMTP_AUTO_SOURCE });

@@ -593,6 +593,7 @@ describe("Mail Gateway API (/mail-api/v1) and IMAP / POP3 / SMTP Bridge", () => 
 			pop3Folders: ["INBOX"] as ("INBOX")[],
 			pop3DeleteAction: "archive" as const,
 			smtpFromPolicy: "auto_create" as const,
+			newAliasesPerDay: 200,
 		};
 		await saveSettings(db, settings);
 		const { password, row } = await createMailPassword(db, { name: "All", username: "allu", allowImap: true, allowPop3: true, allowSmtp: true });

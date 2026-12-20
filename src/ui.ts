@@ -26,6 +26,7 @@ import {
 	UNSUBSCRIBE_BEHAVIORS,
 	UNSUBSCRIBE_FALLBACKS,
 	type Settings,
+	MAX_NEW_ALIASES_SETTING,
 } from "./settings";
 import { STORAGE_BACKENDS, type S3Options } from "./storage";
 import { APP_SCRIPT, OPENPGP_BROWSER, PASSKEY_SCRIPT } from "./client";
@@ -973,6 +974,11 @@ ${settings.aliasDomains.length > 1
 ${settings.aliasDomains.map((domain) => html`<label class="check"><input type="hidden" name="fromMailShown:${domain}" value="1" /><input type="checkbox" name="fromMail:${domain}" value="1" ${settings.aliasesFromMailOff.includes(domain) ? "" : "checked"} /><span><code>${domain}</code></span></label>`)}
 </fieldset>`
 	: ""}
+<label for="newAliasesPerDay">${t("settings.newAliasesPerDay")}</label>
+<input id="newAliasesPerDay" name="newAliasesPerDay" type="number" min="0" max="${MAX_NEW_ALIASES_SETTING}" value="${String(settings.newAliasesPerDay)}" />
+<label for="newAliasesPerSender">${t("settings.newAliasesPerSender")}</label>
+<input id="newAliasesPerSender" name="newAliasesPerSender" type="number" min="0" max="${MAX_NEW_ALIASES_SETTING}" value="${String(settings.newAliasesPerSender)}" />
+<p class="help">${t("settings.newAliasesHelp")}</p>
 ${checkbox("autoForwardNewAliases", settings.autoForwardNewAliases, t("settings.autoForward"), t("settings.autoForwardHelp"))}
 <p class="help mt12"><a href="/onboarding">${t("onb.rerunLink")} <span class="arrow" aria-hidden="true">→</span></a></p>
 </section>

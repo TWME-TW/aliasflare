@@ -75,6 +75,25 @@ describe("mail creating aliases, domain by domain", () => {
 		expect(page).not.toContain('name="fromMail:b.test" value="1" checked');
 	});
 
+	it("saves the daily alias limits, and keeps them when a form does not send them", async () => {
+		const cookie = await signIn(db);
+		const limits = async () => {
+			const { newAliasesPerDay, newAliasesPerSender } = await loadSettings(db);
+			return [newAliasesPerDay, newAliasesPerSender];
+		};
+		const save = (fields: Record<string, string>) => post(cookie, "/settings", { aliasDomains: "a.test b.test", createAliasesFromMail: "1", ...fields });
+		expect(await limits()).toEqual([1000, 200]);
+		await save({ newAliasesPerDay: "5000", newAliasesPerSender: "0" });
+		expect(await limits()).toEqual([5000, 0]);
+		const page = await (await app.fetch(new Request(`${ORIGIN}/settings`, { headers: { cookie } }), env)).text();
+		expect(page).toMatch(/name="newAliasesPerDay"[^>]* value="5000"/);
+		await save({});
+		expect(await limits()).toEqual([5000, 0]);
+		// An emptied field is the default again, not "no limit".
+		await save({ newAliasesPerDay: "", newAliasesPerSender: "-5" });
+		expect(await limits()).toEqual([1000, 0]);
+	});
+
 	it("is shown and switched per domain in the addy.io API", async () => {
 		const domains = (await call("/v1/domains")).json.data;
 		expect(domains.map((d: { catch_all: boolean }) => d.catch_all)).toEqual([true, true]);

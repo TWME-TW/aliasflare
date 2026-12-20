@@ -104,6 +104,10 @@ export type Settings = {
 	 * address that is not an alias yet is refused, so made-up addresses do not fill the list.
 	 */
 	createAliasesFromMail: boolean;
+	/** New aliases mail may create in 24 hours; sending over SMTP has the same allowance of its own. 0: no limit. */
+	newAliasesPerDay: number;
+	/** How many of those one sender domain may create, so it cannot use up the whole allowance. 0: no limit. */
+	newAliasesPerSender: number;
 	/** Alias domains where mail does not create aliases even so (addy.io's catch-all off for a domain). */
 	aliasesFromMailOff: string[];
 	/** Forwarding addresses that get mail encrypted to their PGP key (kept from the pgp_keys table). */
@@ -198,6 +202,8 @@ export const DEFAULT_SETTINGS: Settings = {
 	defaultDestination: "",
 	autoForwardNewAliases: true,
 	createAliasesFromMail: true,
+	newAliasesPerDay: 1000,
+	newAliasesPerSender: 200,
 	aliasesFromMailOff: [],
 	pgpRecipients: [],
 	removeTrackers: true,
@@ -289,6 +295,9 @@ export function createsAliasesFromMail(settings: Settings, domain: string): bool
 	return settings.createAliasesFromMail && settings.aliasDomains.includes(domain) && !settings.aliasesFromMailOff.includes(domain);
 }
 
+/** The highest number the daily alias limits take; 0 is the way to have none. */
+export const MAX_NEW_ALIASES_SETTING = 100000;
+
 /** Keeps only known keys with valid values; anything else falls back to the default. */
 export function normalizeSettings(raw: Record<string, unknown>): Settings {
 	const aliasDomains = Array.isArray(raw.aliasDomains)
@@ -325,6 +334,8 @@ export function normalizeSettings(raw: Record<string, unknown>): Settings {
 		autoForwardNewAliases:
 			typeof raw.autoForwardNewAliases === "boolean" ? raw.autoForwardNewAliases : DEFAULT_SETTINGS.autoForwardNewAliases,
 		createAliasesFromMail: typeof raw.createAliasesFromMail === "boolean" ? raw.createAliasesFromMail : DEFAULT_SETTINGS.createAliasesFromMail,
+		newAliasesPerDay: clampInt(raw.newAliasesPerDay, DEFAULT_SETTINGS.newAliasesPerDay, 0, MAX_NEW_ALIASES_SETTING),
+		newAliasesPerSender: clampInt(raw.newAliasesPerSender, DEFAULT_SETTINGS.newAliasesPerSender, 0, MAX_NEW_ALIASES_SETTING),
 		pgpRecipients: Array.isArray(raw.pgpRecipients) ? [...new Set(raw.pgpRecipients.map(cleanAddress).filter(Boolean))].slice(0, 1000) : [],
 		aliasesFromMailOff: Array.isArray(raw.aliasesFromMailOff) ? aliasDomains.filter((domain) => (raw.aliasesFromMailOff as unknown[]).includes(domain)) : [],
 		removeTrackers: typeof raw.removeTrackers === "boolean" ? raw.removeTrackers : DEFAULT_SETTINGS.removeTrackers,

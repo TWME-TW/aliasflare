@@ -4,12 +4,12 @@ import { beforeEach, describe, expect, it } from "vitest";
 import worker from "../src/index";
 import { calendarOrganizers, carriesAddresses, rewriteAttachment } from "../src/attachments";
 import { CATCH_ALL_NOTE, ensureAlias, ensureContact } from "../src/db";
-import { handleInbound, MAX_NEW_ALIASES_FROM_MAIL_PER_DAY } from "../src/forward";
+import { handleInbound } from "../src/forward";
 import { checkSetupCode, issueSetupCode } from "../src/passkeys";
 import type { AppConfig } from "../src/config";
 import { findAddressesOnDomain } from "../src/format";
 import { stripSignedLinks } from "../src/reply";
-import { loadSettings, saveSettings } from "../src/settings";
+import { DEFAULT_SETTINGS, loadSettings, saveSettings } from "../src/settings";
 import { testDb } from "./helpers/d1";
 import { TEST_SECRET } from "./helpers/session";
 
@@ -154,7 +154,7 @@ describe("L2-L5", () => {
 		expect(other.result).toBe("skipped: no such alias");
 		expect(await db.prepare("SELECT COUNT(*) AS n FROM aliases").first()).toEqual({ n: 0 });
 
-		const values = Array.from({ length: MAX_NEW_ALIASES_FROM_MAIL_PER_DAY }, (_, i) => `('n${i}@a.test', ${i + 1}, 'u${i}', '${CATCH_ALL_NOTE}', ${Math.floor(Date.now() / 1000)}, 1)`);
+		const values = Array.from({ length: DEFAULT_SETTINGS.newAliasesPerDay }, (_, i) => `('n${i}@a.test', ${i + 1}, 'u${i}', '${CATCH_ALL_NOTE}', ${Math.floor(Date.now() / 1000)}, 1)`);
 		await db.prepare(`INSERT INTO aliases (address, num_id, uid, note, created_at, updated_at) VALUES ${values.join(", ")}`).run();
 		const full = await handleInbound(env, config, { messageId: "m2", to: "fresh@a.test", from: "s@t.test" } as never, "https://alias.test");
 		expect(full.result).toBe("skipped: no such alias");
