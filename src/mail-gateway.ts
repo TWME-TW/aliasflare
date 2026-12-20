@@ -107,11 +107,24 @@ function synthesizeHeadersOnlyRaw(msg: {
 	return new TextEncoder().encode(`${headerBlock}\r\n\r\n${body}\r\n`);
 }
 
-function protocolForPath(pathname: string): MailProtocol | null {
-	if (pathname.includes("/imap/")) return "imap";
-	if (pathname.includes("/pop3/")) return "pop3";
-	if (pathname.includes("/smtp/")) return "smtp";
+function protocolForPath(path: string): MailProtocol | null {
+	if (/^(?:\/mail-api\/v1)?\/imap(?:\/|$)/.test(path)) return "imap";
+	if (/^(?:\/mail-api\/v1)?\/pop3(?:\/|$)/.test(path)) return "pop3";
+	if (/^(?:\/mail-api\/v1)?\/smtp(?:\/|$)/.test(path)) return "smtp";
 	return null;
+}
+
+function protocolDisabledError(protocol: MailProtocol, settings: Settings): string | null {
+	if (protocol === "imap" && (!settings.mailboxEnabled || !settings.imapEnabled)) return "IMAP is disabled";
+	if (protocol === "pop3" && (!settings.mailboxEnabled || !settings.pop3Enabled)) return "POP3 is disabled";
+	if (protocol === "smtp" && !settings.smtpEnabled) return "SMTP is disabled";
+	return null;
+}
+
+function protocolPermitted(protocol: MailProtocol, cred: MailPasswordRow): boolean {
+	if (protocol === "imap") return !!cred.allow_imap;
+	if (protocol === "pop3") return !!cred.allow_pop3;
+	return !!cred.allow_smtp;
 }
 
 export const mailGateway = new Hono<GatewayEnv>();
@@ -125,17 +138,14 @@ mailGateway.use("*", async (c, next) => {
 	if (!creds) {
 		return c.json({ error: "Authentication required" }, 401, { "WWW-Authenticate": 'Basic realm="aliasflare-mail"' });
 	}
-	const protocol = protocolForPath(new URL(c.req.url).pathname);
+	// Use Hono's decoded routing path (c.req.path), never the raw URL pathname, so percent-encoded
+	// segments like /%69map/folders cannot bypass protocol checks while still matching Hono routes.
+	const protocol = protocolForPath(c.req.path);
 	const settings = c.get("settings") ?? (await loadSettings(c.env.DB));
 
-	if (protocol === "imap" && (!settings.mailboxEnabled || !settings.imapEnabled)) {
-		return c.json({ error: "IMAP is disabled" }, 403);
-	}
-	if (protocol === "pop3" && (!settings.mailboxEnabled || !settings.pop3Enabled)) {
-		return c.json({ error: "POP3 is disabled" }, 403);
-	}
-	if (protocol === "smtp" && !settings.smtpEnabled) {
-		return c.json({ error: "SMTP is disabled" }, 403);
+	const disabledError = protocol ? protocolDisabledError(protocol, settings) : null;
+	if (disabledError) {
+		return c.json({ error: disabledError }, 403);
 	}
 
 	const country = ((c.req.raw as Request & { cf?: { country?: string } }).cf?.country ?? "").toUpperCase() || null;
@@ -155,6 +165,19 @@ mailGateway.use("*", async (c, next) => {
 	c.header("Cache-Control", "no-store");
 	return next();
 });
+
+// Defense in depth: bind protocol enforcement directly to each route subtree so a future mount
+// path change or router quirk can never reach a protocol handler without both checks passing.
+for (const protocol of ["imap", "pop3", "smtp"] as const) {
+	mailGateway.use(`/${protocol}/*`, async (c, next) => {
+		const disabledError = protocolDisabledError(protocol, c.get("mailSettings"));
+		if (disabledError) return c.json({ error: disabledError }, 403);
+		if (!protocolPermitted(protocol, c.get("mailCred"))) {
+			return c.json({ error: "Invalid credentials or protocol not permitted" }, 401);
+		}
+		return next();
+	});
+}
 
 // Status & capability discovery for the Bridge.
 mailGateway.get("/status", async (c) => {

@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createApiKey } from "../src/apikeys";
 import worker, { app } from "../src/index";
-import { cleanupMailbox, emptyMailboxFolder, LOCAL_MAILBOX_ADDRESS, readMailboxRaw } from "../src/mailbox";
+import { cleanupMailbox, emptyMailboxFolder, LOCAL_MAILBOX_ADDRESS, makeSnippet, readMailboxRaw } from "../src/mailbox";
 import { loadSettings, saveSettings } from "../src/settings";
 import { signS3Request, testS3Connection } from "../src/storage";
 import { testDb } from "./helpers/d1";
@@ -433,5 +433,42 @@ describe("mailbox layout with long URLs", () => {
 		expect(css).toContain(".mb-snippet { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; max-width:100%; }");
 		expect(css).toContain(".mb-subj-link { min-width:0; max-width:100%; overflow-wrap:anywhere;");
 		expect(css).toContain("table.rt.mailbox td.mb-subject > .mb-subj");
+	});
+});
+
+describe("makeSnippet linear HTML stripping", () => {
+	it("strips style, script, comments, and tags cleanly without shifting indices on Unicode", () => {
+		expect(makeSnippet("  Hello \n\t world  ", "<p>Ignored</p>")).toBe("Hello world");
+		expect(makeSnippet("   \n\t  ", "<style>body { color: red; }</style><!-- note --><p>Hello <b>world</b></p><script>alert(1)</script>")).toBe(
+			"Hello world",
+		);
+		expect(makeSnippet(null, "<p>\u0130stanbul</p><STYLE type='text/css'>a{}</STYLE  ><p>After</p>")).toBe("\u0130stanbul After");
+		expect(makeSnippet(null, "<stylesheet>Keep me</stylesheet>")).toBe("Keep me");
+	});
+
+	it("handles large adversarial unclosed HTML inputs in linear time without backtracking", async () => {
+		const payloads = [
+			"<style ".repeat(40_000),
+			"<script ".repeat(35_000),
+			"<".repeat(256_000),
+			"<!--".repeat(64_000),
+			"<STYLE ".repeat(40_000) + "</STYLE><p>Tail</p>",
+		];
+		const started = performance.now();
+		for (const html of payloads) {
+			const snippet = makeSnippet(null, html);
+			expect(snippet.length).toBeLessThanOrEqual(300);
+		}
+		expect(performance.now() - started).toBeLessThan(250);
+
+		// End-to-end inbound HTML-only mail with unclosed <style repeats to a disabled alias
+		await db
+			.prepare("INSERT INTO aliases (address, num_id, uid, forward_mode, forward_enabled, created_at, updated_at) VALUES ('off@a.test', 1, 'u1', 'none', 0, 1, 1)")
+			.run();
+		const mailStart = performance.now();
+		await deliver("off@a.test", { subject: "Adversarial HTML", html: "<style ".repeat(20_000) });
+		expect(performance.now() - mailStart).toBeLessThan(500);
+		const stored = await db.prepare("SELECT subject, snippet FROM mailbox_messages WHERE folder = 'Skipped'").first<{ subject: string; snippet: string }>();
+		expect(stored).toEqual({ subject: "Adversarial HTML", snippet: "" });
 	});
 });

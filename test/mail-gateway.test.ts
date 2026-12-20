@@ -177,6 +177,54 @@ describe("Mail Gateway API (/mail-api/v1) and IMAP / POP3 / SMTP Bridge", () => 
 		expect((await callGateway("/imap/folders", { user: "owner", pass: password })).status).toBe(401);
 	});
 
+	it("blocks percent-encoded gateway paths from bypassing protocol toggles or password scopes", async () => {
+		const { password } = await createMailPassword(db, {
+			name: "IMAP-only",
+			username: "imaponly",
+			allowImap: true,
+			allowPop3: false,
+			allowSmtp: false,
+		});
+		const creds = { user: "imaponly", pass: password };
+		const smtpPayload = JSON.stringify({
+			mailFrom: "shop@a.test",
+			rcptTo: ["friend@x.test"],
+			raw: Buffer.from(rawEml("shop@a.test", "friend@x.test", "Bypass test", "Should not send")).toString("base64"),
+		});
+
+		// All protocols globally disabled -> percent-encoded paths must still return 403
+		expect((await callGateway("/%69map/folders", creds)).status).toBe(403);
+		expect((await callGateway("/p%6fp3/messages", creds)).status).toBe(403);
+		expect((await callGateway("/sm%74p/send", creds, { method: "POST", body: smtpPayload })).status).toBe(403);
+		expect(
+			(
+				await app.fetch(
+					new Request("https://alias.test/%6dail-api/v1/%69map/folders", {
+						headers: { Authorization: basicHeader(creds.user, creds.pass) },
+					}),
+					env,
+				)
+			).status,
+		).toBe(403);
+		expect(sentOutbound).toHaveLength(0);
+
+		// /status remains accessible for capability discovery
+		expect((await callGateway("/status", creds)).status).toBe(200);
+
+		// Enable all protocols globally -> IMAP-only password must still be rejected on encoded POP3/SMTP paths (401)
+		await saveSettings(db, {
+			...DEFAULT_SETTINGS,
+			aliasDomains: ["a.test"],
+			imapEnabled: true,
+			pop3Enabled: true,
+			smtpEnabled: true,
+		});
+		expect((await callGateway("/%69map/folders", creds)).status).toBe(200);
+		expect((await callGateway("/p%6fp3/messages", creds)).status).toBe(401);
+		expect((await callGateway("/sm%74p/send", creds, { method: "POST", body: smtpPayload })).status).toBe(401);
+		expect(sentOutbound).toHaveLength(0);
+	});
+
 	it("supports IMAP folders, flags, move, copy, append, and expunge via Gateway API", async () => {
 		await saveSettings(db, { ...DEFAULT_SETTINGS, aliasDomains: ["a.test"], imapEnabled: true });
 		const { password } = await createMailPassword(db, { name: "Client", username: "me", allowImap: true, allowPop3: false, allowSmtp: false });
