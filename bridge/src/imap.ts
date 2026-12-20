@@ -27,6 +27,11 @@ function quoteImap(value: string): string {
 	return `"${value.replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/[\r\n\0]/g, " ")}"`;
 }
 
+/** Flags as IMAP atoms only: anything else in one would read as more of the response than a flag. */
+export function formatFlags(flags: string[]): string {
+	return flags.filter((flag) => flag.length <= 64 && /^\\?[^\s\x00-\x1f\x7f-\uffff(){%*"\\\]]+$/.test(flag)).join(" ");
+}
+
 function formatImapDate(epochSec: number): string {
 	const d = new Date(epochSec * 1000);
 	const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
@@ -523,7 +528,7 @@ export function attachImapSession(socket: Duplex, opts: ImapServerOptions, initi
 				for (const msg of targets) {
 					const parts: (string | Buffer)[] = [];
 					if (wantsUid) parts.push(`UID ${msg.uid}`);
-					if (wantsFlags) parts.push(`FLAGS (${msg.flags.join(" ")})`);
+					if (wantsFlags) parts.push(`FLAGS (${formatFlags(msg.flags)})`);
 					if (wantsSize) parts.push(`RFC822.SIZE ${msg.size}`);
 					if (wantsInternalDate) parts.push(`INTERNALDATE ${formatImapDate(msg.createdAt)}`);
 					if (wantsEnvelope) parts.push(`ENVELOPE ${buildEnvelope(msg)}`);
@@ -579,7 +584,7 @@ export function attachImapSession(socket: Duplex, opts: ImapServerOptions, initi
 					const payload = action.startsWith("+") ? { add: flags } : action.startsWith("-") ? { remove: flags } : { set: flags };
 					msg.flags = await opts.gateway.imapFlags(creds, msg.id, payload);
 					if (!silent) {
-						write(`* ${msg.seq} FETCH (UID ${msg.uid} FLAGS (${msg.flags.join(" ")}))\r\n`);
+						write(`* ${msg.seq} FETCH (UID ${msg.uid} FLAGS (${formatFlags(msg.flags)}))\r\n`);
 					}
 				}
 				write(`${tag} OK STORE completed\r\n`);

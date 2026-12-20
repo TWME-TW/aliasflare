@@ -33,6 +33,7 @@ const dictionary: Dictionary = {
 	"dash.finishConnection": "Buɗe Saituna",
 	"dash.setDestination": "Saita adireshin tura saƙo na asali don saƙonni su sami inda za su tafi.",
 	"dash.goToSettings": "Buɗe saituna",
+	"dash.unusableRules": "Waɗannan dokokin a kunne suke amma ba sa aiki, domin aliasflare ba zai iya gudanar da regular expression da ke cikinsu ba; dokar toshewa a cikinsu ba ta toshe komai: {names}.",
 	"dash.aliasesHelp": "Laƙabi yana bayyana a nan idan ka ƙirƙire shi, ko bayan ya karɓi saƙo na farko.",
 	"dash.noAliases": "Babu laƙabi tukuna. Ƙirƙiri ɗaya a sama, ko aika saƙon gwaji zuwa kowane adireshi a kan domain ɗin laƙabi.",
 	"dash.colAlias": "Laƙabi",

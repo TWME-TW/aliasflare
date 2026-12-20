@@ -29,6 +29,7 @@ const dictionary: Dictionary = {
 	"dash.finishConnection": "打开设置",
 	"dash.setDestination": "请设置默认转发地址，邮件才有地方可送。",
 	"dash.goToSettings": "前往设置",
+	"dash.unusableRules": "以下规则虽已启用，但其中的正则表达式无法执行，因此不会应用；若是屏蔽规则，就不会屏蔽任何邮件：{names}。",
 	"dash.aliasesHelp": "别名在您创建时或首次收到邮件后会出现在这里。",
 	"dash.noAliases": "还没有别名。请在上方创建一个，或向别名域名下的任意地址发送测试邮件。",
 	"dash.colAlias": "别名",

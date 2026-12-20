@@ -88,7 +88,7 @@ import {
 import { deviceLabel, listSessions, sessionHandle } from "./sessions";
 import { handleReverseAliasMail } from "./reply";
 import { createLabel, deleteLabel, LabelError, labelsOf, listLabels, MAX_LABELS, setAliasLabels, toggleAliasLabels, updateLabel } from "./labels";
-import { cleanRule, createRule, deleteRule, getRule, listRules, MAX_CONDITIONS, MAX_RULES, MAX_VALUE_LENGTH, MAX_VALUES, moveRule, RuleError, setRuleActive, updateRule, webhookKey, type Rule } from "./rules";
+import { cleanRule, createRule, deleteRule, getRule, listRules, MAX_CONDITIONS, MAX_RULES, MAX_VALUE_LENGTH, MAX_VALUES, moveRule, RuleError, setRuleActive, unusableRules, updateRule, webhookKey, type Rule } from "./rules";
 import { isRandomAliasFormat, loadSettings, MAX_ALIAS_DOMAINS, normalizeSettings, saveSettingKeys, settingsFromRows, type Settings } from "./settings";
 import {
 	aliasPage,
@@ -1073,8 +1073,9 @@ app.get("/", async (c) => {
 		params.push(like, like, like, like);
 	}
 	const clause = `WHERE ${where.join(" AND ")}`;
-	const [labels, [aliasesRes, countedRes, activityRes]] = await Promise.all([
+	const [labels, unusable, [aliasesRes, countedRes, activityRes]] = await Promise.all([
 		listLabels(db),
+		unusableRules(db),
 		db.batch([
 			db
 				.prepare(
@@ -1093,7 +1094,7 @@ app.get("/", async (c) => {
 	const byAlias = labels.length ? await labelsOf(db, aliases.map((alias) => alias.address)) : new Map();
 	const withLabels = aliases.map((alias) => ({ ...alias, labels: byAlias.get(alias.address) ?? [] }));
 	return c.html(
-		dashboardPage(c.get("t"), { settings, aliases: withLabels, labels, list, activity, missing: missingConnection(settings), notice: noticeFrom(c) }),
+		dashboardPage(c.get("t"), { settings, aliases: withLabels, labels, list, activity, missing: missingConnection(settings), unusableRules: unusable.map((rule) => rule.name), notice: noticeFrom(c) }),
 	);
 });
 

@@ -29,6 +29,7 @@ const dictionary: Dictionary = {
 	"dash.finishConnection": "設定を開く",
 	"dash.setDestination": "転送先のデフォルトアドレスを設定してください。",
 	"dash.goToSettings": "設定を開く",
+	"dash.unusableRules": "次のルールは有効ですが、含まれる正規表現を実行できないため適用されません。ブロックのルールであれば、何もブロックしません：{names}。",
 	"dash.aliasesHelp": "エイリアスは作成時、または最初にメールを受信した後にここに表示されます。",
 	"dash.noAliases": "エイリアスはまだありません。上で作成するか、エイリアス用ドメインの任意のアドレスにテストメールを送信してください。",
 	"dash.colAlias": "エイリアス",

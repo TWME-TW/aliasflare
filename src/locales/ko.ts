@@ -33,6 +33,7 @@ const dictionary: Dictionary = {
 	"dash.finishConnection": "설정 열기",
 	"dash.setDestination": "메일을 받을 수 있도록 기본 전달 주소를 설정하세요.",
 	"dash.goToSettings": "설정 열기",
+	"dash.unusableRules": "다음 규칙은 켜져 있지만 정규식을 실행할 수 없어 적용되지 않습니다. 차단 규칙이라면 아무것도 차단하지 않습니다: {names}.",
 	"dash.aliasesHelp": "별칭은 만들 때 또는 처음 메일을 받은 후에 여기에 표시됩니다.",
 	"dash.noAliases": "아직 별칭이 없습니다. 위에서 만들거나, 별칭 도메인의 아무 주소로 테스트 메일을 보내세요.",
 	"dash.colAlias": "별칭",

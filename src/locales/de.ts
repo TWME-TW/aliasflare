@@ -29,6 +29,7 @@ const dictionary: Dictionary = {
 	"dash.finishConnection": "Einstellungen öffnen",
 	"dash.setDestination": "Lege deine Standard-Weiterleitungsadresse fest, damit E-Mails ein Ziel haben.",
 	"dash.goToSettings": "Einstellungen öffnen",
+	"dash.unusableRules": "Diese Regeln sind aktiv, werden aber nie angewendet, weil aliasflare einen regulären Ausdruck darin nicht ausführen kann. Eine Blockierregel darunter blockiert also nichts: {names}.",
 	"dash.aliasesHelp": "Ein Alias erscheint hier, sobald du ihn erstellst oder nachdem er zum ersten Mal E-Mails empfangen hat.",
 	"dash.noAliases": "Noch keine Aliasse. Erstelle oben einen oder sende eine Testnachricht an eine beliebige Adresse auf einer Alias-Domain.",
 	"dash.colAlias": "Alias",

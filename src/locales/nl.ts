@@ -29,6 +29,7 @@ const dictionary: Dictionary = {
 	"dash.finishConnection": "Instellingen openen",
 	"dash.setDestination": "Stel je standaard doorstuuradres in, zodat e-mail een bestemming heeft.",
 	"dash.goToSettings": "Instellingen openen",
+	"dash.unusableRules": "Deze regels staan aan maar worden nooit toegepast, omdat aliasflare een reguliere expressie erin niet kan uitvoeren; een blokkeerregel blokkeert dan niets: {names}.",
 	"dash.aliasesHelp": "Een alias verschijnt hier wanneer je hem aanmaakt, of nadat hij voor het eerst mail heeft ontvangen.",
 	"dash.noAliases": "Nog geen aliassen. Maak er hierboven een aan of stuur een testbericht naar een willekeurig adres op een aliasdomein.",
 	"dash.colAlias": "Alias",

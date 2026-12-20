@@ -29,6 +29,7 @@ const dictionary: Dictionary = {
 	"dash.finishConnection": "前往設定",
 	"dash.setDestination": "請設定預設轉寄地址，信件才有地方可以送。",
 	"dash.goToSettings": "前往設定",
+	"dash.unusableRules": "以下規則雖已啟用，但其中的正規表示式無法執行，因此不會套用；若是封鎖規則，就不會封鎖任何郵件：{names}。",
 	"dash.aliasesHelp": "別名在你建立後，或第一次收到信後，會出現在這裡。",
 	"dash.noAliases": "還沒有別名。在上方建立一個，或寄一封測試信到別名網域上的任何地址。",
 	"dash.colAlias": "別名",

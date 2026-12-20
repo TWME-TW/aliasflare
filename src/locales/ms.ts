@@ -29,6 +29,7 @@ const dictionary: Dictionary = {
 	"dash.finishConnection": "Buka tetapan",
 	"dash.setDestination": "Tetapkan alamat pemajuan lalai supaya mel mempunyai destinasi.",
 	"dash.goToSettings": "Buka tetapan",
+	"dash.unusableRules": "Peraturan ini aktif tetapi tidak pernah digunakan kerana aliasflare tidak dapat menjalankan ungkapan nalar di dalamnya; peraturan sekatan antaranya tidak menyekat apa-apa: {names}.",
 	"dash.aliasesHelp": "Alias muncul di sini apabila anda mencipta, atau selepas kali pertama ia menerima mel.",
 	"dash.noAliases": "Belum ada alias. Cipta satu di atas, atau hantar mesej ujian ke mana-mana alamat pada domain alias.",
 	"dash.colAlias": "Alias",

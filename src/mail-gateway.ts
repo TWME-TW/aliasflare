@@ -27,6 +27,7 @@ import {
 	readMailboxRawBody,
 	storeMailboxMessage,
 	updateMailboxFlags,
+	validFlags,
 	type MailboxFolder,
 	type MailboxMessageRow,
 } from "./mailbox";
@@ -291,7 +292,7 @@ mailGateway.patch("/imap/messages/:id/flags", async (c) => {
 	if (!parsed.ok) return c.json({ error: parsed.error }, parsed.status);
 	const body = parsed.data;
 	const cleanList = (arr?: unknown) =>
-		Array.isArray(arr) ? arr.filter((x): x is string => typeof x === "string" && x.length > 0 && x.length <= 64).slice(0, 32) : undefined;
+		Array.isArray(arr) ? validFlags(arr).slice(0, 32) : undefined;
 	const updated = await updateMailboxFlags(c.env.DB, c.req.param("id"), {
 		add: cleanList(body.add),
 		remove: cleanList(body.remove),
@@ -364,12 +365,12 @@ mailGateway.post("/imap/folders/:folder/append", async (c) => {
 		if (!body.raw || typeof body.raw !== "string") return c.json({ error: "Missing raw message" }, 400);
 		rawBytes = base64ToUint8Array(body.raw);
 		if (!rawBytes || rawBytes.byteLength > MAX_GATEWAY_RAW_BYTES) return c.json({ error: "Invalid or oversized message" }, 413);
-		if (Array.isArray(body.flags)) flags = body.flags.filter((f): f is string => typeof f === "string").slice(0, 32);
+		if (Array.isArray(body.flags)) flags = validFlags(body.flags).slice(0, 32);
 	} else {
 		rawBytes = await readLimited(c.req.raw.body, MAX_GATEWAY_RAW_BYTES);
 		if (!rawBytes || rawBytes.byteLength === 0) return c.json({ error: "Empty or oversized message" }, 413);
 		const flagsHeader = c.req.header("X-Mail-Flags");
-		if (flagsHeader) flags = flagsHeader.split(/\s+/).filter(Boolean).slice(0, 32);
+		if (flagsHeader) flags = validFlags(flagsHeader.split(/\s+/)).slice(0, 32);
 	}
 
 	const stored = await storeMailboxMessage(c.env, c.get("config"), c.get("mailSettings"), {

@@ -33,6 +33,7 @@ const dictionary: Dictionary = {
 	"dash.finishConnection": "Fungua Mipangilio",
 	"dash.setDestination": "Weka anwani yako chaguomsingi ya kutuma barua ili barua ziwe na mahali pa kwenda.",
 	"dash.goToSettings": "Fungua mipangilio",
+	"dash.unusableRules": "Sheria hizi zimewashwa lakini hazitumiki kamwe, kwa sababu aliasflare haiwezi kuendesha usemi wa kawaida ulio ndani yake; sheria ya kuzuia kati yao haizuii chochote: {names}.",
 	"dash.aliasesHelp": "Lakabu huonekana hapa unapoiunda, au baada ya kupokea barua ya kwanza.",
 	"dash.noAliases": "Bado hakuna lakabu. Unda moja hapo juu, au tuma ujumbe wa majaribio kwa anwani yoyote kwenye kikoa cha lakabu.",
 	"dash.colAlias": "Lakabu",
