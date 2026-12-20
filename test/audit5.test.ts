@@ -116,9 +116,18 @@ describe("3. direct inbound 409 retry and mailbox_id preservation", () => {
 			}) as unknown as ForwardableEmailMessage;
 		// Seed an active processing row with the same inbound_id by running once with a hanging EMAIL.send.
 		let release!: () => void;
-		env.EMAIL = { send: () => new Promise<{ messageId: string }>((r) => { release = () => r({ messageId: "<ok@test>" }); }) } as unknown as SendEmail;
+		let sendStarted!: () => void;
+		const sending = new Promise<void>((r) => { sendStarted = r; });
+		env.EMAIL = {
+			send: () =>
+				new Promise<{ messageId: string }>((r) => {
+					release = () => r({ messageId: "<ok@test>" });
+					sendStarted();
+				}),
+		} as unknown as SendEmail;
 		const first = worker.email!(makeMsg() as never, env);
-		await new Promise((r) => setTimeout(r, 10));
+		// Not a fixed delay: on a busy machine the first delivery can take longer to get there.
+		await sending;
 		await expect(worker.email!(makeMsg() as never, env)).rejects.toThrow(/in progress/);
 		release();
 		await first;
