@@ -580,6 +580,8 @@ const dictionary: Dictionary = {
 	"settings.newAliasesPerDay": "每日新别名上限",
 	"settings.newAliasesPerSender": "单个发件域名的每日新别名上限",
 	"settings.newAliasesHelp": "按过去 24 小时计算。超过上限后，发往尚未建立的地址的邮件会被拒收；已有别名不受影响。输入 0 表示不限制。",
+	"settings.webhooksPerMinute": "同一网址每分钟的 Webhook 次数上限",
+	"settings.webhooksPerMinuteHelp": "适用于规则所调用的 Webhook。超过上限的调用会被跳过，之后不会补发。输入 0 表示不限制。",
 	"settings.createFromMailDomains": "在这些别名域名上（取消勾选某个域名可拒绝发往尚未成为别名的地址的邮件）：",
 	"exp.title": "导出别名",
 	"exp.help": "将每个别名导出为 CSV 文件，包括已删除的：地址、备注、发件人名称、转发、置顶、转发地址、标签和日期。可在上方、此处或其他 aliasflare 中重新导入。",

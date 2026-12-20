@@ -603,6 +603,8 @@ export const en = {
 	"settings.newAliasesPerDay": "New aliases per day",
 	"settings.newAliasesPerSender": "New aliases per day from one sender domain",
 	"settings.newAliasesHelp": "Counted over the last 24 hours. Past a limit, mail to an address that is not an alias yet is refused; existing aliases keep working. Enter 0 for no limit.",
+	"settings.webhooksPerMinute": "Webhook calls per minute to one address",
+	"settings.webhooksPerMinuteHelp": "For the webhooks your rules call. Calls past the limit are skipped, not made later. Enter 0 for no limit.",
 	"settings.createFromMailDomains": "On these alias domains (untick one to refuse mail to addresses there that are not aliases yet):",
 	"exp.title": "Export aliases",
 	"exp.help": "Every alias as a CSV file, deleted ones included: address, note, sender name, forwarding, pin, forwarding address, labels and dates. Import it again above, here or on another aliasflare.",

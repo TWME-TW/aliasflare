@@ -586,6 +586,8 @@ const dictionary: Dictionary = {
 	"settings.newAliasesPerDay": "Neue Aliasse pro Tag",
 	"settings.newAliasesPerSender": "Neue Aliasse pro Tag von einer Absenderdomain",
 	"settings.newAliasesHelp": "Gezählt über die letzten 24 Stunden. Ist ein Limit erreicht, werden E-Mails an Adressen, die noch kein Alias sind, abgewiesen; bestehende Aliasse funktionieren weiter. 0 bedeutet kein Limit.",
+	"settings.webhooksPerMinute": "Webhook-Aufrufe pro Minute an eine Adresse",
+	"settings.webhooksPerMinuteHelp": "Für die Webhooks, die Ihre Regeln senden. Aufrufe über dem Limit werden übersprungen und nicht nachgeholt. 0 bedeutet kein Limit.",
 	"settings.createFromMailDomains": "Auf diesen Alias-Domains (Haken entfernen, um Mails an dortige Adressen abzulehnen, die noch keine Aliase sind):",
 	"exp.title": "Aliase exportieren",
 	"exp.help": "Jeder Alias als CSV-Datei, auch gelöschte: Adresse, Notiz, Absendername, Weiterleitung, Pin, Weiterleitungsadresse, Labels und Daten. Oben, hier oder in einer anderen aliasflare-Instanz wieder importieren.",

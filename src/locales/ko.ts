@@ -601,6 +601,8 @@ const dictionary: Dictionary = {
 	"settings.newAliasesPerDay": "하루 새 별칭 수",
 	"settings.newAliasesPerSender": "발신 도메인 하나당 하루 새 별칭 수",
 	"settings.newAliasesHelp": "최근 24시간을 기준으로 셉니다. 한도를 넘으면 아직 별칭이 아닌 주소로 온 메일은 거부되며, 기존 별칭은 계속 작동합니다. 제한을 두지 않으려면 0을 입력하세요.",
+	"settings.webhooksPerMinute": "한 주소로 보내는 분당 웹훅 수",
+	"settings.webhooksPerMinuteHelp": "규칙이 보내는 웹훅에 적용됩니다. 한도를 넘은 호출은 건너뛰며 나중에 다시 보내지 않습니다. 제한을 두지 않으려면 0을 입력하세요.",
 	"settings.createFromMailDomains": "이 별칭 도메인에서 (아직 별칭이 아닌 주소로 오는 메일을 거부하려면 하나의 선택을 해제하세요):",
 	"exp.title": "별칭 내보내기",
 	"exp.help": "삭제된 항목을 포함해 모든 별칭을 CSV 파일로: 주소, 메모, 보낸 사람 이름, 전달, 고정, 전달 주소, 라벨, 날짜. 위, 여기 또는 다른 aliasflare에서 다시 가져올 수 있습니다.",

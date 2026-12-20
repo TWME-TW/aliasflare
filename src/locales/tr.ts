@@ -586,6 +586,8 @@ const dictionary: Dictionary = {
 	"settings.newAliasesPerDay": "Günlük yeni takma ad sayısı",
 	"settings.newAliasesPerSender": "Tek bir gönderen alan adından günlük yeni takma ad sayısı",
 	"settings.newAliasesHelp": "Son 24 saat için sayılır. Sınır aşılınca henüz takma ad olmayan bir adrese gelen posta reddedilir; mevcut takma adlar çalışmaya devam eder. Sınır olmaması için 0 girin.",
+	"settings.webhooksPerMinute": "Tek bir adrese dakikada yapılan webhook çağrısı",
+	"settings.webhooksPerMinuteHelp": "Kurallarınızın gönderdiği webhook'lar için geçerlidir. Sınırı aşan çağrılar atlanır ve sonradan yapılmaz. Sınır olmaması için 0 girin.",
 	"settings.createFromMailDomains": "Bu takma ad alan adlarında (henüz takma ad olmayan adreslere gelen postayı reddetmek için birinin işaretini kaldırın):",
 	"exp.title": "Takma adları dışa aktar",
 	"exp.help": "Silinenler dahil her takma ad CSV dosyası olarak: adres, not, gönderen adı, yönlendirme, sabitleme, yönlendirme adresi, etiketler ve tarihler. Yukarıda, burada veya başka bir aliasflare'de yeniden içe aktarın.",

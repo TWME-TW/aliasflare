@@ -113,6 +113,8 @@ export type Settings = {
 	/** Forwarding addresses that get mail encrypted to their PGP key (kept from the pgp_keys table). */
 	pgpRecipients: string[];
 	removeTrackers: boolean;
+	/** Calls rules may make to one webhook address in a minute; more are skipped. 0: no limit. */
+	webhooksPerMinute: number;
 	/** Legacy flag kept in sync with bannerLocation !== "off". */
 	showBanner: boolean;
 	/** Where the forwarding banner is shown: off, top, or bottom (addy.io's banner_location). */
@@ -207,6 +209,7 @@ export const DEFAULT_SETTINGS: Settings = {
 	aliasesFromMailOff: [],
 	pgpRecipients: [],
 	removeTrackers: true,
+	webhooksPerMinute: 300,
 	showBanner: false,
 	bannerLocation: "off",
 	defaultFromName: "",
@@ -295,6 +298,8 @@ export function createsAliasesFromMail(settings: Settings, domain: string): bool
 	return settings.createAliasesFromMail && settings.aliasDomains.includes(domain) && !settings.aliasesFromMailOff.includes(domain);
 }
 
+/** The highest number the webhook limit takes; 0 is the way to have none. */
+export const MAX_WEBHOOKS_PER_MINUTE_SETTING = 10000;
 /** The highest number the daily alias limits take; 0 is the way to have none. */
 export const MAX_NEW_ALIASES_SETTING = 100000;
 
@@ -339,6 +344,7 @@ export function normalizeSettings(raw: Record<string, unknown>): Settings {
 		pgpRecipients: Array.isArray(raw.pgpRecipients) ? [...new Set(raw.pgpRecipients.map(cleanAddress).filter(Boolean))].slice(0, 1000) : [],
 		aliasesFromMailOff: Array.isArray(raw.aliasesFromMailOff) ? aliasDomains.filter((domain) => (raw.aliasesFromMailOff as unknown[]).includes(domain)) : [],
 		removeTrackers: typeof raw.removeTrackers === "boolean" ? raw.removeTrackers : DEFAULT_SETTINGS.removeTrackers,
+		webhooksPerMinute: clampInt(raw.webhooksPerMinute, DEFAULT_SETTINGS.webhooksPerMinute, 0, MAX_WEBHOOKS_PER_MINUTE_SETTING),
 		showBanner: bannerLocation !== "off",
 		bannerLocation,
 		defaultFromName: typeof raw.defaultFromName === "string" ? (cleanDisplayName(raw.defaultFromName, 100) ?? "") : "",

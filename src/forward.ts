@@ -594,7 +594,7 @@ async function forwardMessage(env: Env, config: AppConfig, input: ForwardInput):
 				recipient: destination,
 				extension,
 			});
-			await callWebhooks(config.signingSecret, rules.webhooks, { alias: aliasAddress, sender: primarySender, subject: ruleSubject }, ownHosts(config));
+			await callWebhooks(config.signingSecret, rules.webhooks, { alias: aliasAddress, sender: primarySender, subject: ruleSubject }, ownHosts(config), settings.webhooksPerMinute);
 			if (rules.block) return await skip(`blocked by the rule ${rules.block}`, "rule_block");
 			if (rules.quarantineInMailbox) return await skip("quarantined by rule", "rule_block");
 			if (rules.aliasDescription) {
@@ -748,7 +748,7 @@ async function forwardMessage(env: Env, config: AppConfig, input: ForwardInput):
 			recipient: destination,
 			extension,
 		});
-		await callWebhooks(config.signingSecret, rules.webhooks, { alias: aliasAddress, sender: senderEmail, subject: email.subject ?? "" }, ownHosts(config));
+		await callWebhooks(config.signingSecret, rules.webhooks, { alias: aliasAddress, sender: senderEmail, subject: email.subject ?? "" }, ownHosts(config), settings.webhooksPerMinute);
 		if (rules.block) return await skip(`blocked by the rule ${rules.block}`, "rule_block");
 		if (rules.quarantineInMailbox) return await skip("quarantined by rule", "rule_block");
 		if (rules.aliasDescription) {

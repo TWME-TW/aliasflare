@@ -25,8 +25,9 @@ import {
 	SPAM_WARNING_BEHAVIOURS,
 	UNSUBSCRIBE_BEHAVIORS,
 	UNSUBSCRIBE_FALLBACKS,
-	type Settings,
 	MAX_NEW_ALIASES_SETTING,
+	MAX_WEBHOOKS_PER_MINUTE_SETTING,
+	type Settings,
 } from "./settings";
 import { STORAGE_BACKENDS, type S3Options } from "./storage";
 import { APP_SCRIPT, OPENPGP_BROWSER, PASSKEY_SCRIPT } from "./client";
@@ -1005,6 +1006,9 @@ ${checkbox("reverseAliasReplacement", settings.reverseAliasReplacement, t("setti
 ${checkbox("includeSenderInReverseAlias", settings.includeSenderInReverseAlias, t("settings.includeSender"), t("settings.includeSenderHelp"))}
 ${checkbox("sendAutoReplies", settings.sendAutoReplies, t("settings.autoReplies"), t("settings.autoRepliesHelp"))}
 ${checkbox("removeTrackers", settings.removeTrackers, t("settings.trackers"), t("settings.trackersHelp"))}
+<label for="webhooksPerMinute">${t("settings.webhooksPerMinute")}</label>
+<input id="webhooksPerMinute" name="webhooksPerMinute" type="number" min="0" max="${MAX_WEBHOOKS_PER_MINUTE_SETTING}" value="${String(settings.webhooksPerMinute)}" />
+<p class="help">${t("settings.webhooksPerMinuteHelp")}</p>
 <label for="bannerLocation">${t("settings.bannerLocation")}</label>
 <select id="bannerLocation" name="bannerLocation">
 ${BANNER_LOCATIONS.map((loc) => html`<option value="${loc}" ${settings.bannerLocation === loc ? "selected" : ""}>${t(`bannerLoc.${loc}`)}</option>`)}

@@ -1247,6 +1247,7 @@ app.post("/settings", async (c) => {
 		// no box yet, so it starts on.
 		aliasesFromMailOff: aliasDomains.filter((domain) => form[`fromMailShown:${domain}`] === "1" && form[`fromMail:${domain}`] !== "1"),
 		removeTrackers: form.removeTrackers === "1",
+		webhooksPerMinute: form.webhooksPerMinute ?? currentSettings.webhooksPerMinute,
 		bannerLocation,
 		showBanner: bannerLocation !== "off",
 		defaultFromName: typeof form.defaultFromName === "string" ? form.defaultFromName : "",

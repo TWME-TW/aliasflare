@@ -4,6 +4,7 @@
  * rule's actions apply, a later one overriding an earlier one's value. Regular expressions are
  * validated by isSafeRegex() to prevent ReDoS inside Workers' CPU budget.
  */
+import { DEFAULT_SETTINGS } from "./settings";
 import { isSafeRegex, matchesSafeRegex } from "./domain-settings";
 import { extractEmail, MAX_NOTE_LENGTH, normalizeEmail, safeHttpsUrl } from "./format";
 import { newId, now } from "./db";
@@ -515,11 +516,12 @@ export function webhookKey(signingSecret: string): Promise<string> {
 }
 
 const MAX_WEBHOOKS_PER_MESSAGE = 5;
-const MAX_WEBHOOKS_PER_MINUTE_PER_TARGET = 30;
 const WEBHOOK_RATE_WINDOW_MS = 60_000;
+/** Recent calls by target, in this isolate only: the limit is a brake on bursts, not an exact count. */
 const webhookWindow = new Map<string, number[]>();
 
-function allowWebhookCall(targetKey: string, nowMs: number): boolean {
+function allowWebhookCall(targetKey: string, nowMs: number, perMinute: number): boolean {
+	if (perMinute <= 0) return true;
 	if (webhookWindow.size > 256) {
 		for (const [k, stamps] of webhookWindow) {
 			const recent = stamps.filter((t) => nowMs - t < WEBHOOK_RATE_WINDOW_MS);
@@ -528,7 +530,7 @@ function allowWebhookCall(targetKey: string, nowMs: number): boolean {
 		}
 	}
 	const recent = (webhookWindow.get(targetKey) ?? []).filter((t) => nowMs - t < WEBHOOK_RATE_WINDOW_MS);
-	if (recent.length >= MAX_WEBHOOKS_PER_MINUTE_PER_TARGET) {
+	if (recent.length >= perMinute) {
 		webhookWindow.set(targetKey, recent);
 		return false;
 	}
@@ -541,14 +543,15 @@ function allowWebhookCall(targetKey: string, nowMs: number): boolean {
  * Calls the webhooks of the rules that matched: a JSON POST about the message (never its body),
  * signed in X-Aliasflare-Signature (HMAC-SHA256 of the body with the key on the Rules page, hex).
  * A slow or failing receiver never holds up or fails the message: each call gets 5 seconds, and
- * the outcome is only logged. Makes each call (rule and URL) once per message and applies a per-target
- * minute cap so inbound mail bursts cannot flood third-party endpoints.
+ * the outcome is only logged. Makes each call (rule and URL) once per message and applies the per-target
+ * minute cap from Settings so inbound mail bursts cannot flood third-party endpoints.
  */
 export async function callWebhooks(
 	signingSecret: string,
 	webhooks: RuleOutcome["webhooks"],
 	message: { alias: string; sender: string; subject: string },
 	blockedHosts: string[] = [],
+	perMinute = DEFAULT_SETTINGS.webhooksPerMinute,
 ): Promise<void> {
 	if (!webhooks?.length) return;
 	const key = await webhookKey(signingSecret);
@@ -570,7 +573,7 @@ export async function callWebhooks(
 				console.warn(JSON.stringify({ event: "webhook", rule, error: "disallowed url" }));
 				return;
 			}
-			if (!allowWebhookCall(`${safe.origin}${safe.pathname}`, nowMs)) {
+			if (!allowWebhookCall(`${safe.origin}${safe.pathname}`, nowMs, perMinute)) {
 				console.warn(JSON.stringify({ event: "webhook", rule, error: "rate limited" }));
 				return;
 			}

@@ -517,11 +517,30 @@ describe("quota eviction protection, webhook rate limiting, and per-sender catch
 		await callWebhooks(TEST_SECRET, [{ rule: "r1", url }, { rule: "r1", url }], { alias: "a@a.test", sender: "s@x.test", subject: "hi" });
 		expect(calls).toBe(1);
 
-		// Burst past 30/min cap is throttled.
+		// Past the limit in Settings, calls are skipped.
 		for (let i = 0; i < 35; i += 1) {
-			await callWebhooks(TEST_SECRET, [{ rule: "r1", url }], { alias: "a@a.test", sender: "s@x.test", subject: `hi ${i}` });
+			await callWebhooks(TEST_SECRET, [{ rule: "r1", url }], { alias: "a@a.test", sender: "s@x.test", subject: `hi ${i}` }, [], 30);
 		}
 		expect(calls).toBe(30);
+		// 0 is no limit.
+		await callWebhooks(TEST_SECRET, [{ rule: "r1", url }], { alias: "a@a.test", sender: "s@x.test", subject: "hi" }, [], 0);
+		expect(calls).toBe(31);
+	});
+
+	it("applies the webhook limit from Settings to forwarded mail", async () => {
+		const hook = `https://hooks.example.com/limit-${crypto.randomUUID()}`;
+		let calls = 0;
+		vi.stubGlobal("fetch", async (url: string) => {
+			if (String(url) === hook) calls += 1;
+			return new Response("ok");
+		});
+		await createRule(db, { name: "Hook", operator: "AND", conditions: [{ type: "subject", match: "contains", values: ["hi"] }], actions: [{ type: "webhook", value: hook }], forwards: true, replies: false, sends: false, active: true });
+		await saveSettings(db, { ...(await loadSettings(db)), webhooksPerMinute: 2 });
+		for (let i = 0; i < 4; i += 1) await deliver("shop@a.test", { subject: `hi ${i}` });
+		expect(calls).toBe(2);
+		await saveSettings(db, { ...(await loadSettings(db)), webhooksPerMinute: 3 });
+		for (let i = 0; i < 4; i += 1) await deliver("shop@a.test", { subject: `hi again ${i}` });
+		expect(calls).toBe(3);
 	});
 
 	it("calls a webhook once for each rule when several rules share its URL", async () => {

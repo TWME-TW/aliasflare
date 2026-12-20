@@ -586,6 +586,8 @@ const dictionary: Dictionary = {
 	"settings.newAliasesPerDay": "Nuovi alias al giorno",
 	"settings.newAliasesPerSender": "Nuovi alias al giorno da un singolo dominio mittente",
 	"settings.newAliasesHelp": "Conteggiati nelle ultime 24 ore. Oltre un limite, la posta verso un indirizzo che non è ancora un alias viene rifiutata; gli alias esistenti continuano a funzionare. Inserisci 0 per non avere limiti.",
+	"settings.webhooksPerMinute": "Chiamate webhook al minuto verso uno stesso indirizzo",
+	"settings.webhooksPerMinuteHelp": "Per i webhook inviati dalle regole. Le chiamate oltre il limite vengono saltate e non effettuate in seguito. Inserisci 0 per non avere limiti.",
 	"settings.createFromMailDomains": "Su questi domini alias (deseleziona uno per rifiutare la posta verso indirizzi che non sono ancora alias):",
 	"exp.title": "Esporta alias",
 	"exp.help": "Ogni alias come file CSV, inclusi quelli eliminati: indirizzo, nota, nome del mittente, inoltro, fissato, indirizzo di inoltro, etichette e date. Reimportalo sopra, qui o in un altro aliasflare.",
