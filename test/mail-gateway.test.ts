@@ -538,4 +538,139 @@ describe("Mail Gateway API (/mail-api/v1) and IMAP / POP3 / SMTP Bridge", () => 
 		const stored = await db.prepare("SELECT subject FROM mailbox_messages WHERE folder = 'Sent'").first<{ subject: string }>();
 		expect(stored?.subject).toBe("Literal plus");
 	});
+
+	it("filters /status by credential scope, fails closed on unknown paths, and isolates per-credential SMTP limits", async () => {
+		await saveSettings(db, {
+			...DEFAULT_SETTINGS,
+			aliasDomains: ["a.test"],
+			imapEnabled: true,
+			pop3Enabled: true,
+			smtpEnabled: true,
+			smtpRateLimitPerHour: 1,
+		});
+		const imapOnly = await createMailPassword(db, { name: "Imap", username: "imapu", allowImap: true, allowPop3: false, allowSmtp: false });
+		const smtpA = await createMailPassword(db, { name: "SmtpA", username: "smtpa", allowImap: false, allowPop3: false, allowSmtp: true });
+		const smtpB = await createMailPassword(db, { name: "SmtpB", username: "smtpb", allowImap: false, allowPop3: false, allowSmtp: true });
+		const emptyScope = await createMailPassword(db, { name: "None", username: "noneu", allowImap: false, allowPop3: false, allowSmtp: false });
+
+		// Unknown gateway paths fail closed with 404.
+		expect((await callGateway("/unknown/path", { user: "imapu", pass: imapOnly.password })).status).toBe(404);
+		// Password with zero protocols allowed cannot even access /status.
+		expect((await callGateway("/status", { user: "noneu", pass: emptyScope.password })).status).toBe(401);
+
+		// /status omits POP3 and SMTP policy details from an IMAP-only credential.
+		const imapStatus = (await (await callGateway("/status", { user: "imapu", pass: imapOnly.password })).json()) as any;
+		expect(imapStatus.protocols).toEqual({ imap: true, pop3: false, smtp: false });
+		expect(imapStatus.pop3Folders).toBeUndefined();
+		expect(imapStatus.pop3DeleteAction).toBeUndefined();
+		expect(imapStatus.smtpFromPolicy).toBeUndefined();
+		expect(imapStatus.smtpRateLimitPerHour).toBeUndefined();
+
+		// /status includes SMTP policy details for an SMTP-permitted credential, while hiding mailboxEnabled/POP3.
+		const smtpStatus = (await (await callGateway("/status", { user: "smtpa", pass: smtpA.password })).json()) as any;
+		expect(smtpStatus.mailboxEnabled).toBe(false);
+		expect(smtpStatus.smtpRateLimitPerHour).toBe(1);
+		expect(smtpStatus.pop3Folders).toBeUndefined();
+
+		// Per-credential SMTP hourly limit: smtpA exhausting its limit must not block smtpB.
+		const payload = JSON.stringify({
+			mailFrom: "shop@a.test",
+			rcptTo: ["bob@x.test"],
+			raw: Buffer.from(rawEml("shop@a.test", "bob@x.test", "Limit test", "Body")).toString("base64"),
+		});
+		expect((await callGateway("/smtp/send", { user: "smtpa", pass: smtpA.password }, { method: "POST", body: payload })).status).toBe(200);
+		expect((await callGateway("/smtp/send", { user: "smtpa", pass: smtpA.password }, { method: "POST", body: payload })).status).toBe(429);
+		expect((await callGateway("/smtp/send", { user: "smtpb", pass: smtpB.password }, { method: "POST", body: payload })).status).toBe(200);
+	});
+
+	it("hides POP3-archived messages from subsequent POP3 listings, caps SMTP auto_create, sanitizes synthesized headers, and rate-limits authenticated credentials", async () => {
+		const settings = {
+			...DEFAULT_SETTINGS,
+			aliasDomains: ["a.test"],
+			imapEnabled: true,
+			pop3Enabled: true,
+			smtpEnabled: true,
+			pop3Folders: ["INBOX"] as ("INBOX")[],
+			pop3DeleteAction: "archive" as const,
+			smtpFromPolicy: "auto_create" as const,
+			newAliasesPerDay: 200,
+		};
+		await saveSettings(db, settings);
+		const { password, row } = await createMailPassword(db, { name: "All", username: "allu", allowImap: true, allowPop3: true, allowSmtp: true });
+		const creds = { user: "allu", pass: password };
+
+		// 1. POP3 archive removes the message from future POP3 sessions without deleting it from INBOX.
+		const m = await storeMailboxMessage(env, baseConfig, settings, {
+			folder: "INBOX",
+			fromAddress: "alice@x.test",
+			toAddress: "shop@a.test",
+			subject: "Archive me",
+			raw: rawEml("alice@x.test", "shop@a.test", "Archive me", "Hello"),
+		});
+		expect(((await (await callGateway("/pop3/messages", creds)).json()) as any).messages).toHaveLength(1);
+		expect((await callGateway(`/pop3/messages/${m!.id}`, creds, { method: "DELETE" })).status).toBe(200);
+		expect(((await (await callGateway("/pop3/messages", creds)).json()) as any).messages).toHaveLength(0);
+		expect((await callGateway(`/pop3/messages/${m!.id}/raw`, creds)).status).toBe(404);
+		// Still present in IMAP INBOX with \Seen.
+		const imapList = (await (await callGateway("/imap/folders/INBOX/messages", creds)).json()) as any;
+		expect(imapList.messages).toHaveLength(1);
+		expect(imapList.messages[0].flags).toContain("\\Seen");
+
+		// 2. synthesizeHeadersOnlyRaw strips CR/LF header injection in stored metadata.
+		await db
+			.prepare(
+				"INSERT INTO mailbox_messages (id, folder, uid, from_address, from_name, to_address, subject, snippet, flags, size_bytes, storage_kind, raw_headers, created_at, updated_at) VALUES ('mb_hdr', 'INBOX', 99, 'a@x.test', 'Evil\r\nX-Inj: 1', 'shop@a.test', 'Subj\r\nBcc: evil@x.test', 'body', '[]', 10, 'headers_only', NULL, 1000, 1000)",
+			)
+			.run();
+		const synthRaw = await (await callGateway("/imap/messages/mb_hdr/raw", creds)).text();
+		expect(synthRaw).not.toContain("\r\nX-Inj:");
+		expect(synthRaw).not.toContain("\r\nBcc:");
+
+		// 3. SMTP auto_create enforces the 24h daily alias creation cap.
+		const ts = Math.floor(Date.now() / 1000);
+		const stmts: D1PreparedStatement[] = [];
+		for (let i = 0; i < 200; i += 1) {
+			stmts.push(
+				db
+					.prepare("INSERT INTO aliases (address, num_id, uid, forward_mode, forward_enabled, created_at, updated_at) VALUES (?, ?, ?, 'all', 1, ?, ?)")
+					.bind(`bulk${i}@a.test`, 100 + i, `ub_${i}`, ts, ts),
+			);
+		}
+		await db.batch(stmts);
+		const autoPayload = JSON.stringify({
+			mailFrom: "overcap@a.test",
+			rcptTo: ["bob@x.test"],
+			raw: Buffer.from(rawEml("overcap@a.test", "bob@x.test", "Over cap", "Body")).toString("base64"),
+		});
+		// Aliases the owner made or imported today do not count; the ones SMTP made do.
+		const firstPayload = JSON.stringify({
+			mailFrom: "first@a.test",
+			rcptTo: ["bob@x.test"],
+			raw: Buffer.from(rawEml("first@a.test", "bob@x.test", "First", "Body")).toString("base64"),
+		});
+		expect((await callGateway("/smtp/send", creds, { method: "POST", body: firstPayload })).status).toBe(200);
+		expect((await db.prepare("SELECT auto_source FROM aliases WHERE address = 'first@a.test'").first<{ auto_source: string }>())?.auto_source).toBe("smtp");
+		await db.prepare("UPDATE aliases SET auto_source = 'smtp' WHERE address LIKE 'bulk%'").run();
+		expect((await callGateway("/smtp/send", creds, { method: "POST", body: autoPayload })).status).toBe(429);
+
+		// 4. Authenticated gateway requests check per-credential API_RATE_LIMIT.
+		const seenKeys: string[] = [];
+		const limitedEnv = {
+			...env,
+			API_RATE_LIMIT: {
+				limit: async ({ key }: { key: string }) => {
+					seenKeys.push(key);
+					return { success: !key.startsWith("mailgw:cred:") };
+				},
+			} as unknown as RateLimit,
+		} as unknown as Env;
+		const credLimited = await app.fetch(
+			new Request("https://alias.test/mail-api/v1/imap/folders", {
+				headers: { Authorization: basicHeader(creds.user, creds.pass) },
+			}),
+			limitedEnv,
+		);
+		expect(credLimited.status).toBe(429);
+		expect(seenKeys).toContain(`mailgw:cred:${row.id}`);
+	});
 });

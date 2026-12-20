@@ -106,6 +106,7 @@ describe("Audit 16: Security fixes & Cloudflare efficiency optimizations", () =>
 			expect(isSafeRegex("^[a-z0-9]+-[a-z0-9]+$")).toBe(true);
 			expect(isSafeRegex("^(shop|news)-[0-9]{2,6}$")).toBe(true);
 			expect(isSafeRegex("^dev\\.[a-z0-9._-]+$")).toBe(true);
+			expect(isSafeRegex("^([a-z0-9]+)-([a-z0-9]+)$")).toBe(true);
 		});
 	});
 

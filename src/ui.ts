@@ -1,5 +1,5 @@
 import { LABEL_COLOURS, MAX_LABEL_NAME, nearestColour, type LabelRow, type LabelWithCount } from "./labels";
-import { ACTION_TYPES, CONDITION_TYPES, MATCHES, MAX_RULE_NAME, type Action, type Condition, type Rule } from "./rules";
+import { ACTION_TYPES, CONDITION_TYPES, hasUnusableRegex, MATCHES, MAX_CONDITIONS, MAX_RULE_NAME, MAX_VALUE_LENGTH, MAX_VALUES, type Action, type Condition, type Rule } from "./rules";
 import { html, raw } from "hono/html";
 import type { HtmlEscapedString } from "hono/utils/html";
 import type { AliasRow, BlocklistRow, ContactRow } from "./db";
@@ -25,6 +25,8 @@ import {
 	SPAM_WARNING_BEHAVIOURS,
 	UNSUBSCRIBE_BEHAVIORS,
 	UNSUBSCRIBE_FALLBACKS,
+	MAX_NEW_ALIASES_SETTING,
+	MAX_WEBHOOKS_PER_MINUTE_SETTING,
 	type Settings,
 } from "./settings";
 import { STORAGE_BACKENDS, type S3Options } from "./storage";
@@ -973,6 +975,11 @@ ${settings.aliasDomains.length > 1
 ${settings.aliasDomains.map((domain) => html`<label class="check"><input type="hidden" name="fromMailShown:${domain}" value="1" /><input type="checkbox" name="fromMail:${domain}" value="1" ${settings.aliasesFromMailOff.includes(domain) ? "" : "checked"} /><span><code>${domain}</code></span></label>`)}
 </fieldset>`
 	: ""}
+<label for="newAliasesPerDay">${t("settings.newAliasesPerDay")}</label>
+<input id="newAliasesPerDay" name="newAliasesPerDay" type="number" min="0" max="${MAX_NEW_ALIASES_SETTING}" value="${String(settings.newAliasesPerDay)}" />
+<label for="newAliasesPerSender">${t("settings.newAliasesPerSender")}</label>
+<input id="newAliasesPerSender" name="newAliasesPerSender" type="number" min="0" max="${MAX_NEW_ALIASES_SETTING}" value="${String(settings.newAliasesPerSender)}" />
+<p class="help">${t("settings.newAliasesHelp")}</p>
 ${checkbox("autoForwardNewAliases", settings.autoForwardNewAliases, t("settings.autoForward"), t("settings.autoForwardHelp"))}
 <p class="help mt12"><a href="/onboarding">${t("onb.rerunLink")} <span class="arrow" aria-hidden="true">→</span></a></p>
 </section>
@@ -999,6 +1006,9 @@ ${checkbox("reverseAliasReplacement", settings.reverseAliasReplacement, t("setti
 ${checkbox("includeSenderInReverseAlias", settings.includeSenderInReverseAlias, t("settings.includeSender"), t("settings.includeSenderHelp"))}
 ${checkbox("sendAutoReplies", settings.sendAutoReplies, t("settings.autoReplies"), t("settings.autoRepliesHelp"))}
 ${checkbox("removeTrackers", settings.removeTrackers, t("settings.trackers"), t("settings.trackersHelp"))}
+<label for="webhooksPerMinute">${t("settings.webhooksPerMinute")}</label>
+<input id="webhooksPerMinute" name="webhooksPerMinute" type="number" min="0" max="${MAX_WEBHOOKS_PER_MINUTE_SETTING}" value="${String(settings.webhooksPerMinute)}" />
+<p class="help">${t("settings.webhooksPerMinuteHelp")}</p>
 <label for="bannerLocation">${t("settings.bannerLocation")}</label>
 <select id="bannerLocation" name="bannerLocation">
 ${BANNER_LOCATIONS.map((loc) => html`<option value="${loc}" ${settings.bannerLocation === loc ? "selected" : ""}>${t(`bannerLoc.${loc}`)}</option>`)}
@@ -1933,7 +1943,7 @@ ${rules.map((rule, index) => {
 	const base = `/rules/${encodeURIComponent(rule.id)}`;
 	return html`<tr>
 <td data-label="${t("rules.name")}"><a href="${base}">${rule.name}</a>${rule.active ? "" : html` <span class="pill">${t("rules.off")}</span>`}</td>
-<td data-label="${t("rules.conditions")}">${rule.conditions.map((condition) => conditionText(t, condition)).join(` ${t(`rules.join.${rule.operator}`)} `)}</td>
+<td data-label="${t("rules.conditions")}">${rule.conditions.map((condition) => conditionText(t, condition)).join(` ${t(`rules.join.${rule.operator}`)} `)}${hasUnusableRegex(rule) ? html`<p class="error">${t("notice.ruleUnsupported", { conditions: MAX_CONDITIONS, values: MAX_VALUES, length: MAX_VALUE_LENGTH })}</p>` : ""}</td>
 <td data-label="${t("rules.actions")}">${rule.actions.map((action) => actionText(t, action)).join(" · ")}</td>
 <td data-label="${t("rules.colApplied")}">${rule.applied}</td>
 <td data-label=""><div class="row">

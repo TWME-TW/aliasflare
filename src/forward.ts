@@ -1,7 +1,7 @@
 import PostalMime, { addressParser, type Email } from "postal-mime";
 import { ownHosts, type AppConfig } from "./config";
 import { signToken } from "./crypto";
-import { CATCH_ALL_NOTE, ensureAlias, ensureContact, mapOriginalToForwarded, matchBlocklist, matchBlocklistAny, newId, now, type AliasRow, type ForwardRow } from "./db";
+import { CATCH_ALL_NOTE, ensureAlias, ensureContact, mapOriginalToForwarded, matchBlocklist, matchBlocklistAny, newId, now, SMTP_AUTO_SOURCE, type AliasRow, type ForwardRow } from "./db";
 import { cleanAttachment, domainOf, ensureAngle, extractEmail, cleanSubjectLine, formatSenderName, parseBareEmail, normalizeEmail, parseMessageIds, reverseAddress as reverseAddressOf, sanitizeDisplayName } from "./format";
 import { loadLocale, translator } from "./i18n";
 import { getStoredMessage, mailflareConfig, MailflareError, MAX_MESSAGE_BYTES, type StoredMessage } from "./mailflare";
@@ -345,12 +345,38 @@ type ForwardInput = {
 	preloaded?: Preloaded;
 };
 
-/** Aliases incoming mail may create in 24 hours; past that, mail to a new address is refused until the next day. */
-export const MAX_NEW_ALIASES_FROM_MAIL_PER_DAY = 200;
+/**
+ * Who a new alias counts against: the envelope sender's domain, when Cloudflare's SPF check passed
+ * for it. Anyone can write another domain there, so mail that did not pass is counted together
+ * under "?", and cannot use up the allowance of the domain it names. Without a verdict from
+ * Cloudflare (mail from Mailflare) the domain is counted apart from verified mail, as "?domain".
+ */
+export function aliasSourceOf(envelopeFrom: string | null | undefined, authResults: string | null): string {
+	const address = parseBareEmail(envelopeFrom);
+	const domain = address ? domainOf(address) : "";
+	const [authserv, ...results] = authResultClauses(firstHeaderValue(authResults) ?? "");
+	if (authserv?.split(/\s+/)[0]?.toLowerCase() !== "mx.cloudflare.net") return `?${domain}`;
+	const passed = results.some((result) => {
+		if (!/^spf\s*=\s*pass\b/i.test(result)) return false;
+		const mailFrom = result.match(/(?:^|\s)smtp\.mailfrom\s*=\s*"?([^\s"]+)/i)?.[1]?.toLowerCase();
+		return !!mailFrom && mailFrom.slice(mailFrom.lastIndexOf("@") + 1) === domain;
+	});
+	return domain && passed ? domain : "?";
+}
 
-async function newAliasesFromMailToday(db: D1Database): Promise<number> {
-	const row = await db.prepare("SELECT COUNT(*) AS n FROM aliases WHERE note = ? AND created_at > ?").bind(CATCH_ALL_NOTE, now() - 86400).first<{ n: number }>();
-	return Number(row?.n ?? 0);
+/** Whether mail has created as many aliases in 24 hours as Settings allow, in all or for this source. */
+async function catchAllBudgetExhausted(db: D1Database, settings: Settings, source: string): Promise<boolean> {
+	const { newAliasesPerDay, newAliasesPerSender } = settings;
+	if (!newAliasesPerDay && !newAliasesPerSender) return false;
+	const cutoff = now() - 86400;
+	const [total, bySource] = await db.batch<{ n: number }>([
+		db.prepare("SELECT COUNT(*) AS n FROM aliases WHERE note = ? AND created_at > ? AND auto_source IS NOT ?").bind(CATCH_ALL_NOTE, cutoff, SMTP_AUTO_SOURCE),
+		db.prepare("SELECT COUNT(*) AS n FROM aliases WHERE auto_source = ? AND created_at > ?").bind(source, cutoff),
+	]);
+	return (
+		(newAliasesPerDay > 0 && Number(total?.results[0]?.n ?? 0) >= newAliasesPerDay) ||
+		(newAliasesPerSender > 0 && Number(bySource?.results[0]?.n ?? 0) >= newAliasesPerSender)
+	);
 }
 
 /** The settings and the alias in one D1 round trip. */
@@ -401,7 +427,8 @@ async function forwardMessage(env: Env, config: AppConfig, input: ForwardInput):
 	const createsHere =
 		createsAliasesFromMail(settings, aliasDomain) ||
 		(settings.aliasDomains.includes(aliasDomain) && !!domainRow?.auto_create_regex && matchesSafeRegex(domainRow.auto_create_regex, localPart));
-	const unknown = !known && (!createsHere || (await newAliasesFromMailToday(db)) >= MAX_NEW_ALIASES_FROM_MAIL_PER_DAY);
+	const aliasSource = aliasSourceOf(event.from, input.headers?.get("Authentication-Results") ?? null);
+	const unknown = !known && (!createsHere || (await catchAllBudgetExhausted(db, settings, aliasSource)));
 	if (unknown && !input.claimUnknown) {
 		if (shouldStoreSkipped(settings, "unknown_alias")) {
 			try {
@@ -514,7 +541,7 @@ async function forwardMessage(env: Env, config: AppConfig, input: ForwardInput):
 		const passThrough = input.passThrough && (direct || tooLarge) ? input.passThrough : null;
 		let stored: StoredMessage | null = passThrough ? null : await loadOnce();
 		// No address of its own: the alias follows its domain's default, or the account default.
-		const alias = await ensureAlias(db, aliasAddress, stored?.mailboxId ?? "", { forwardEnabled: settings.autoForwardNewAliases }, current);
+		const alias = await ensureAlias(db, aliasAddress, stored?.mailboxId ?? "", { forwardEnabled: settings.autoForwardNewAliases, autoSource: aliasSource }, current);
 		const aliasTargets = (await effectiveAliasDestinations(db, alias, settings, domainRow?.default_recipient)).filter(
 			(addr) => addr === LOCAL_MAILBOX_ADDRESS || !isOwnAddress(addr, [...settings.aliasDomains, aliasDomain]),
 		);
@@ -567,7 +594,7 @@ async function forwardMessage(env: Env, config: AppConfig, input: ForwardInput):
 				recipient: destination,
 				extension,
 			});
-			await callWebhooks(config.signingSecret, rules.webhooks, { alias: aliasAddress, sender: primarySender, subject: ruleSubject }, ownHosts(config));
+			await callWebhooks(config.signingSecret, rules.webhooks, { alias: aliasAddress, sender: primarySender, subject: ruleSubject }, ownHosts(config), settings.webhooksPerMinute);
 			if (rules.block) return await skip(`blocked by the rule ${rules.block}`, "rule_block");
 			if (rules.quarantineInMailbox) return await skip("quarantined by rule", "rule_block");
 			if (rules.aliasDescription) {
@@ -721,7 +748,7 @@ async function forwardMessage(env: Env, config: AppConfig, input: ForwardInput):
 			recipient: destination,
 			extension,
 		});
-		await callWebhooks(config.signingSecret, rules.webhooks, { alias: aliasAddress, sender: senderEmail, subject: email.subject ?? "" }, ownHosts(config));
+		await callWebhooks(config.signingSecret, rules.webhooks, { alias: aliasAddress, sender: senderEmail, subject: email.subject ?? "" }, ownHosts(config), settings.webhooksPerMinute);
 		if (rules.block) return await skip(`blocked by the rule ${rules.block}`, "rule_block");
 		if (rules.quarantineInMailbox) return await skip("quarantined by rule", "rule_block");
 		if (rules.aliasDescription) {

@@ -8,7 +8,7 @@
 import { Hono, type Context } from "hono";
 import PostalMime from "postal-mime";
 import type { AppEnv } from "./auth";
-import { ensureAlias, newId, now, recordEvent, type AliasRow } from "./db";
+import { ensureAlias, newId, now, recordEvent, SMTP_AUTO_SOURCE, type AliasRow } from "./db";
 import { bytesToBase64 } from "./crypto";
 import { getDomainRow } from "./domain-settings";
 import { cleanAttachment, cleanDisplayName, cleanSubjectLine, domainOf, extractEmail, normalizeEmail, parseMessageIds } from "./format";
@@ -85,6 +85,17 @@ function base64ToUint8Array(b64: string): Uint8Array | null {
 	}
 }
 
+const POP3_ARCHIVED_FLAG = "$Pop3Archived";
+
+function sanitizeHeaderValue(value: string): string {
+	return value.replace(/[\r\n\u0000-\u001f\u007f]+/g, " ").trim();
+}
+
+function sanitizeHeaderAddress(value: string): string {
+	const clean = extractEmail(value);
+	return clean && !/[\r\n\u0000-\u001f\u007f]/.test(clean) ? clean : "unknown@invalid";
+}
+
 function synthesizeHeadersOnlyRaw(msg: {
 	from_address: string;
 	from_name: string | null;
@@ -94,12 +105,20 @@ function synthesizeHeadersOnlyRaw(msg: {
 	raw_headers: string | null;
 	created_at: number;
 }): Uint8Array {
+	const cleanedRawHeaders = msg.raw_headers
+		?.trim()
+		.replace(/\r?\n(?:\r?\n)+/g, "\r\n")
+		.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, "");
+	const safeFrom = sanitizeHeaderAddress(msg.from_address);
+	const safeName = msg.from_name ? sanitizeHeaderValue(msg.from_name).replace(/["\\<>]/g, "") : "";
+	const safeTo = sanitizeHeaderAddress(msg.to_address);
+	const safeSubject = sanitizeHeaderValue(msg.subject) || "(no subject)";
 	const headerBlock =
-		msg.raw_headers?.trim() ||
+		cleanedRawHeaders ||
 		[
-			`From: ${msg.from_name ? `"${msg.from_name.replace(/"/g, "")}" <${msg.from_address}>` : msg.from_address || "unknown@invalid"}`,
-			`To: ${msg.to_address || "unknown@invalid"}`,
-			`Subject: ${msg.subject || "(no subject)"}`,
+			`From: ${safeName ? `"${safeName}" <${safeFrom}>` : safeFrom}`,
+			`To: ${safeTo}`,
+			`Subject: ${safeSubject}`,
 			`Date: ${new Date(msg.created_at * 1000).toUTCString()}`,
 			"Content-Type: text/plain; charset=utf-8",
 		].join("\r\n");
@@ -112,6 +131,10 @@ function protocolForPath(path: string): MailProtocol | null {
 	if (/^(?:\/mail-api\/v1)?\/pop3(?:\/|$)/.test(path)) return "pop3";
 	if (/^(?:\/mail-api\/v1)?\/smtp(?:\/|$)/.test(path)) return "smtp";
 	return null;
+}
+
+function isStatusPath(path: string): boolean {
+	return /^(?:\/mail-api\/v1)?\/status\/?$/.test(path);
 }
 
 function protocolDisabledError(protocol: MailProtocol, settings: Settings): string | null {
@@ -141,6 +164,10 @@ mailGateway.use("*", async (c, next) => {
 	// Use Hono's decoded routing path (c.req.path), never the raw URL pathname, so percent-encoded
 	// segments like /%69map/folders cannot bypass protocol checks while still matching Hono routes.
 	const protocol = protocolForPath(c.req.path);
+	if (!protocol && !isStatusPath(c.req.path)) {
+		// Fail closed on unknown gateway paths rather than skipping protocol checks.
+		return c.json({ error: "Not found" }, 404);
+	}
 	const settings = c.get("settings") ?? (await loadSettings(c.env.DB));
 
 	const disabledError = protocol ? protocolDisabledError(protocol, settings) : null;
@@ -149,7 +176,7 @@ mailGateway.use("*", async (c, next) => {
 	}
 
 	const country = ((c.req.raw as Request & { cf?: { country?: string } }).cf?.country ?? "").toUpperCase() || null;
-	const row = await verifyMailPassword(c.env.DB, creds, protocol ?? undefined, country);
+	const row = await verifyMailPassword(c.env.DB, creds, protocol ?? "status", country);
 	if (!row) {
 		// Failures are limited per address and username, never by locking out the address: every
 		// mail app behind one bridge shares its IP, so one wrong password must not lock out the rest.
@@ -159,6 +186,12 @@ mailGateway.use("*", async (c, next) => {
 			if (!success) return c.json({ error: "Too many failed attempts" }, 429);
 		}
 		return c.json({ error: "Invalid credentials or protocol not permitted" }, 401);
+	}
+	// Also rate-limit authenticated requests per credential so a leaked password cannot rapidly
+	// dump the mailbox across rotating IPs.
+	if (c.env.API_RATE_LIMIT) {
+		const { success } = await c.env.API_RATE_LIMIT.limit({ key: `mailgw:cred:${row.id}` });
+		if (!success) return c.json({ error: "Rate limit exceeded" }, 429);
 	}
 	c.set("mailCred", row);
 	c.set("mailSettings", settings);
@@ -179,23 +212,20 @@ for (const protocol of ["imap", "pop3", "smtp"] as const) {
 	});
 }
 
-// Status & capability discovery for the Bridge.
+// Status & capability discovery for the Bridge (filtered to protocols permitted for this password).
 mailGateway.get("/status", async (c) => {
 	const cred = c.get("mailCred");
 	const settings = c.get("mailSettings");
+	const imap = settings.mailboxEnabled && settings.imapEnabled && !!cred.allow_imap;
+	const pop3 = settings.mailboxEnabled && settings.pop3Enabled && !!cred.allow_pop3;
+	const smtp = settings.smtpEnabled && !!cred.allow_smtp;
 	return c.json({
 		ok: true,
 		username: cred.username,
-		mailboxEnabled: settings.mailboxEnabled,
-		protocols: {
-			imap: settings.mailboxEnabled && settings.imapEnabled && !!cred.allow_imap,
-			pop3: settings.mailboxEnabled && settings.pop3Enabled && !!cred.allow_pop3,
-			smtp: settings.smtpEnabled && !!cred.allow_smtp,
-		},
-		pop3Folders: settings.pop3Folders,
-		pop3DeleteAction: settings.pop3DeleteAction,
-		smtpFromPolicy: settings.smtpFromPolicy,
-		smtpRateLimitPerHour: settings.smtpRateLimitPerHour,
+		mailboxEnabled: settings.mailboxEnabled && (!!cred.allow_imap || !!cred.allow_pop3),
+		protocols: { imap, pop3, smtp },
+		...(pop3 ? { pop3Folders: settings.pop3Folders, pop3DeleteAction: settings.pop3DeleteAction } : {}),
+		...(smtp ? { smtpFromPolicy: settings.smtpFromPolicy, smtpRateLimitPerHour: settings.smtpRateLimitPerHour } : {}),
 	});
 });
 
@@ -360,7 +390,7 @@ mailGateway.get("/pop3/messages", async (c) => {
 	const placeholders = folders.map(() => "?").join(", ");
 	const { results } = await c.env.DB.prepare(
 		`SELECT id, folder, uid, size_bytes, snippet, raw_headers, created_at FROM mailbox_messages
-		 WHERE folder IN (${placeholders}) AND flags NOT LIKE '%\\Deleted%'
+		 WHERE folder IN (${placeholders}) AND flags NOT LIKE '%\\Deleted%' AND flags NOT LIKE '%$Pop3Archived%'
 		 ORDER BY created_at ASC, uid ASC LIMIT 2000`,
 	)
 		.bind(...folders)
@@ -376,12 +406,12 @@ mailGateway.get("/pop3/messages", async (c) => {
 	});
 });
 
-/** A message POP3 may see: only in the folders Settings expose to POP3. */
+/** A message POP3 may see: only in the folders Settings expose to POP3 and not already POP3-archived. */
 async function pop3Message(c: Context<GatewayEnv>, id: string) {
 	const msg = await getMailboxMessage(c.env.DB, id);
 	const settings = c.get("mailSettings");
 	const folders: readonly string[] = settings.pop3Folders.length ? settings.pop3Folders : ["INBOX"];
-	return msg && folders.includes(msg.folder) ? msg : null;
+	return msg && folders.includes(msg.folder) && !msg.flags.includes(POP3_ARCHIVED_FLAG) ? msg : null;
 }
 
 mailGateway.get("/pop3/messages/:id/raw", async (c) => {
@@ -399,7 +429,7 @@ mailGateway.delete("/pop3/messages/:id", async (c) => {
 	if (settings.pop3DeleteAction === "expunge") {
 		await deleteMailboxMessage(c.env, c.get("config"), id);
 	} else if (settings.pop3DeleteAction === "archive") {
-		await updateMailboxFlags(c.env.DB, id, { add: ["\\Seen"] });
+		await updateMailboxFlags(c.env.DB, id, { add: ["\\Seen", POP3_ARCHIVED_FLAG] });
 	} else {
 		await moveMailboxMessage(c.env.DB, id, "Trash");
 	}
@@ -411,15 +441,21 @@ mailGateway.delete("/pop3/messages/:id", async (c) => {
 mailGateway.post("/smtp/send", async (c) => {
 	const settings = c.get("mailSettings");
 	const config = c.get("config");
+	const cred = c.get("mailCred");
 	const db = c.env.DB;
 
-	// Enforce hourly SMTP submission rate limit.
+	// Enforce hourly SMTP submission rate limit per credential (plus a global safety ceiling) so
+	// one noisy or leaked App Password cannot lock out other credentials.
 	const hourAgo = now() - 3600;
+	const credPrefix = `[${cred.id}] `;
 	const rateRow = await db
-		.prepare("SELECT COUNT(*) AS n FROM events WHERE kind = 'smtp_send' AND created_at > ?")
-		.bind(hourAgo)
-		.first<{ n: number }>();
-	if (Number(rateRow?.n ?? 0) >= settings.smtpRateLimitPerHour) {
+		.prepare(
+			"SELECT COUNT(*) AS total, SUM(CASE WHEN substr(detail, 1, ?) = ? THEN 1 ELSE 0 END) AS by_cred FROM events WHERE kind = 'smtp_send' AND created_at > ?",
+		)
+		.bind(credPrefix.length, credPrefix, hourAgo)
+		.first<{ total: number; by_cred: number | null }>();
+	const globalLimit = Math.max(settings.smtpRateLimitPerHour * 4, 200);
+	if (Number(rateRow?.by_cred ?? 0) >= settings.smtpRateLimitPerHour || Number(rateRow?.total ?? 0) >= globalLimit) {
 		return c.json({ error: "Hourly SMTP rate limit exceeded" }, 429);
 	}
 
@@ -450,7 +486,15 @@ mailGateway.post("/smtp/send", async (c) => {
 		if (settings.smtpFromPolicy !== "auto_create" || !settings.aliasDomains.includes(fromDomain)) {
 			return c.json({ error: "Sender must be an existing alias" }, 403);
 		}
-		alias = await ensureAlias(db, mailFrom, "", { forwardEnabled: settings.autoForwardNewAliases });
+		// The same daily cap as inbound mail's, on the aliases SMTP made: the owner's own do not count.
+		const createdToday = await db
+			.prepare("SELECT COUNT(*) AS n FROM aliases WHERE auto_source = ? AND created_at > ?")
+			.bind(SMTP_AUTO_SOURCE, now() - 86400)
+			.first<{ n: number }>();
+		if (settings.newAliasesPerDay > 0 && Number(createdToday?.n ?? 0) >= settings.newAliasesPerDay) {
+			return c.json({ error: "Daily alias creation limit exceeded" }, 429);
+		}
+		alias = await ensureAlias(db, mailFrom, "", { forwardEnabled: settings.autoForwardNewAliases, autoSource: SMTP_AUTO_SOURCE });
 	}
 	if (alias.forward_mode === "none") {
 		return c.json({ error: "Alias is disabled" }, 403);
@@ -589,7 +633,7 @@ mailGateway.post("/smtp/send", async (c) => {
 		kind: "smtp_send",
 		aliasAddress: alias.address,
 		status: "ok",
-		detail: `SMTP sent to ${recipients.join(", ")}`,
+		detail: `${credPrefix}SMTP sent to ${recipients.join(", ")}`,
 	});
 	await db.prepare("UPDATE aliases SET last_used_at = ? WHERE address = ?").bind(now(), alias.address).run();
 

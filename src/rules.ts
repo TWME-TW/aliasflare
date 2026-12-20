@@ -4,6 +4,7 @@
  * rule's actions apply, a later one overriding an earlier one's value. Regular expressions are
  * validated by isSafeRegex() to prevent ReDoS inside Workers' CPU budget.
  */
+import { DEFAULT_SETTINGS } from "./settings";
 import { isSafeRegex, matchesSafeRegex } from "./domain-settings";
 import { extractEmail, MAX_NOTE_LENGTH, normalizeEmail, safeHttpsUrl } from "./format";
 import { newId, now } from "./db";
@@ -391,8 +392,17 @@ function meets(condition: Condition, message: NormalizedMessage): boolean {
 	return negative ? condition.values.every((value) => test(condition.match, field, value)) : condition.values.some((value) => test(condition.match, field, value));
 }
 
+/**
+ * A stored rule with a regular expression aliasflare cannot run (saved by a version that could, say).
+ * Such a rule never applies: skipping only the pattern would make "does not match regex" hold for
+ * all mail, and a Block rule would then block everything.
+ */
+export function hasUnusableRegex(rule: Pick<Rule, "conditions">): boolean {
+	return rule.conditions.some((condition) => isRegexMatch(condition.match) && condition.values.some((value) => !isSafeRegex(value)));
+}
+
 function ruleMatchesNormalized(rule: Rule, message: NormalizedMessage): boolean {
-	if (!rule.conditions.length) return false;
+	if (!rule.conditions.length || hasUnusableRegex(rule)) return false;
 	return rule.operator === "OR" ? rule.conditions.some((c) => meets(c, message)) : rule.conditions.every((c) => meets(c, message));
 }
 
@@ -433,7 +443,7 @@ export type RuleOutcome = {
  * From cannot exempt a message from a negative-sender block rule.
  */
 function blockRuleMatches(rule: Rule, message: NormalizedMessage, candidates: string[], negativeCandidates: string[]): boolean {
-	if (!rule.conditions.length) return false;
+	if (!rule.conditions.length || hasUnusableRegex(rule)) return false;
 	const check = (condition: Condition) => {
 		if (condition.type !== "sender") return meets(condition, message);
 		const negative = condition.match.startsWith("is not") || condition.match.startsWith("does not");
@@ -505,25 +515,66 @@ export function webhookKey(signingSecret: string): Promise<string> {
 	return hmacHex(signingSecret, "aliasflare rule webhook");
 }
 
+const MAX_WEBHOOKS_PER_MESSAGE = 5;
+const WEBHOOK_RATE_WINDOW_MS = 60_000;
+/** Recent calls by target, in this isolate only: the limit is a brake on bursts, not an exact count. */
+const webhookWindow = new Map<string, number[]>();
+
+function allowWebhookCall(targetKey: string, nowMs: number, perMinute: number): boolean {
+	if (perMinute <= 0) return true;
+	if (webhookWindow.size > 256) {
+		for (const [k, stamps] of webhookWindow) {
+			const recent = stamps.filter((t) => nowMs - t < WEBHOOK_RATE_WINDOW_MS);
+			if (recent.length) webhookWindow.set(k, recent);
+			else webhookWindow.delete(k);
+		}
+	}
+	const recent = (webhookWindow.get(targetKey) ?? []).filter((t) => nowMs - t < WEBHOOK_RATE_WINDOW_MS);
+	if (recent.length >= perMinute) {
+		webhookWindow.set(targetKey, recent);
+		return false;
+	}
+	recent.push(nowMs);
+	webhookWindow.set(targetKey, recent);
+	return true;
+}
+
 /**
  * Calls the webhooks of the rules that matched: a JSON POST about the message (never its body),
  * signed in X-Aliasflare-Signature (HMAC-SHA256 of the body with the key on the Rules page, hex).
  * A slow or failing receiver never holds up or fails the message: each call gets 5 seconds, and
- * the outcome is only logged.
+ * the outcome is only logged. Makes each call (rule and URL) once per message and applies the per-target
+ * minute cap from Settings so inbound mail bursts cannot flood third-party endpoints.
  */
 export async function callWebhooks(
 	signingSecret: string,
 	webhooks: RuleOutcome["webhooks"],
 	message: { alias: string; sender: string; subject: string },
 	blockedHosts: string[] = [],
+	perMinute = DEFAULT_SETTINGS.webhooksPerMinute,
 ): Promise<void> {
 	if (!webhooks?.length) return;
 	const key = await webhookKey(signingSecret);
+	const seen = new Set<string>();
+	const unique: NonNullable<RuleOutcome["webhooks"]> = [];
+	for (const item of webhooks) {
+		// Two rules may share a URL: the receiver tells them apart by the rule's name in the body.
+		const call = JSON.stringify([item.rule, item.url]);
+		if (seen.has(call)) continue;
+		seen.add(call);
+		unique.push(item);
+		if (unique.length >= MAX_WEBHOOKS_PER_MESSAGE) break;
+	}
+	const nowMs = Date.now();
 	await Promise.all(
-		webhooks.map(async ({ rule, url }) => {
+		unique.map(async ({ rule, url }) => {
 			const safe = safeHttpsUrl(url, blockedHosts);
 			if (!safe) {
 				console.warn(JSON.stringify({ event: "webhook", rule, error: "disallowed url" }));
+				return;
+			}
+			if (!allowWebhookCall(`${safe.origin}${safe.pathname}`, nowMs, perMinute)) {
+				console.warn(JSON.stringify({ event: "webhook", rule, error: "rate limited" }));
 				return;
 			}
 			const body = JSON.stringify({ event: "rule.matched", rule, alias: message.alias, sender: message.sender, subject: message.subject, received_at: new Date().toISOString() });
@@ -538,7 +589,8 @@ export async function callWebhooks(
 				await response.body?.cancel();
 				if (!response.ok) console.warn(JSON.stringify({ event: "webhook", rule, status: response.status }));
 			} catch (error) {
-				console.warn(JSON.stringify({ event: "webhook", rule, error: error instanceof Error ? error.message : String(error) }));
+				const errMsg = (error instanceof Error ? error.message : String(error)).replace(/[\r\n]+/g, " ").slice(0, 200);
+				console.warn(JSON.stringify({ event: "webhook", rule, error: errMsg }));
 			}
 		}),
 	);

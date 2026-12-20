@@ -33,6 +33,8 @@ export type AliasRow = {
 	deleted_at: number | null;
 	created_at: number;
 	updated_at: number;
+	/** What created the alias, when nobody did by hand (migration 0021). */
+	auto_source?: string | null;
 	/** When mail last went through the alias, either way. */
 	last_used_at?: number | null;
 	/** History from SimpleLogin or addy.io when the alias was imported (migration 0005). */
@@ -104,6 +106,9 @@ export async function getAlias(db: D1Database, address: string): Promise<AliasRo
 /** Note on an alias that appeared because mail arrived for it (Mailflare catch-all), as SimpleLogin words it. */
 export const CATCH_ALL_NOTE = "Created by catchall option";
 
+/** The auto_source of an alias made by sending from it over SMTP. */
+export const SMTP_AUTO_SOURCE = "smtp";
+
 /**
  * Returns the alias, creating it on its first message: an address nothing here manages yet.
  * `existing` is a fresh read of the row by this same request, which says it is there already.
@@ -112,7 +117,7 @@ export async function ensureAlias(
 	db: D1Database,
 	address: string,
 	mailboxId: string,
-	defaults: { forwardEnabled: boolean; note?: string; attachedRecipientsOnly?: boolean },
+	defaults: { forwardEnabled: boolean; note?: string; attachedRecipientsOnly?: boolean; autoSource?: string },
 	existing: AliasRow | null = null,
 ): Promise<AliasRow> {
 	const timestamp = now();
@@ -123,8 +128,8 @@ export async function ensureAlias(
 	for (let attempt = 0; attempt < 3 && !row; attempt += 1) {
 		await db
 			.prepare(
-				`INSERT INTO aliases (address, mailbox_id, forward_enabled, forward_mode, destination, note, attached_recipients_only, num_id, uid, created_at, updated_at)
-				 VALUES (?, ?, ?, ?, ?, ?, ?, (SELECT MAX(COALESCE(MAX(num_id), 0), COALESCE((SELECT value FROM num_id_floor WHERE tbl = 'aliases'), 0)) + 1 FROM aliases), ?, ?, ?) ON CONFLICT DO NOTHING`,
+				`INSERT INTO aliases (address, mailbox_id, forward_enabled, forward_mode, destination, note, attached_recipients_only, auto_source, num_id, uid, created_at, updated_at)
+				 VALUES (?, ?, ?, ?, ?, ?, ?, ?, (SELECT MAX(COALESCE(MAX(num_id), 0), COALESCE((SELECT value FROM num_id_floor WHERE tbl = 'aliases'), 0)) + 1 FROM aliases), ?, ?, ?) ON CONFLICT DO NOTHING`,
 			)
 			.bind(
 				address,
@@ -134,6 +139,7 @@ export async function ensureAlias(
 				null,
 				defaults.note ?? CATCH_ALL_NOTE,
 				defaults.attachedRecipientsOnly ? 1 : 0,
+				defaults.autoSource ?? null,
 				crypto.randomUUID(),
 				timestamp,
 				timestamp,

@@ -6,6 +6,7 @@
 import { now } from "./db";
 import { clashingDomain, isOwnAddress } from "./domains";
 import { cleanDisplayName, DOMAIN_PATTERN, MAX_NOTE_LENGTH, normalizeEmail } from "./format";
+import { compileLinearRegex, testLinearRegex, type LinearRegex } from "./linear-regex";
 import { createsAliasesFromMail, MAX_ALIAS_DOMAINS, type Settings } from "./settings";
 
 export const MAX_REGEX_LENGTH = 200;
@@ -54,11 +55,10 @@ export async function domainUid(domain: string): Promise<string> {
 }
 
 /**
- * ReDoS-safe regular expression validator for Cloudflare Workers' strict CPU budget.
- * Rejects patterns that are too long, invalid, use backreferences / lookbehind, or contain
- * nested quantifiers (e.g. (a+)+, (a*)*, ([a-z]+)*, (a|aa)+) that can cause catastrophic backtracking.
+ * Rejects patterns that are too long, use backreferences / lookarounds, or contain nested
+ * quantifiers (e.g. (a+)+, (a*)*, ([a-z]+)*, (a|aa)+).
  */
-export function isSafeRegex(pattern: string): boolean {
+function hasSafeShape(pattern: string): boolean {
 	if (!pattern || pattern.length > MAX_REGEX_LENGTH) return false;
 	if (/[\u0000-\u001f\u007f]/.test(pattern)) return false;
 	// Backreferences (\1..\9, \k<...>) and lookarounds can cause exponential backtracking.
@@ -142,23 +142,37 @@ export function isSafeRegex(pattern: string): boolean {
 		}
 		lastWasQuantifier = false;
 	}
-	if (inClass || stack.length > 0) return false;
-	try {
-		new RegExp(pattern, "i");
-		return true;
-	} catch {
-		return false;
-	}
+	return !inClass && stack.length === 0;
 }
 
-/** Tests a string (capped at 1000 chars) against a validated safe regex, case-insensitively. */
-export function matchesSafeRegex(pattern: string, value: string): boolean {
-	if (!isSafeRegex(pattern)) return false;
-	try {
-		return new RegExp(pattern, "i").test(value.slice(0, 1000));
-	} catch {
-		return false;
+const compiled = new Map<string, LinearRegex | null>();
+
+/** The pattern ready to run, or null when it is not safe. Kept for the isolate's life: rules test the same few patterns on every message. */
+function safeRegex(pattern: string): LinearRegex | null {
+	let regex = compiled.get(pattern);
+	if (regex === undefined) {
+		regex = hasSafeShape(pattern) ? compileLinearRegex(pattern) : null;
+		if (compiled.size >= 200) compiled.clear();
+		compiled.set(pattern, regex);
 	}
+	return regex;
+}
+
+/**
+ * Whether aliasflare can run the pattern. Matching takes linear time (see linear-regex.ts), so
+ * patterns with several overlapping quantifiers, like ".*invoice.*", are fine.
+ */
+export function isSafeRegex(pattern: string): boolean {
+	return safeRegex(pattern) !== null;
+}
+
+/**
+ * Tests a string (capped at 1000 chars) against a safe regex, case-insensitively. False for a
+ * pattern that is not safe: callers that negate the answer must check isSafeRegex() first.
+ */
+export function matchesSafeRegex(pattern: string, value: string): boolean {
+	const regex = safeRegex(pattern);
+	return regex !== null && testLinearRegex(regex, value.slice(0, 1000));
 }
 
 export async function getDomainRow(db: D1Database, domain: string): Promise<DomainRow | null> {

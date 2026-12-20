@@ -1240,10 +1240,14 @@ app.post("/settings", async (c) => {
 		includeSenderInReverseAlias: form.includeSenderInReverseAlias === "1",
 		autoForwardNewAliases: form.autoForwardNewAliases === "1",
 		createAliasesFromMail: form.createAliasesFromMail === "1",
+		// A page opened before these fields existed does not send them.
+		newAliasesPerDay: form.newAliasesPerDay ?? currentSettings.newAliasesPerDay,
+		newAliasesPerSender: form.newAliasesPerSender ?? currentSettings.newAliasesPerSender,
 		// Off: a domain whose box was shown and left unticked. A domain added in this same save had
 		// no box yet, so it starts on.
 		aliasesFromMailOff: aliasDomains.filter((domain) => form[`fromMailShown:${domain}`] === "1" && form[`fromMail:${domain}`] !== "1"),
 		removeTrackers: form.removeTrackers === "1",
+		webhooksPerMinute: form.webhooksPerMinute ?? currentSettings.webhooksPerMinute,
 		bannerLocation,
 		showBanner: bannerLocation !== "off",
 		defaultFromName: typeof form.defaultFromName === "string" ? form.defaultFromName : "",
