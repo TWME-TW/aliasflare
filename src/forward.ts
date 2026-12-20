@@ -347,29 +347,37 @@ type ForwardInput = {
 
 /** Aliases incoming mail may create in 24 hours; past that, mail to a new address is refused until the next day. */
 export const MAX_NEW_ALIASES_FROM_MAIL_PER_DAY = 200;
-/** Per-sender-domain cap within 24 hours so one sender cannot exhaust the whole site's catch-all budget. */
-export const MAX_NEW_ALIASES_PER_SENDER_DOMAIN_PER_DAY = 25;
+/** How many of those one envelope sender domain may create, so it cannot use up the whole allowance. */
+export const MAX_NEW_ALIASES_PER_SENDER_DOMAIN_PER_DAY = 50;
 
-async function catchAllBudgetExhausted(db: D1Database, envelopeFrom?: string | null): Promise<boolean> {
+/**
+ * Who a new alias counts against: the envelope sender's domain, when Cloudflare's SPF check passed
+ * for it. Anyone can write another domain there, so mail that did not pass is counted together
+ * under "?", and cannot use up the allowance of the domain it names. Without a verdict from
+ * Cloudflare (mail from Mailflare) the domain is counted apart from verified mail, as "?domain".
+ */
+export function aliasSourceOf(envelopeFrom: string | null | undefined, authResults: string | null): string {
+	const address = parseBareEmail(envelopeFrom);
+	const domain = address ? domainOf(address) : "";
+	const [authserv, ...results] = authResultClauses(firstHeaderValue(authResults) ?? "");
+	if (authserv?.split(/\s+/)[0]?.toLowerCase() !== "mx.cloudflare.net") return `?${domain}`;
+	const passed = results.some((result) => {
+		if (!/^spf\s*=\s*pass\b/i.test(result)) return false;
+		const mailFrom = result.match(/(?:^|\s)smtp\.mailfrom\s*=\s*"?([^\s"]+)/i)?.[1]?.toLowerCase();
+		return !!mailFrom && mailFrom.slice(mailFrom.lastIndexOf("@") + 1) === domain;
+	});
+	return domain && passed ? domain : "?";
+}
+
+async function catchAllBudgetExhausted(db: D1Database, source: string): Promise<boolean> {
 	const cutoff = now() - 86400;
-	const senderDomain = envelopeFrom ? domainOf(envelopeFrom) : "";
-	if (!senderDomain) {
-		const row = await db.prepare("SELECT COUNT(*) AS n FROM aliases WHERE note = ? AND created_at > ?").bind(CATCH_ALL_NOTE, cutoff).first<{ n: number }>();
-		return Number(row?.n ?? 0) >= MAX_NEW_ALIASES_FROM_MAIL_PER_DAY;
-	}
-	const [totalRes, senderRes] = await db.batch<{ n: number }>([
+	const [total, bySource] = await db.batch<{ n: number }>([
 		db.prepare("SELECT COUNT(*) AS n FROM aliases WHERE note = ? AND created_at > ?").bind(CATCH_ALL_NOTE, cutoff),
-		db
-			.prepare(
-				`SELECT COUNT(DISTINCT a.address) AS n FROM aliases a
-				 JOIN contacts c ON c.alias_address = a.address
-				 WHERE a.note = ? AND a.created_at > ? AND lower(substr(c.email, instr(c.email, '@') + 1)) = ?`,
-			)
-			.bind(CATCH_ALL_NOTE, cutoff, senderDomain),
+		db.prepare("SELECT COUNT(*) AS n FROM aliases WHERE auto_source = ? AND created_at > ?").bind(source, cutoff),
 	]);
-	const total = Number(totalRes?.results?.[0]?.n ?? 0);
-	const bySender = Number(senderRes?.results?.[0]?.n ?? 0);
-	return total >= MAX_NEW_ALIASES_FROM_MAIL_PER_DAY || bySender >= MAX_NEW_ALIASES_PER_SENDER_DOMAIN_PER_DAY;
+	return (
+		Number(total?.results[0]?.n ?? 0) >= MAX_NEW_ALIASES_FROM_MAIL_PER_DAY || Number(bySource?.results[0]?.n ?? 0) >= MAX_NEW_ALIASES_PER_SENDER_DOMAIN_PER_DAY
+	);
 }
 
 /** The settings and the alias in one D1 round trip. */
@@ -420,7 +428,8 @@ async function forwardMessage(env: Env, config: AppConfig, input: ForwardInput):
 	const createsHere =
 		createsAliasesFromMail(settings, aliasDomain) ||
 		(settings.aliasDomains.includes(aliasDomain) && !!domainRow?.auto_create_regex && matchesSafeRegex(domainRow.auto_create_regex, localPart));
-	const unknown = !known && (!createsHere || (await catchAllBudgetExhausted(db, event.from)));
+	const aliasSource = aliasSourceOf(event.from, input.headers?.get("Authentication-Results") ?? null);
+	const unknown = !known && (!createsHere || (await catchAllBudgetExhausted(db, aliasSource)));
 	if (unknown && !input.claimUnknown) {
 		if (shouldStoreSkipped(settings, "unknown_alias")) {
 			try {
@@ -533,7 +542,7 @@ async function forwardMessage(env: Env, config: AppConfig, input: ForwardInput):
 		const passThrough = input.passThrough && (direct || tooLarge) ? input.passThrough : null;
 		let stored: StoredMessage | null = passThrough ? null : await loadOnce();
 		// No address of its own: the alias follows its domain's default, or the account default.
-		const alias = await ensureAlias(db, aliasAddress, stored?.mailboxId ?? "", { forwardEnabled: settings.autoForwardNewAliases }, current);
+		const alias = await ensureAlias(db, aliasAddress, stored?.mailboxId ?? "", { forwardEnabled: settings.autoForwardNewAliases, autoSource: aliasSource }, current);
 		const aliasTargets = (await effectiveAliasDestinations(db, alias, settings, domainRow?.default_recipient)).filter(
 			(addr) => addr === LOCAL_MAILBOX_ADDRESS || !isOwnAddress(addr, [...settings.aliasDomains, aliasDomain]),
 		);

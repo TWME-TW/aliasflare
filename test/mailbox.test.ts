@@ -3,8 +3,11 @@ import { createApiKey } from "../src/apikeys";
 import { CATCH_ALL_NOTE } from "../src/db";
 import worker, { app } from "../src/index";
 import { cleanupMailbox, emptyMailboxFolder, LOCAL_MAILBOX_ADDRESS, makeSnippet, readMailboxRaw, storeMailboxMessage } from "../src/mailbox";
-import { callWebhooks } from "../src/rules";
+import { aliasSourceOf } from "../src/forward";
+import { callWebhooks, createRule, listRules, runRules } from "../src/rules";
 import { loadSettings, saveSettings } from "../src/settings";
+import { translator } from "../src/i18n";
+import { rulesPage } from "../src/ui";
 import { signS3Request, testS3Connection } from "../src/storage";
 import { testDb } from "./helpers/d1";
 import { signIn, TEST_SECRET } from "./helpers/session";
@@ -510,8 +513,8 @@ describe("quota eviction protection, webhook rate limiting, and per-sender catch
 			return new Response("ok", { status: 200 });
 		});
 		const url = `https://hooks.example.com/unique-${crypto.randomUUID()}`;
-		// Duplicate URLs in one message fire only once.
-		await callWebhooks(TEST_SECRET, [{ rule: "r1", url }, { rule: "r2", url }], { alias: "a@a.test", sender: "s@x.test", subject: "hi" });
+		// The same call twice in one message is made only once.
+		await callWebhooks(TEST_SECRET, [{ rule: "r1", url }, { rule: "r1", url }], { alias: "a@a.test", sender: "s@x.test", subject: "hi" });
 		expect(calls).toBe(1);
 
 		// Burst past 30/min cap is throttled.
@@ -521,23 +524,115 @@ describe("quota eviction protection, webhook rate limiting, and per-sender catch
 		expect(calls).toBe(30);
 	});
 
+	it("calls a webhook once for each rule when several rules share its URL", async () => {
+		const rules: string[] = [];
+		vi.stubGlobal("fetch", async (_url: string, init: RequestInit) => {
+			rules.push(JSON.parse(init.body as string).rule);
+			return new Response("ok");
+		});
+		const url = `https://hooks.example.com/shared-${crypto.randomUUID()}`;
+		await callWebhooks(TEST_SECRET, [{ rule: "r1", url }, { rule: "r2", url }], { alias: "a@a.test", sender: "s@x.test", subject: "hi" });
+		expect(rules.sort()).toEqual(["r1", "r2"]);
+	});
+
+	it("keeps storing new INBOX mail at the quota by evicting the oldest, Trash first", async () => {
+		const settings = { ...(await loadSettings(db)), mailboxEnabled: true, mailboxQuotaMb: 1, mailboxQuotaPolicy: "evict_oldest" as const, mailboxMaxMessageKb: 2048 };
+		const config = { workersPlan: "paid" as const, mailboxS3: { endpoint: "", bucket: "", region: "auto", accessKeyId: "", secretAccessKey: "", pathStyle: true, prefix: "" } } as any;
+		const body = (kb: number) => new TextEncoder().encode("From: a@x.test\r\nTo: shop@a.test\r\nSubject: Big\r\n\r\n" + "X".repeat(kb * 1024));
+		const store = (folder: "INBOX" | "Trash" | "Skipped", kb: number, quotaMb = 1) => storeMailboxMessage(env, config, { ...settings, mailboxQuotaMb: quotaMb }, { folder, subject: folder, raw: body(kb) });
+		const ids = async () => (await db.prepare("SELECT id FROM mailbox_messages").all<{ id: string }>()).results.map((row) => row.id);
+
+		const old = await store("INBOX", 600);
+		const trash = await store("Trash", 300);
+		const second = await store("INBOX", 300);
+		expect(second?.storage_kind).toBe("d1");
+		expect(await ids()).toEqual(expect.arrayContaining([old!.id, second!.id]));
+		expect(await ids()).not.toContain(trash!.id);
+
+		// Nothing disposable is left: the oldest INBOX message makes room.
+		const third = await store("INBOX", 600);
+		expect(third?.storage_kind).toBe("d1");
+		expect(await ids()).not.toContain(old!.id);
+
+		// Far over the quota, as after lowering it: still evicts, rather than refusing for good.
+		await db.prepare("DELETE FROM mailbox_messages").run();
+		const trashed = [await store("Trash", 700, 10), await store("Trash", 700, 10), await store("Trash", 700, 10)];
+		expect((await store("INBOX", 600))?.storage_kind).toBe("d1");
+		expect(await ids()).not.toContain(trashed[0]!.id);
+
+		// A message larger than the whole quota evicts nothing.
+		const before = await ids();
+		expect((await store("INBOX", 1100))?.storage_kind).toBe("headers_only");
+		expect(await ids()).toEqual(expect.arrayContaining(before));
+	});
+
+	it("counts new aliases against the verified envelope sender, whatever the From header says", async () => {
+		const pass = (domain: string) => `mx.cloudflare.net; dkim=none; spf=pass (mx.cloudflare.net: domain of b@${domain} designates 192.0.2.1 as permitted sender) smtp.mailfrom=b@${domain}`;
+		expect(aliasSourceOf("b@x.test", pass("x.test"))).toBe("x.test");
+		expect(aliasSourceOf("b@gmail.test", pass("x.test"))).toBe("?");
+		expect(aliasSourceOf("b@gmail.test", "mx.cloudflare.net; spf=fail smtp.mailfrom=b@gmail.test")).toBe("?");
+		// A second header, or another server's verdict, is the sender's own writing.
+		expect(aliasSourceOf("b@gmail.test", "mx.cloudflare.net; spf=none, mx.cloudflare.net; spf=pass smtp.mailfrom=b@gmail.test")).toBe("?");
+		expect(aliasSourceOf("b@gmail.test", "evil.test; spf=pass smtp.mailfrom=b@gmail.test")).toBe("?gmail.test");
+		expect(aliasSourceOf("b@x.test", null)).toBe("?x.test");
+		expect(aliasSourceOf("", pass("x.test"))).toBe("?");
+
+		const mail = async (to: string, envelope: string, from: string, auth: string) => {
+			const raw = `Authentication-Results: ${auth}\r\nFrom: <${from}>\r\nTo: ${to}\r\nSubject: Hi\r\nMessage-ID: <${crypto.randomUUID()}@x>\r\n\r\nHi`;
+			let rejected: string | null = null;
+			await worker.email!(
+				{
+					to,
+					from: envelope,
+					headers: new Headers({ From: from, To: to, Subject: "Hi", "Authentication-Results": auth }),
+					raw: new Response(raw).body,
+					rawSize: raw.length,
+					setReject: (why: string) => void (rejected = why),
+					forward: async () => undefined,
+				} as never,
+				env,
+			);
+			return rejected;
+		};
+		// One sender, a different From each time, half of them naming gmail.test.
+		let accepted = 0;
+		for (let i = 0; i < 60; i += 1) {
+			if ((await mail(`r${i}@a.test`, "b@evil.test", i % 2 ? `x${i}@gmail.test` : `x@other${i}.test`, pass("evil.test"))) === null) accepted += 1;
+		}
+		expect(accepted).toBe(50);
+		// The domain it named is not held to account for it.
+		expect(await mail("real@a.test", "b@gmail.test", "b@gmail.test", pass("gmail.test"))).toBeNull();
+	});
+
+	it("never applies a rule whose stored regex cannot be run, and says so on the Rules page", async () => {
+		const condition = { type: "subject" as const, match: "does not match regex" as const, values: [".*invoice.*"] };
+		const rule = await createRule(db, { name: "Invoices only", operator: "OR", conditions: [condition], actions: [{ type: "block", value: "true" }], forwards: true, replies: false, sends: false, active: true });
+		const run = async (subject: string) => (await runRules(db, "forwards", { sender: "b@x.test", subject, alias: "s@a.test" })).block;
+		expect(await run("Your invoice 42")).toBeUndefined();
+		expect(await run("Sale")).toBe("Invoices only");
+
+		await db.prepare("UPDATE rules SET conditions = ? WHERE id = ?").bind(JSON.stringify([{ ...condition, values: ["(?=invoice)"] }]), rule.id).run();
+		expect(await run("Your invoice 42")).toBeUndefined();
+		expect(await run("Sale")).toBeUndefined();
+		const [stored] = await listRules(db);
+		expect(String(rulesPage(translator("en"), { rules: [stored!] }))).toContain("not supported");
+		expect(String(rulesPage(translator("en"), { rules: [rule] }))).not.toContain("not supported");
+	});
+
 	it("enforces a per-sender-domain daily cap on catch-all alias creation so one sender cannot exhaust the site quota", async () => {
 		const ts = Math.floor(Date.now() / 1000);
 		const stmts: D1PreparedStatement[] = [];
-		for (let i = 0; i < 25; i += 1) {
+		for (let i = 0; i < 50; i += 1) {
 			const addr = `rand${i}@a.test`;
 			stmts.push(
 				db
-					.prepare("INSERT INTO aliases (address, num_id, uid, forward_mode, forward_enabled, note, created_at, updated_at) VALUES (?, ?, ?, 'all', 1, ?, ?, ?)")
+					.prepare("INSERT INTO aliases (address, num_id, uid, forward_mode, forward_enabled, note, auto_source, created_at, updated_at) VALUES (?, ?, ?, 'all', 1, ?, '?spammer.test', ?, ?)")
 					.bind(addr, 500 + i, `uc_${i}`, CATCH_ALL_NOTE, ts, ts),
-				db
-					.prepare("INSERT INTO contacts (id, num_id, alias_address, email, reverse_local, created_at) VALUES (?, ?, ?, ?, ?, ?)")
-					.bind(`ct_${i}`, 500 + i, addr, `bot${i}@spammer.test`, `rev_${i}`, ts),
 			);
 		}
 		await db.batch(stmts);
 
-		// 26th catch-all address from spammer.test is rejected (per-sender-domain cap reached).
+		// 51st catch-all address from spammer.test is rejected (per-sender-domain cap reached).
 		const rejected = await deliver("brandnew1@a.test", { from: "bot99@spammer.test", subject: "Flood" });
 		expect(rejected).toBe("This address does not exist");
 

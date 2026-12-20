@@ -641,6 +641,15 @@ describe("Mail Gateway API (/mail-api/v1) and IMAP / POP3 / SMTP Bridge", () => 
 			rcptTo: ["bob@x.test"],
 			raw: Buffer.from(rawEml("overcap@a.test", "bob@x.test", "Over cap", "Body")).toString("base64"),
 		});
+		// Aliases the owner made or imported today do not count; the ones SMTP made do.
+		const firstPayload = JSON.stringify({
+			mailFrom: "first@a.test",
+			rcptTo: ["bob@x.test"],
+			raw: Buffer.from(rawEml("first@a.test", "bob@x.test", "First", "Body")).toString("base64"),
+		});
+		expect((await callGateway("/smtp/send", creds, { method: "POST", body: firstPayload })).status).toBe(200);
+		expect((await db.prepare("SELECT auto_source FROM aliases WHERE address = 'first@a.test'").first<{ auto_source: string }>())?.auto_source).toBe("smtp");
+		await db.prepare("UPDATE aliases SET auto_source = 'smtp' WHERE address LIKE 'bulk%'").run();
 		expect((await callGateway("/smtp/send", creds, { method: "POST", body: autoPayload })).status).toBe(429);
 
 		// 4. Authenticated gateway requests check per-credential API_RATE_LIMIT.

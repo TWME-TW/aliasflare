@@ -341,26 +341,26 @@ export async function deleteMailboxMessages(
 }
 
 /**
- * Enforces mailboxQuotaMb before inserting a new blob: either evicts oldest disposable messages
- * (Trash first, then Skipped — never INBOX, Sent, or Failed) or refuses blob storage.
+ * Enforces mailboxQuotaMb before inserting a new blob: either evicts the oldest messages (Trash
+ * first, then Skipped, then the rest) or refuses blob storage. A message for Skipped or Trash only
+ * evicts from those two, so mail that was refused cannot push out mail the owner kept.
  */
-async function enforceQuota(env: Env, config: AppConfig, settings: Settings, incomingBytes: number): Promise<boolean> {
+async function enforceQuota(env: Env, config: AppConfig, settings: Settings, folder: MailboxFolder, incomingBytes: number): Promise<boolean> {
 	const quotaBytes = settings.mailboxQuotaMb * 1024 * 1024;
 	if (quotaBytes <= 0) return true;
 	const totalRow = await env.DB.prepare("SELECT COALESCE(SUM(size_bytes), 0) AS total FROM mailbox_messages WHERE storage_kind != 'headers_only'").first<{ total: number }>();
 	let current = Number(totalRow?.total ?? 0);
 	if (current + incomingBytes <= quotaBytes) return true;
 	if (settings.mailboxQuotaPolicy === "stop_storing") return false;
-	// Hard ceiling against concurrent deliveries racing past the quota check.
-	if (current >= Math.floor(quotaBytes * 1.2)) return false;
+	// It would not fit in an empty mailbox either: evict nothing for it.
+	if (incomingBytes > quotaBytes) return false;
 
-	// Evict oldest disposable messages (Trash first, then Skipped) in one batched deletion until under quota.
-	// Protected folders (INBOX, Sent, Failed) are never auto-evicted so unauthenticated inbound mail
-	// cannot destroy the owner's stored messages.
+	// Evict in one batched deletion until under quota.
+	const disposableOnly = folder === "Skipped" || folder === "Trash";
 	const { results } = await env.DB.prepare(
 		`SELECT id, size_bytes, storage_kind, storage_key FROM mailbox_messages
-		 WHERE storage_kind != 'headers_only' AND folder IN ('Trash', 'Skipped')
-		 ORDER BY CASE folder WHEN 'Trash' THEN 0 ELSE 1 END ASC, created_at ASC LIMIT 50`,
+		 WHERE storage_kind != 'headers_only' ${disposableOnly ? "AND folder IN ('Trash', 'Skipped')" : ""}
+		 ORDER BY CASE folder WHEN 'Trash' THEN 0 WHEN 'Skipped' THEN 1 ELSE 2 END ASC, created_at ASC LIMIT 50`,
 	).all<{ id: string; size_bytes: number; storage_kind: string; storage_key: string | null }>();
 	const toEvict: { id: string; size_bytes: number; storage_kind: string; storage_key: string | null }[] = [];
 	for (const candidate of results) {
@@ -437,7 +437,7 @@ export async function storeMailboxMessage(
 
 	if (rawBytes && sizeBytes > 0 && sizeBytes <= maxBytes) {
 		try {
-			const hasRoom = await enforceQuota(env, config, settings, sizeBytes);
+			const hasRoom = await enforceQuota(env, config, settings, input.folder, sizeBytes);
 			if (hasRoom) {
 				if (backend === "d1") {
 					d1BlobStmt = (await prepareD1BlobPut(env.DB, id, rawBytes)).statement;

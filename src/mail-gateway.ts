@@ -8,7 +8,7 @@
 import { Hono, type Context } from "hono";
 import PostalMime from "postal-mime";
 import type { AppEnv } from "./auth";
-import { ensureAlias, newId, now, recordEvent, type AliasRow } from "./db";
+import { ensureAlias, newId, now, recordEvent, SMTP_AUTO_SOURCE, type AliasRow } from "./db";
 import { bytesToBase64 } from "./crypto";
 import { getDomainRow } from "./domain-settings";
 import { cleanAttachment, cleanDisplayName, cleanSubjectLine, domainOf, extractEmail, normalizeEmail, parseMessageIds } from "./format";
@@ -487,15 +487,15 @@ mailGateway.post("/smtp/send", async (c) => {
 		if (settings.smtpFromPolicy !== "auto_create" || !settings.aliasDomains.includes(fromDomain)) {
 			return c.json({ error: "Sender must be an existing alias" }, 403);
 		}
-		// Match inbound catch-all's daily cap so a credential cannot create unbounded aliases via SMTP.
+		// The same daily cap as inbound mail's, on the aliases SMTP made: the owner's own do not count.
 		const createdToday = await db
-			.prepare("SELECT COUNT(*) AS n FROM aliases WHERE created_at > ?")
-			.bind(now() - 86400)
+			.prepare("SELECT COUNT(*) AS n FROM aliases WHERE auto_source = ? AND created_at > ?")
+			.bind(SMTP_AUTO_SOURCE, now() - 86400)
 			.first<{ n: number }>();
 		if (Number(createdToday?.n ?? 0) >= MAX_NEW_ALIASES_FROM_MAIL_PER_DAY) {
 			return c.json({ error: "Daily alias creation limit exceeded" }, 429);
 		}
-		alias = await ensureAlias(db, mailFrom, "", { forwardEnabled: settings.autoForwardNewAliases });
+		alias = await ensureAlias(db, mailFrom, "", { forwardEnabled: settings.autoForwardNewAliases, autoSource: SMTP_AUTO_SOURCE });
 	}
 	if (alias.forward_mode === "none") {
 		return c.json({ error: "Alias is disabled" }, 403);

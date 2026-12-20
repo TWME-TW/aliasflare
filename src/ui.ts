@@ -1,5 +1,5 @@
 import { LABEL_COLOURS, MAX_LABEL_NAME, nearestColour, type LabelRow, type LabelWithCount } from "./labels";
-import { ACTION_TYPES, CONDITION_TYPES, MATCHES, MAX_RULE_NAME, type Action, type Condition, type Rule } from "./rules";
+import { ACTION_TYPES, CONDITION_TYPES, hasUnusableRegex, MATCHES, MAX_CONDITIONS, MAX_RULE_NAME, MAX_VALUE_LENGTH, MAX_VALUES, type Action, type Condition, type Rule } from "./rules";
 import { html, raw } from "hono/html";
 import type { HtmlEscapedString } from "hono/utils/html";
 import type { AliasRow, BlocklistRow, ContactRow } from "./db";
@@ -1933,7 +1933,7 @@ ${rules.map((rule, index) => {
 	const base = `/rules/${encodeURIComponent(rule.id)}`;
 	return html`<tr>
 <td data-label="${t("rules.name")}"><a href="${base}">${rule.name}</a>${rule.active ? "" : html` <span class="pill">${t("rules.off")}</span>`}</td>
-<td data-label="${t("rules.conditions")}">${rule.conditions.map((condition) => conditionText(t, condition)).join(` ${t(`rules.join.${rule.operator}`)} `)}</td>
+<td data-label="${t("rules.conditions")}">${rule.conditions.map((condition) => conditionText(t, condition)).join(` ${t(`rules.join.${rule.operator}`)} `)}${hasUnusableRegex(rule) ? html`<p class="error">${t("notice.ruleUnsupported", { conditions: MAX_CONDITIONS, values: MAX_VALUES, length: MAX_VALUE_LENGTH })}</p>` : ""}</td>
 <td data-label="${t("rules.actions")}">${rule.actions.map((action) => actionText(t, action)).join(" · ")}</td>
 <td data-label="${t("rules.colApplied")}">${rule.applied}</td>
 <td data-label=""><div class="row">

@@ -391,8 +391,17 @@ function meets(condition: Condition, message: NormalizedMessage): boolean {
 	return negative ? condition.values.every((value) => test(condition.match, field, value)) : condition.values.some((value) => test(condition.match, field, value));
 }
 
+/**
+ * A stored rule with a regular expression aliasflare cannot run (saved by a version that could, say).
+ * Such a rule never applies: skipping only the pattern would make "does not match regex" hold for
+ * all mail, and a Block rule would then block everything.
+ */
+export function hasUnusableRegex(rule: Pick<Rule, "conditions">): boolean {
+	return rule.conditions.some((condition) => isRegexMatch(condition.match) && condition.values.some((value) => !isSafeRegex(value)));
+}
+
 function ruleMatchesNormalized(rule: Rule, message: NormalizedMessage): boolean {
-	if (!rule.conditions.length) return false;
+	if (!rule.conditions.length || hasUnusableRegex(rule)) return false;
 	return rule.operator === "OR" ? rule.conditions.some((c) => meets(c, message)) : rule.conditions.every((c) => meets(c, message));
 }
 
@@ -433,7 +442,7 @@ export type RuleOutcome = {
  * From cannot exempt a message from a negative-sender block rule.
  */
 function blockRuleMatches(rule: Rule, message: NormalizedMessage, candidates: string[], negativeCandidates: string[]): boolean {
-	if (!rule.conditions.length) return false;
+	if (!rule.conditions.length || hasUnusableRegex(rule)) return false;
 	const check = (condition: Condition) => {
 		if (condition.type !== "sender") return meets(condition, message);
 		const negative = condition.match.startsWith("is not") || condition.match.startsWith("does not");
@@ -532,7 +541,7 @@ function allowWebhookCall(targetKey: string, nowMs: number): boolean {
  * Calls the webhooks of the rules that matched: a JSON POST about the message (never its body),
  * signed in X-Aliasflare-Signature (HMAC-SHA256 of the body with the key on the Rules page, hex).
  * A slow or failing receiver never holds up or fails the message: each call gets 5 seconds, and
- * the outcome is only logged. Deduplicates identical URLs per message and applies a per-target
+ * the outcome is only logged. Makes each call (rule and URL) once per message and applies a per-target
  * minute cap so inbound mail bursts cannot flood third-party endpoints.
  */
 export async function callWebhooks(
@@ -543,11 +552,13 @@ export async function callWebhooks(
 ): Promise<void> {
 	if (!webhooks?.length) return;
 	const key = await webhookKey(signingSecret);
-	const seenUrls = new Set<string>();
+	const seen = new Set<string>();
 	const unique: NonNullable<RuleOutcome["webhooks"]> = [];
 	for (const item of webhooks) {
-		if (seenUrls.has(item.url)) continue;
-		seenUrls.add(item.url);
+		// Two rules may share a URL: the receiver tells them apart by the rule's name in the body.
+		const call = JSON.stringify([item.rule, item.url]);
+		if (seen.has(call)) continue;
+		seen.add(call);
 		unique.push(item);
 		if (unique.length >= MAX_WEBHOOKS_PER_MESSAGE) break;
 	}
