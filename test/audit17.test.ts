@@ -9,6 +9,7 @@ import { getAlias } from "../src/db";
 import worker, { app } from "../src/index";
 import { createMailPassword } from "../src/mail-passwords";
 import { LOCAL_MAILBOX_ADDRESS } from "../src/mailbox";
+import { cleanUp } from "../src/cleanup";
 import { effectiveAliasDestinations, setAliasRecipients } from "../src/recipients";
 import { cleanRule, createRule, listRules } from "../src/rules";
 import { loadSettings, saveSettings, type Settings } from "../src/settings";
@@ -511,5 +512,31 @@ describe("11. aliases already affected are put right", () => {
 		await db.exec(sql);
 		const { results } = await db.prepare("SELECT alias_address || ' ' || recipient_email AS row FROM alias_recipients ORDER BY row").all<{ row: string }>();
 		expect(results.map(({ row }) => row)).toEqual(["default@a.test me@home.test", "fine@a.test one@home.test", "fine@a.test two@home.test", "unclear@a.test old@else.test"]);
+	});
+});
+
+describe("12. stored mail is kept for as long as the settings say, also with the mailbox off", () => {
+	const DAY = 86_400;
+	const at = 1_800_000_000;
+	const ids = async () => (await db.prepare("SELECT id FROM mailbox_messages ORDER BY id").all<{ id: string }>()).results.map(({ id }) => id);
+	async function clean(values: Partial<Settings>) {
+		await change({ mailboxEnabled: true });
+		for (const [uid, [id, folder, days]] of ([["old", "INBOX", 40], ["new", "INBOX", 10], ["trash", "Trash", 31]] as const).entries()) {
+			await db
+				.prepare("INSERT INTO mailbox_messages (id, folder, uid, storage_kind, created_at, updated_at) VALUES (?, ?, ?, 'd1', ?, ?)")
+				.bind(id, folder, uid + 1, at - days * DAY, at - days * DAY)
+				.run();
+		}
+		await change(values);
+		await cleanUp(db, at, { env, config: await loadConfig(env), settings: await loadSettings(db) });
+		return ids();
+	}
+
+	it("deletes what is older, and what was in Trash for 30 days", async () => {
+		expect(await clean({ mailboxEnabled: false, mailboxRetentionDays: 30 })).toEqual(["new"]);
+	});
+
+	it("keeps everything but Trash when it is to be kept forever", async () => {
+		expect(await clean({ mailboxEnabled: false, mailboxRetentionDays: 0 })).toEqual(["new", "old"]);
 	});
 });

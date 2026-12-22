@@ -304,6 +304,7 @@ A value that cannot be used stops the Worker with a clear error. A bad `AI_*` va
 
 Found a vulnerability? Please report it privately as described in [SECURITY.md](SECURITY.md).
 
+- **Stored mail** in the built-in mailbox is removed by the daily cleanup after the retention you set (30 days by default, 0 keeps it forever). Trash is emptied after 30 days at most, whatever the retention. Both go on while the mailbox is turned off, so download what you want to keep or set the retention to 0.
 - **Activity** (forwards and other events, with subjects) is kept for a year and then removed by a daily cleanup; deleting an alias for good removes its activity at once.
 
 - **Dashboard.** Passkey (WebAuthn) sign-in with user verification. The first passkey needs the one-time setup code. Sessions are stored server-side, end on sign-out or when their passkey is removed, and use `__Host-` cookies; every change checks the origin, and sign-in is rate limited. Adding or removing a passkey, adding an API key, or sending a stored Mailflare or provider key to a new address without typing the key again, asks for the passkey again (a confirmation lasts five minutes), so a stolen session cookie cannot gain access that outlives the session or lock you out. **Passkeys** lists the signed-in browsers (browser, system, country, last active) and signs out any one of them, or all but the current one.
