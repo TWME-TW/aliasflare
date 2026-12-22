@@ -30,19 +30,23 @@ export async function listMail(db: D1Database, args: Json): Promise<{ data: unkn
 	const { messages, total } = await listMailboxMessages(db, { folder: args.folder as MailboxFolder | undefined, search: args.search as string | undefined, withoutSnippet: true, limit, offset: (page - 1) * limit });
 	return {
 		data: {
-			messages: messages.map((message) => ({
-				id: message.id,
-				folder: message.folder,
-				from: message.from_name ? `${message.from_name} <${message.from_address}>` : message.from_address,
-				to: message.to_address,
-				alias: message.alias_address,
-				subject: message.subject.slice(0, 200),
-				at: new Date(message.created_at * 1000).toISOString(),
-				unread: !message.flags.includes("\\Seen"),
-				size_bytes: message.size_bytes,
-				...(message.reason_detail ? { reason: message.reason_detail.slice(0, 200) } : {}),
-				...(message.storage_kind === "headers_only" ? { text_kept: false } : {}),
-			})),
+			messages: messages.map((message) => {
+				const fromName = message.from_name ? plainLine(message.from_name).slice(0, 120) : "";
+				const reason = message.reason_detail ? plainLine(message.reason_detail).slice(0, 200) : "";
+				return {
+					id: message.id,
+					folder: message.folder,
+					from: fromName ? `${fromName} <${message.from_address}>` : message.from_address,
+					to: message.to_address,
+					alias: message.alias_address,
+					subject: plainLine(message.subject).slice(0, 200),
+					at: new Date(message.created_at * 1000).toISOString(),
+					unread: !message.flags.includes("\\Seen"),
+					size_bytes: message.size_bytes,
+					...(reason ? { reason } : {}),
+					...(message.storage_kind === "headers_only" ? { text_kept: false } : {}),
+				};
+			}),
 			total,
 			page,
 			pages: Math.max(1, Math.ceil(total / limit)),
@@ -67,15 +71,27 @@ export async function mailRefs(db: D1Database, given: unknown, max: number, read
 }
 
 /**
- * Text without the characters nobody sees (controls, zero-width and direction marks, tag characters):
- * the owner has to see all that the model gets. The two joiners stay, some scripts need them.
+ * Text without the characters nobody sees (controls, zero-width and direction marks, tag characters,
+ * variation selectors supplement, fillers): the owner has to see all that the model gets. Single
+ * joiners and text/emoji presentation selectors stay, since scripts and emoji need them.
  */
-function plain(text: string): string {
+export function plain(text: string): string {
 	return text
-		.replace(/[\p{Cc}\p{Cf}]/gu, (char) => (/[\n\t\u200c\u200d]/.test(char) ? char : ""))
-		.replace(/[ \t\u00a0\u2007\u034f\u200c\u200d]{3,}/g, " ")
+		.replace(/\r\n?|[\u2028\u2029]/g, "\n")
+		.replace(/[\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}]/gu, (char) => (/[\n\t\u200c\u200d\ufe0e\ufe0f]/.test(char) ? char : ""))
+		.replace(/[\u200c\u200d]{2,}|[\ufe0e\ufe0f]{2,}/g, "")
+		.replace(/[ \t\u00a0\u2007]{3,}/g, " ")
 		.replace(/[ \t]+\n/g, "\n")
 		.replace(/\n{3,}/g, "\n\n")
+		.trim();
+}
+
+/** One line without invisible characters, for subjects, sender names, attachment names and memories. */
+export function plainLine(text: string): string {
+	return text
+		.replace(/[\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}]/gu, (char) => (/[\n\r\t\u200c\u200d\ufe0e\ufe0f]/.test(char) ? char : ""))
+		.replace(/[\u200c\u200d]{2,}|[\ufe0e\ufe0f]{2,}/g, "")
+		.replace(/\s+/g, " ")
 		.trim();
 }
 
@@ -89,13 +105,13 @@ export async function readMail(env: Env, config: AppConfig, id: string): Promise
 	const raw = await readMailboxRaw(env, config, message);
 	const parsed = raw ? await PostalMime.parse(raw, { attachmentEncoding: "arraybuffer" }).catch(() => null) : null;
 	if (!parsed) return { text: null, cut: false, attachments: [] };
-	const source = parsed.text?.trim() ? parsed.text : (parsed.html ?? "");
-	const start = source.slice(0, MAX_SOURCE);
-	const text = plain(source === parsed.text ? start : htmlToPlainText(start));
+	const parsedText = parsed.text ? plain(parsed.text.slice(0, MAX_SOURCE)) : "";
+	const source = parsedText ? parsed.text! : (parsed.html ?? "");
+	const text = parsedText || plain(htmlToPlainText(source.slice(0, MAX_SOURCE)));
 	return {
 		text: text.slice(0, MAX_TEXT).replace(/[\ud800-\udbff]$/, "") || null,
 		cut: text.length > MAX_TEXT || source.length > MAX_SOURCE,
-		attachments: parsed.attachments.slice(0, 20).map((attachment, index) => plain(attachment.filename ?? "").slice(0, 100) || `attachment-${index + 1}`),
+		attachments: parsed.attachments.slice(0, 20).map((attachment, index) => plainLine(attachment.filename ?? "").slice(0, 100) || `attachment-${index + 1}`),
 	};
 }
 

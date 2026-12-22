@@ -124,6 +124,7 @@ function withWebhooks(given: unknown, before: Action[]): unknown {
 		if (!action || typeof action !== "object") return action;
 		const { type, value, host } = action as Json;
 		if (type !== "webhook" || value) return action;
+		if (typeof host !== "string" || !host) throw new RuleError("webhook");
 		const at = left.findIndex((known) => hostOf(known.value) === host);
 		if (at < 0) throw new RuleError("webhook");
 		return left.splice(at, 1)[0];
@@ -195,13 +196,20 @@ export function ruleFields(t: Translate, proposal: RuleProposal): ProposalField[
 
 export const ruleName = (proposal: RuleProposal): string => (proposal.tool === "create_rule" ? proposal.after.name : proposal.before.name);
 
+const sendsOut = (rule: RuleInput) => rule.actions.some((action) => action.type === "forwardTo" || action.type === "webhook" || (action.type === "encryption" && action.value === "false"));
+const forcesEncryption = (rule: RuleInput) => rule.actions.some((action) => action.type === "encryption" && action.value === "true");
+
 /** Whether mail, or word of it, could reach someone it does not reach now, or go there unencrypted. */
 export function ruleNeedsPasskey(proposal: RuleProposal): boolean {
-	if (proposal.tool === "delete_rule") return false;
+	if (proposal.tool === "delete_rule") return proposal.before.active && forcesEncryption(proposal.before);
 	const { after } = proposal;
-	if (!after.actions.some((action) => action.type === "forwardTo" || action.type === "webhook" || (action.type === "encryption" && action.value === "false"))) return false;
-	// Another name, and turning it off, let nothing more out.
-	return proposal.tool === "create_rule" || !same({ ...proposal.before, name: "", active: after.active && proposal.before.active }, { ...after, name: "" });
+	if (proposal.tool === "create_rule") return sendsOut(after);
+	const { before, place } = proposal;
+	// Moving an active rule changes which later rule overrides forwardTo/encryption and whether a webhook runs before a block rule.
+	const weakensEncryption = before.active && forcesEncryption(before) && (!same({ ...before, name: "" }, { ...after, name: "" }) || !!place);
+	// Another name, and turning it off (without weakening encryption), let nothing more out.
+	const sendsMore = sendsOut(after) && (!same({ ...before, name: "", active: after.active && before.active }, { ...after, name: "" }) || (after.active && !!place));
+	return weakensEncryption || sendsMore;
 }
 
 /** Saves an approved rule, unless it changed since it was proposed. */
@@ -218,9 +226,9 @@ export async function runRule(db: D1Database, settings: Settings, proposal: Rule
 		if (proposal.tool === "delete_rule") return (await deleteRule(db, id)) ? { done: { deleted: { id, name: rule.name } } } : { stale: true };
 		const { after, place } = proposal;
 		const ids = place ? (await listRules(db)).map((item) => item.id) : [];
-		if (place && ids[place.from - 1] !== id) return { stale: true };
+		if (place && (ids[place.from - 1] !== id || place.to > ids.length)) return { stale: true };
 		if (!same(before, after)) {
-			if (after.active) await checkForwardTo(db, settings, after);
+			if (!same(before.actions, after.actions) || after.active) await checkForwardTo(db, settings, after);
 			await updateRule(db, id, after);
 		}
 		if (place) {

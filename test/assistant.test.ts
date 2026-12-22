@@ -734,26 +734,34 @@ describe("mail", () => {
 
 	it("reads a message only after approval, and the owner can look at the same text first", async () => {
 		const { env, cookie, ai, store } = await withMail();
-		const id = await store("Hi\u202e there", "Hello\u200b owner.\r\n\r\n\r\n\r\nCode\u{e0041}: 4711");
+		const id = await store("Hi\u202e\u{e0100} there", "Hello\u200b\u034f\u{e0100}\u3164 owner.\r\n\r\n\r\n\r\nCode\u{e0041}\u200c\u200d: 4711 ☀️");
 		const other = await store("Other", "Second text");
-		say(ai, call("read_mail", { ids: [id, other] }), { text: "done" });
-		const card = (await turn(env, cookie, "what does it say?"))[0]!;
+		say(ai, call("list_mail", {}), call("read_mail", { ids: [id, other] }), { text: "done" });
+		const card = (await turn(env, cookie, "what does it say?")).find((event) => event.type === "action")!;
 		expect(card).toMatchObject({ status: "pending", passkey: false, final: false, note: expect.stringContaining("AI provider") });
 		expect(card.fields[0]).toMatchObject({ key: id, mail: id, at: expect.any(Number), label: "Inbox · From: shop@store.test" });
-		expect(card.fields[0]!.to).not.toContain("\u202e");
+		expect(card.fields[0]!.to).toBe("Hi⟨U+202E⟩⟨U+E0100⟩ there");
+		expect(results(ai, 1)[0]).not.toMatch(/[\u202e\u{e0100}]/u);
 		expect(JSON.stringify(ai.run.mock.calls)).not.toContain("4711");
 		const seen = (await (await request(env, `/assistant/mail/${id}`, cookie)).json()) as { text: string };
-		expect(seen).toEqual({ text: "Hello owner.\n\nCode: 4711", cut: false, attachments: [] });
+		expect(seen).toEqual({ text: "Hello owner.\n\nCode: 4711 ☀️", cut: false, attachments: [] });
 		expect((await answer(env, cookie, card.id, { approve: true, keys: [id] })).status).toBe(200);
 		await turn(env, cookie);
-		const [content] = results(ai, 1);
-		expect(JSON.parse(content!.slice(0, content!.lastIndexOf("}") + 1))).toMatchObject({ warning: expect.stringContaining("Strangers"), messages: [{ id, text: seen.text }] });
+		const [content] = results(ai, 2).slice(-1);
+		expect(JSON.parse(content!.slice(0, content!.lastIndexOf("}") + 1))).toMatchObject({ warning: expect.stringContaining("Strangers"), messages: [{ id, subject: "Hi there", text: seen.text }] });
 		expect(content).toContain(`declined these: ${other}`);
 		expect(content).not.toContain("Second text");
 		// The owner has not read it.
 		expect((await getMailboxMessage(env.DB, id))!.flags).toEqual([]);
 		const events = await env.DB.prepare("SELECT alias_address, detail FROM events WHERE kind = 'ai'").all<{ alias_address: string; detail: string }>();
 		expect(events.results).toEqual([{ alias_address: "gym@a.test", detail: expect.stringMatching(/^Read messages\. From: shop@store\.test; Hi/) }]);
+	});
+
+	it("strips invisible characters from untrusted subjects in list_activity", async () => {
+		const { env, cookie, ai } = await withMail(call("list_activity", {}), { text: "ok" });
+		await env.DB.prepare("INSERT INTO events (kind, alias_address, status, detail, created_at) VALUES ('forward', 'gym@a.test', 'sent', ?, 10)").bind("Receipt\u202e\u{e0041}\u{e0100}\u034f\u200c\u200d #42").run();
+		await turn(env, cookie, "recent activity");
+		expect(JSON.parse(results(ai, 1)[0]!).activity[0].detail).toBe("Receipt #42");
 	});
 
 	it("sends nothing of a message when the owner declines", async () => {
@@ -1395,18 +1403,35 @@ describe("rules", () => {
 		const move = await plan("change_rule", { id: ids[1], position: 1 });
 		await env.DB.prepare("UPDATE rules SET position = -1 WHERE id = ?").bind(ids[1]).run();
 		expect((await move.run()).ok).toBe(false);
+		// Target position disappeared because another rule was deleted in the meantime.
+		const moveDown = await plan("change_rule", { id: ids[1], position: 2 });
+		await env.DB.prepare("DELETE FROM rules WHERE id = ?").bind(ids[2]).run();
+		expect((await moveDown.run()).ok).toBe(false);
 	});
 
 	it("ask for the passkey when mail, or word of it, could get out", async () => {
-		const { plan, ids, env } = await withRules({ name: "Hook", actions: [{ type: "webhook", value: HOOK }] }, { name: "Plain" });
+		const { plan, ids, env } = await withRules(
+			{ name: "Hook", actions: [{ type: "webhook", value: HOOK }] },
+			{ name: "Plain" },
+			{ name: "Encrypt", actions: [{ type: "encryption", value: "true" }] },
+		);
 		const make = (action: unknown) => plan("create_rule", { name: "R", conditions: from("x"), actions: [action] });
 		expect((await make({ type: "block" })).passkey).toBe(false);
 		for (const action of [{ type: "webhook", value: "https://new.vendor.com/a" }, { type: "forwardTo", value: "me@home.test" }, { type: "encryption", value: "false" }]) expect((await make(action)).passkey, action.type).toBe(true);
 		expect((await plan("change_rule", { id: ids[1], actions: [{ type: "webhook", value: HOOK }] })).passkey).toBe(true);
 		expect((await plan("change_rule", { id: ids[0], conditions: from("a") })).passkey).toBe(true);
-		for (const args of [{ name: "Other name" }, { turned_on: false }, { position: 2 }, { actions: [{ type: "block" }] }]) expect((await plan("change_rule", { id: ids[0], ...args })).passkey, JSON.stringify(args)).toBe(false);
+		// Moving an active rule with webhook/forwardTo/encryption:false changes evaluation order against block/encryption rules.
+		expect((await plan("change_rule", { id: ids[0], position: 2 })).passkey).toBe(true);
+		for (const args of [{ name: "Other name" }, { turned_on: false }, { actions: [{ type: "block" }] }]) expect((await plan("change_rule", { id: ids[0], ...args })).passkey, JSON.stringify(args)).toBe(false);
 		await setRuleActive(env.DB, ids[0]!, false);
+		expect((await plan("change_rule", { id: ids[0], position: 2 })).passkey).toBe(false);
 		expect((await plan("change_rule", { id: ids[0], turned_on: true })).passkey).toBe(true);
+		// Deleting, disabling, editing or moving an active rule that forces encryption can send mail in the clear.
+		expect((await plan("delete_rule", { id: ids[2] })).passkey).toBe(true);
+		for (const args of [{ turned_on: false }, { conditions: from("a") }, { actions: [{ type: "block" }] }, { position: 1 }]) expect((await plan("change_rule", { id: ids[2], ...args })).passkey, JSON.stringify(args)).toBe(true);
+		expect((await plan("change_rule", { id: ids[2], name: "Still encrypted" })).passkey).toBe(false);
+		await setRuleActive(env.DB, ids[2]!, false);
+		expect((await plan("delete_rule", { id: ids[2] })).passkey).toBe(false);
 	});
 
 	it("keep the address of a webhook from the model, but show the owner a new one in full", async () => {
@@ -1425,14 +1450,17 @@ describe("rules", () => {
 	});
 
 	it("forward only to the owner's own addresses, also if that changed since", async () => {
-		const { plan, env } = await withRules();
+		const { plan, ids, env } = await withRules({ name: "Existing" });
 		const make = (value: string) => plan("create_rule", { name: "R", conditions: from("x"), actions: [{ type: "forwardTo", value }] });
 		await expect(make("thief@evil.test")).rejects.toThrow("one of your forwarding addresses");
 		const fine = await make("me@home.test");
+		const inactiveEdit = await plan("change_rule", { id: ids[0], turned_on: false, actions: [{ type: "forwardTo", value: "me@home.test" }] });
 		await saveSettingKeys(env.DB, { defaultDestination: "new@home.test" });
-		const outcome = await runProposal({ env, config: await loadConfig(env), settings: await loadSettings(env.DB) }, fine.proposal);
-		expect(outcome).toMatchObject({ ok: false, message: { key: "notice.ruleForwardTo" } });
-		expect(await listRules(env.DB)).toEqual([]);
+		const latest = async () => ({ env, config: await loadConfig(env), settings: await loadSettings(env.DB) });
+		expect(await runProposal(await latest(), fine.proposal)).toMatchObject({ ok: false, message: { key: "notice.ruleForwardTo" } });
+		// Even a disabled rule cannot store a forwarding address that is no longer the owner's.
+		expect(await runProposal(await latest(), inactiveEdit.proposal)).toMatchObject({ ok: false, message: { key: "notice.ruleForwardTo" } });
+		expect(await listRules(env.DB)).toHaveLength(1);
 	});
 
 	it("are refused when a part is missing, unknown or unsafe", async () => {
@@ -1472,6 +1500,7 @@ describe("labels and bringing things back", () => {
 		if ("proposal" in off) expect(await runProposal(context, off.proposal)).toMatchObject({ ok: true, content: '{"label_removed":["one@a.test"]}' });
 		expect(await labels()).toEqual({ "two@a.test": ["Shops"] });
 		expect(await plan({ label: "None", addresses: ["one@a.test"], remove: true })).toEqual({ error: "There is no such label." });
+		expect(await plan({ label: "Shops", addresses: ["two@a.test"], remove: "true" })).toEqual({ error: "remove must be true or false." });
 	});
 
 	it("restores deleted aliases, which forward again", async () => {
@@ -1494,7 +1523,7 @@ describe("memory", () => {
 	const toolNames = (ai: ReturnType<typeof fakeAi>, call: number) => (ai.run.mock.calls[call]![1] as unknown as { tools: { function: { name: string } }[] }).tools.map((tool) => tool.function.name);
 
 	it("is on by default, kept only on approval, and there in the next conversation", async () => {
-		const ai = fakeAi({ calls: [{ name: "remember", args: { text: "  Shops go on\n shop.test.\u202e " } }] }, { text: "ok" }, { calls: [{ name: "remember", args: { text: "Shops go on store.test.", replaces: 1 } }] }, { text: "ok" });
+		const ai = fakeAi({ calls: [{ name: "remember", args: { text: "  Shops go on\n shop.test.\u202e\u{e0100}\u034f\u200c\u200d " } }] }, { text: "ok" }, { calls: [{ name: "remember", args: { text: "Shops go on store.test.", replaces: 1 } }] }, { text: "ok" });
 		const { env, cookie } = await setup(ai);
 		const card = (await turn(env, cookie, "my shops go on shop.test")).find((event) => event.type === "action")!;
 		expect(card).toMatchObject({ title: "Remember", passkey: false, fields: [{ label: "Note", to: "Shops go on shop.test." }] });
@@ -1562,8 +1591,8 @@ describe("memory", () => {
 		const add = await proposal("remember", { text: "A" });
 		expect((await runProposal(context, add)).ok).toBe(true);
 		expect((await runProposal(context, add)).ok).toBe(false);
-		for (const bad of [{}, { text: " \u200b " }, { text: "x".repeat(301) }, { text: "A" }, { text: "B", replaces: 9 }, { text: "B", replaces: "1" }]) expect("error" in (await plan("remember", bad)), JSON.stringify(bad)).toBe(true);
-		for (const ids of [undefined, [], [9], [1, 9], "1"]) expect("error" in (await plan("forget_memories", { ids })), JSON.stringify(ids)).toBe(true);
+		for (const bad of [{}, { text: " \u200b " }, { text: "\u{e0100}\u034f\u200c\u200d" }, { text: "x".repeat(301) }, { text: "A" }, { text: "B", replaces: 9 }, { text: "B", replaces: "1" }]) expect("error" in (await plan("remember", bad)), JSON.stringify(bad)).toBe(true);
+		for (const ids of [undefined, [], [9], [1, 9], "1", Array(MAX_MEMORIES + 1).fill(1)]) expect("error" in (await plan("forget_memories", { ids })), JSON.stringify(ids)).toBe(true);
 		const replace = await proposal("remember", { text: "B", replaces: 1 });
 		const forget = await proposal("forget_memories", { ids: [1] });
 		expect((await runProposal(context, replace)).ok).toBe(true);
