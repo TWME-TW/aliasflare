@@ -3,6 +3,7 @@ import { cleanUp } from "../src/cleanup";
 import { decide, whereabouts } from "../src/ai/agent";
 import { anthropicBody, complete, DEFAULT_CLOUDFLARE_MODEL, effectiveBaseUrl, errorDetail, openAiBody, parseAnthropic, parseOpenAi, type AiOptions, type ChatMessage, type LivePart } from "../src/ai/provider";
 import { SETTING_SPECS, settingChanges, settingsProblem, type SettingKey } from "../src/ai/settings-spec";
+import { plain, plainLine } from "../src/ai/mail";
 import { listMemories, MAX_MEMORIES } from "../src/ai/memory";
 import { needsPasskey, proposalFields, proposalNote, propose, runProposal, type ChangeTool } from "../src/ai/tools";
 import { blockStatement, parseBlockEntries } from "../src/blocklist";
@@ -757,6 +758,12 @@ describe("mail", () => {
 		expect(events.results).toEqual([{ alias_address: "gym@a.test", detail: expect.stringMatching(/^Read messages\. From: shop@store\.test; Hi/) }]);
 	});
 
+	it("shortens the padding of newsletters and leaves words and emoji whole", () => {
+		const padding = "\u00a0\u200c".repeat(150);
+		const words = "می\u200cخواهم 👨\u200d👩\u200d👧 ❤\ufe0f\u200d🔥";
+		for (const clean of [plain, plainLine]) expect(clean(`Hi${padding}${words}`)).toBe(`Hi ${words}`);
+	});
+
 	it("strips invisible characters from untrusted subjects in list_activity", async () => {
 		const { env, cookie, ai } = await withMail(call("list_activity", {}), { text: "ok" });
 		await env.DB.prepare("INSERT INTO events (kind, alias_address, status, detail, created_at) VALUES ('forward', 'gym@a.test', 'sent', ?, 10)").bind("Receipt\u202e\u{e0041}\u{e0100}\u034f\u200c\u200d #42").run();
@@ -1432,6 +1439,22 @@ describe("rules", () => {
 		expect((await plan("change_rule", { id: ids[2], name: "Still encrypted" })).passkey).toBe(false);
 		await setRuleActive(env.DB, ids[2]!, false);
 		expect((await plan("delete_rule", { id: ids[2] })).passkey).toBe(false);
+	});
+
+	it("ask for the passkey when a block rule moves below one that sends something out", async () => {
+		const { plan, ids, names, env } = await withRules({ name: "Block" }, { name: "Label", actions: [{ type: "addLabel", value: "X" }] }, { name: "Hook", actions: [{ type: "webhook", value: HOOK }] });
+		const move = (index: number, position: number, more = {}) => plan("change_rule", { id: ids[index], position, ...more });
+		expect((await move(0, 3)).passkey).toBe(true);
+		// Not past it, turned off, or a rule whose place makes no difference to what gets out.
+		expect([(await move(0, 2)).passkey, (await move(0, 3, { turned_on: false })).passkey, (await move(1, 3)).passkey]).toEqual([false, false, false]);
+		await setRuleActive(env.DB, ids[2]!, false);
+		const late = await move(0, 3);
+		expect(late.passkey).toBe(false);
+		await setRuleActive(env.DB, ids[2]!, true);
+		expect((await late.run()).ok).toBe(false);
+		expect((await (await move(0, 3)).run()).ok).toBe(true);
+		expect(await names()).toEqual(["Label", "Hook", "Block"]);
+		expect((await move(0, 1)).passkey).toBe(false);
 	});
 
 	it("keep the address of a webhook from the model, but show the owner a new one in full", async () => {
