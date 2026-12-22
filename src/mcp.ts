@@ -39,7 +39,8 @@ const INSTRUCTIONS =
 
 const MODES = FORWARD_MODES.map((mode) => mode.value);
 
-const TOOLS = [
+/** The alias tools, shared with the dashboard's own assistant (src/ai). */
+export const ALIAS_TOOLS = [
 	{
 		name: "list_domains",
 		title: "List alias domains",
@@ -134,7 +135,7 @@ const ALLOWED_ARGS: Record<string, Set<string>> = {
 	set_alias_note: new Set(["address", "note"]),
 };
 
-async function callTool(db: D1Database, settings: Settings, name: string, args: Json): Promise<ToolResult> {
+export async function callAliasTool(db: D1Database, settings: Settings, name: string, args: Json): Promise<ToolResult> {
 	const allowed = Object.hasOwn(ALLOWED_ARGS, name) ? ALLOWED_ARGS[name]! : null;
 	if (!allowed) throw new RpcError(-32602, `Unknown tool: ${name}`);
 	const unexpected = Object.keys(args).find((key) => !allowed.has(key));
@@ -283,7 +284,7 @@ mcp.post("/", async (c) => {
 			case "ping":
 				return result({});
 			case "tools/list":
-				return result({ tools: TOOLS });
+				return result({ tools: ALIAS_TOOLS });
 			case "tools/call": {
 				const name = typeof args.name === "string" ? args.name : "";
 				if (args.arguments !== undefined && (!args.arguments || typeof args.arguments !== "object" || Array.isArray(args.arguments))) {
@@ -292,7 +293,7 @@ mcp.post("/", async (c) => {
 				const input = (args.arguments ?? {}) as Json;
 				let outcome: ToolResult;
 				try {
-					outcome = await callTool(c.env.DB, settings, name, input);
+					outcome = await callAliasTool(c.env.DB, settings, name, input);
 				} catch (error) {
 					if (!(error instanceof ClientError)) throw error;
 					outcome = { error: error.message };

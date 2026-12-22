@@ -31,6 +31,9 @@ import {
 	type Settings,
 } from "./settings";
 import { STORAGE_BACKENDS, type S3Options } from "./storage";
+import { ASSISTANT_SCRIPT } from "./ai/client-script";
+import { MAX_MESSAGE_LENGTH } from "./ai/agent";
+import { AI_PROVIDERS, DEFAULT_CLOUDFLARE_MODEL, DEFAULT_GATEWAY, type AiOptions } from "./ai/provider";
 import { APP_SCRIPT, OPENPGP_BROWSER, PASSKEY_SCRIPT } from "./client";
 import { OUTBOUND_PROVIDERS, type OutboundOptions, type OutboundProvider } from "./outbound";
 import { WORKERS_PLANS, type WorkersPlan } from "./config";
@@ -408,6 +411,28 @@ html[data-navigating] body::before { content:""; position:fixed; top:0; left:0; 
 section[id] { scroll-margin-top:64px; }
 .m0 { margin:0; }
 .mono { font-family:ui-monospace,monospace; direction:ltr; unicode-bidi:isolate; }
+
+fieldset.plain { border:0; margin:0; padding:0; min-width:0; }
+/* The AI assistant's panel */
+.assistant { position:fixed; z-index:9; inset-block:0; inset-inline-end:0; width:min(400px, 100vw); display:flex; flex-direction:column; background:var(--card); border-inline-start:1px solid var(--line); box-shadow:0 0 24px rgba(0,0,0,.12); }
+.assistant-head { display:flex; align-items:center; gap:4px; padding:12px 16px; border-bottom:1px solid var(--line); }
+.assistant-head h2 { flex:1; margin:0; } .assistant-head button { padding:0 12px; }
+.assistant-log { flex:1; overflow-y:auto; overscroll-behavior:contain; padding:16px; display:flex; flex-direction:column; gap:10px; }
+.assistant-log .msg { margin:0; padding:10px 14px; border-radius:16px; max-width:92%; white-space:pre-wrap; overflow-wrap:anywhere; }
+.assistant-log .mine { align-self:flex-end; background:var(--nav-active); color:var(--nav-active-text); }
+.assistant-log .theirs { align-self:flex-start; background:var(--soft); }
+.assistant-log .error { align-self:flex-start; background:var(--danger-soft); color:var(--danger); }
+.assistant-log .action { align-self:stretch; max-width:none; border:1px solid var(--line); white-space:normal; }
+.action-head { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:6px; margin:0 0 8px; }
+.action-field { display:flex; gap:10px; align-items:flex-start; margin:0; padding:8px 0; border-top:1px solid var(--line); font-weight:400; }
+.action-field input { margin-top:3px; width:18px; height:18px; flex:none; accent-color:var(--primary); }
+.action-value { min-width:0; } .action-label { display:block; color:var(--muted); font-size:13px; }
+.action-change { overflow-wrap:anywhere; } .action-change > * { unicode-bidi:isolate; white-space:pre-wrap; } .action-change del { color:var(--muted); } .action-change ins { text-decoration:none; font-weight:600; }
+.action-buttons { display:flex; gap:8px; margin:8px 0 0; }
+.assistant form { display:flex; gap:8px; align-items:flex-end; padding:12px 16px; border-top:1px solid var(--line); }
+.assistant textarea { flex:1; min-width:0; max-height:40vh; resize:none; field-sizing:content; }
+@media (min-width: 1200px) { body.assistant-open { padding-inline-end:400px; } .assistant { box-shadow:none; } }
+@media (max-width: 600px) { .topbar .assistant-text, [data-assistant-open] ~ form span { display:none; } }
 `);
 /** A short hash of a file's content: its URL changes whenever the file does. */
 function contentVersion(text: string): string {
@@ -423,6 +448,7 @@ function contentVersion(text: string): string {
 export const STYLE_VERSION = contentVersion(String(STYLE));
 export const APP_SCRIPT_VERSION = contentVersion(APP_SCRIPT);
 export const PASSKEY_SCRIPT_VERSION = contentVersion(PASSKEY_SCRIPT);
+export const ASSISTANT_SCRIPT_VERSION = contentVersion(ASSISTANT_SCRIPT);
 
 
 /** Lucide icons (ISC license), inlined so the page needs no extra requests. */
@@ -436,6 +462,7 @@ const ICONS = {
 	settings: `<path d="M21 4h-7M10 4H3M21 12h-9M8 12H3M21 20h-5M12 20H3M14 2v4M8 10v4M16 18v4"/>`,
 	connection: `<path d="M12 22v-5M9 8V2M15 8V2M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z"/>`,
 	passkeys: `<path d="M2.586 17.414A2 2 0 0 0 2 18.828V21a1 1 0 0 0 1 1h3a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1h1a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1h.172a2 2 0 0 0 1.414-.586l.814-.814a6.5 6.5 0 1 0-4-4z"/><circle cx="16.5" cy="7.5" r=".5"/>`,
+	assistant: `<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/><path d="M8 9h8M8 13h5"/>`,
 	apiKeys: `<rect width="14" height="20" x="5" y="2" rx="2" ry="2"/><path d="M12 18h.01"/>`,
 	activity: `<path d="M22 12h-2.48a2 2 0 0 0-1.93 1.46l-2.35 8.36a.25.25 0 0 1-.48 0L9.24 2.18a.25.25 0 0 0-.48 0l-2.35 8.36A2 2 0 0 1 4.49 12H2"/>`,
 	import: `<path d="M12 3v12"/><path d="m8 11 4 4 4-4"/><path d="M8 5H4a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-4"/>`,
@@ -493,7 +520,7 @@ function themeToggle(t: Translate, path = "/"): Html {
 }
 
 const ORGANIZE_PATHS = new Set(["/rules", "/labels", "/blocklist"]);
-const SETTINGS_PATHS = new Set(["/settings", "/settings/mailbox", "/connection", "/api-keys", "/encryption", "/passkeys", "/import", "/onboarding"]);
+const SETTINGS_PATHS = new Set(["/settings", "/settings/mailbox", "/settings/ai", "/connection", "/api-keys", "/encryption", "/passkeys", "/import", "/onboarding"]);
 
 function organizeSubnav(t: Translate, current: string): Html {
 	const tab = (href: string, key: MessageKey, name: keyof typeof ICONS) =>
@@ -507,7 +534,7 @@ function settingsSubnav(t: Translate, current: string): Html {
 	const tab = (href: string, key: MessageKey, name: keyof typeof ICONS, active = current === href) =>
 		html`<a href="${href}" ${active ? html`aria-current="page"` : ""}>${icon(name)}<span>${t(key)}</span></a>`;
 	return html`<nav class="subnav" aria-label="${t("nav.settings")}">
-${tab("/settings", "nav.tab.general", "settings")}${tab("/connection", "nav.tab.connection", "connection")}${tab("/settings/mailbox", "nav.tab.mailbox", "mailbox")}${tab("/api-keys", "nav.tab.keys", "apiKeys")}${tab("/encryption", "nav.tab.security", "encryption", current === "/encryption" || current === "/passkeys")}${tab("/import", "nav.tab.import", "import")}
+${tab("/settings", "nav.tab.general", "settings")}${tab("/connection", "nav.tab.connection", "connection")}${tab("/settings/mailbox", "nav.tab.mailbox", "mailbox")}${tab("/settings/ai", "nav.tab.ai", "assistant")}${tab("/api-keys", "nav.tab.keys", "apiKeys")}${tab("/encryption", "nav.tab.security", "encryption", current === "/encryption" || current === "/passkeys")}${tab("/import", "nav.tab.import", "import")}
 </nav>`;
 }
 
@@ -518,10 +545,20 @@ function securitySubnav(t: Translate, current: "/encryption" | "/passkeys"): Htm
 </nav>`;
 }
 
+/** The chat panel. Hidden until opened; the button that opens it needs script too. */
+function assistantPanel(t: Translate): Html {
+	return html`<aside class="assistant" id="assistant" aria-label="${t("ai.title")}" hidden data-msg-approve="${t("ai.approve")}" data-msg-decline="${t("ai.decline")}" data-msg-passkey="${t("ai.needsPasskey")}" data-msg-expired="${t("ai.status.expired")}" data-msg-sensitive="${t("ai.sensitive")}" data-msg-failed="${t("ai.failed")}" data-msg-cancelled="${t("passkey.cancelled")}" data-msg-confirm-new="${t("ai.confirmNew")}">
+<div class="assistant-head"><h2>${t("ai.title")}</h2><button type="button" class="ghost" data-assistant-new>${t("ai.new")}</button><button type="button" class="ghost" data-assistant-close aria-label="${t("ai.close")}" title="${t("ai.close")}">✕</button></div>
+<div class="assistant-log" data-log role="log" aria-live="polite"><p class="help" data-intro>${t("ai.intro")}</p><p class="help" role="status" data-working hidden>${t("ai.working")}</p></div>
+<form data-chat><textarea rows="1" maxlength="${String(MAX_MESSAGE_LENGTH)}" aria-label="${t("ai.message")}" placeholder="${t("ai.message")}" required></textarea><button class="primary">${t("ai.send")}</button></form>
+</aside>`;
+}
+
 export function page(title: string, body: Html, options: PageOptions): Html {
 	const { t } = options;
 	const theme: Theme = t.theme ?? "system";
 	const cur = options.current ?? "";
+	const assistant = !!options.nav && !!t.assistant;
 	const link = (href: string, key: MessageKey, name: keyof typeof ICONS, active = cur === href) =>
 		html`<a href="${href}" ${active ? html`aria-current="page"` : ""}>${icon(name)}<span>${t(key)}</span></a>`;
 	const brand = html`<a class="brand" href="/">${LOGO}<span>aliasflare</span></a>`;
@@ -549,6 +586,7 @@ ${themeMeta}
 <body>
 ${options.nav
 	? html`<header class="topbar">${brand}<span class="spacer"></span>
+${assistant ? html`<button type="button" class="ghost" data-assistant-open aria-expanded="false" aria-controls="assistant" title="${t("ai.title")}" hidden>${icon("assistant")}<span class="assistant-text">${t("ai.title")}</span></button>` : ""}
 ${themeToggle(t, options.path)}
 <form class="inline" method="post" action="/logout"><button class="ghost" title="${t("nav.signOut")}">${icon("signOut")}<span>${t("nav.signOut")}</span></button></form></header>
 <div class="shell">
@@ -558,10 +596,11 @@ ${link("/", "nav.aliases", "aliases")}${link("/mailbox", "nav.mailbox", "mailbox
 </nav>
 <div class="content">${body}</div>
 <div class="toast" role="status" aria-live="polite" data-toast hidden></div>
-</div>`
+</div>${assistant ? assistantPanel(t) : ""}`
 	: html`<header class="topbar">${brand}<span class="spacer"></span>${themeToggle(t, options.path)}</header>${body}<footer class="page">${languageMenu(t, options.path)}</footer>`}
 <script src="/assets/app.js?v=${APP_SCRIPT_VERSION}"></script>
-${options.script ? html`<script src="/assets/passkey.js?v=${PASSKEY_SCRIPT_VERSION}"></script>` : ""}
+${options.script || assistant ? html`<script src="/assets/passkey.js?v=${PASSKEY_SCRIPT_VERSION}"></script>` : ""}
+${assistant ? html`<script src="/assets/assistant.js?v=${ASSISTANT_SCRIPT_VERSION}"></script>` : ""}
 <!-- The first paint waits for this mark (rel=expect above), so the page script has already put the
      page in place (a pager where it was, local times, copy buttons): nothing jumps once shown. -->
 <span id="page-end" hidden></span>
@@ -1211,6 +1250,51 @@ ${SMTP_FROM_POLICIES.map((p) => html`<option value="${p}" ${settings.smtpFromPol
 }
 
 /** What the Cloudflare token needs, as the token form names it, with the scope each one is granted on. */
+export function aiSettingsPage(t: Translate, input: { enabled: boolean; options: AiOptions; fixed: Set<string>; notice?: Notice }): Html {
+	const { enabled, options, fixed, notice } = input;
+	const off = (key: string) => (fixed.has(key) ? "disabled" : "");
+	const fixedNote = (key: string) => (fixed.has(key) ? html`<p class="help">${t("conn.fixed")}</p>` : "");
+	const group = (providers: string, body: Html) => html`<fieldset class="plain" data-ai-for="${providers}"${providers.split(" ").includes(options.provider) ? "" : html` hidden disabled`}>${body}</fieldset>`;
+	return page(
+		t("ai.title"),
+		html`<main>
+${settingsSubnav(t, "/settings/ai")}
+${noticeBox(notice)}
+<section>
+<h2>${t("ai.title")}</h2>
+<form method="post" action="/settings/ai"${options.apiKey ? html` data-reauth` : ""}>
+${checkbox("aiAssistant", enabled, t("ai.enable"), t("ai.enableHelp"))}
+<p class="notice">${t("ai.privacy")}</p>
+<label for="aiProvider">${t("ai.provider")}</label>
+<select id="aiProvider" name="aiProvider" ${off("aiProvider")}>
+${AI_PROVIDERS.map((provider) => html`<option value="${provider}" ${options.provider === provider ? "selected" : ""}>${t(`ai.provider.${provider}`)}</option>`)}
+</select>${fixedNote("aiProvider")}
+${group("cloudflare", html`<label for="aiGateway">${t("ai.gateway")}</label>
+<input id="aiGateway" name="aiGateway" type="text" value="${options.gateway}" placeholder="${DEFAULT_GATEWAY}" maxlength="64" autocapitalize="none" spellcheck="false" ${off("aiGateway")} />
+<p class="help">${t("ai.gatewayHelp")}</p>${fixedNote("aiGateway")}`)}
+${group("openai anthropic", html`<label for="aiBaseUrl">${t("ai.baseUrl")}</label>
+<input id="aiBaseUrl" name="aiBaseUrl" type="url" value="${options.baseUrl}" placeholder="https://api.example.com/v1" autocapitalize="none" spellcheck="false" ${off("aiBaseUrl")} />
+<p class="help">${t("ai.baseUrlHelp")}</p>${fixedNote("aiBaseUrl")}
+<label for="aiApiKey">${t("ai.apiKey")} ${options.apiKey ? html`<span class="pill ok">${t("conn.isSet")}</span>` : html`<span class="pill bad">${t("conn.notSet")}</span>`}</label>
+<input id="aiApiKey" name="aiApiKey" type="password" autocomplete="off"${options.apiKey ? html` data-stored="1"` : ""} placeholder="${options.apiKey ? t("conn.keepCurrent") : ""}" ${off("aiApiKey")} />
+<p class="help">${t("ai.apiKeyHelp")}</p>${fixedNote("aiApiKey")}`)}
+<label for="aiModel">${t("ai.model")}</label>
+<div class="row"><input id="aiModel" name="aiModel" type="text" value="${options.model === DEFAULT_CLOUDFLARE_MODEL ? "" : options.model}" maxlength="200" list="aiModels" autocomplete="off" autocapitalize="none" spellcheck="false" ${off("aiModel")} />
+<button type="button" data-find-models hidden ${off("aiModel")}>${t("ai.find")}</button></div>
+<datalist id="aiModels"></datalist>
+<p class="help" role="status" data-models data-default="${DEFAULT_CLOUDFLARE_MODEL}" data-msg-busy="${t("ai.working")}" data-msg-found="${t("ai.found")}" data-msg-none="${t("ai.foundNone")}" data-msg-failed="${t("ai.foundNone")}" data-msg-context="${t("ai.infoContext")}" data-msg-price="${t("ai.infoPrice")}" data-msg-no-tools="${t("ai.infoNoTools")}" hidden></p>
+<p class="help" data-model-info hidden></p>
+<p class="help">${t("ai.modelHelp", { model: DEFAULT_CLOUDFLARE_MODEL })}</p>${fixedNote("aiModel")}
+<p><button class="primary">${t("settings.saveButton")}</button></p>
+${errorBox(t)}
+</form>
+<form method="post" action="/settings/ai/test"><button>${t("ai.test")}</button></form>
+</section>
+</main>`,
+		{ t, nav: true, script: true, current: "/settings/ai", path: "/settings/ai" },
+	);
+}
+
 const TOKEN_PERMISSIONS: ["zone" | "account", string, string, MessageKey?][] = [
 	["zone", "Zone", "Read"],
 	["zone", "Zone Settings", "Edit"],

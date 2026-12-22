@@ -9,10 +9,9 @@ describe("i18n", () => {
 		for (const locale of LOCALE_LIST) {
 			const entries = (await dictionaryFor(locale)) as Record<string, string>;
 			expect(Object.keys(entries).sort(), locale).toEqual(Object.keys(english).sort());
-			for (const [key, value] of Object.entries(english)) {
-				const placeholders = (text: string) => (text.match(/\{\w+\}/g) ?? []).sort();
-				expect(placeholders(entries[key] ?? ""), `${locale} ${key}`).toEqual(placeholders(value));
-			}
+			// One comparison per language: one per text (some 30,000) is slow enough to time out.
+			const placeholders = (text: string) => (text.match(/\{\w+\}/g) ?? []).sort().join();
+			expect(Object.keys(english).filter((key) => placeholders(entries[key] ?? "") !== placeholders(english[key]!)), locale).toEqual([]);
 		}
 	});
 

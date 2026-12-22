@@ -6,6 +6,7 @@
 import { hostnameOf, randomToken } from "./format";
 import type { MessageKey } from "./i18n";
 import { isOutboundProvider, normalizeOutboundOptions, type OutboundOptions, type OutboundProvider } from "./outbound";
+import { DEFAULT_CLOUDFLARE_MODEL, DEFAULT_GATEWAY, effectiveBaseUrl, GATEWAY_PATTERN, isAiProvider, MODEL_PATTERN, type AiOptions } from "./ai/provider";
 import { DEFAULT_S3_OPTIONS, normalizeS3Prefix, validS3Endpoint, type S3Options } from "./storage";
 
 export type AppConfig = {
@@ -36,6 +37,8 @@ export type AppConfig = {
 	mailflareService?: Fetcher;
 	/** Optional S3-compatible object storage for the built-in mailbox (AWS S3, Backblaze B2, MinIO, R2 S3 API...). */
 	mailboxS3: S3Options;
+	/** What answers in the AI assistant. */
+	ai: AiOptions;
 };
 
 export const WORKERS_PLANS = ["free", "paid"] as const;
@@ -68,7 +71,12 @@ type StoredKey =
 	| "mailboxS3AccessKeyId"
 	| "mailboxS3SecretAccessKey"
 	| "mailboxS3PathStyle"
-	| "mailboxS3Prefix";
+	| "mailboxS3Prefix"
+	| "aiProvider"
+	| "aiBaseUrl"
+	| "aiApiKey"
+	| "aiModel"
+	| "aiGateway";
 
 const ENV_OVERRIDES: Record<StoredKey, keyof Env> = {
 	mailflareUrl: "MAILFLARE_URL",
@@ -89,6 +97,11 @@ const ENV_OVERRIDES: Record<StoredKey, keyof Env> = {
 	mailboxS3SecretAccessKey: "MAILBOX_S3_SECRET_ACCESS_KEY",
 	mailboxS3PathStyle: "MAILBOX_S3_PATH_STYLE",
 	mailboxS3Prefix: "MAILBOX_S3_PREFIX",
+	aiProvider: "AI_PROVIDER",
+	aiBaseUrl: "AI_BASE_URL",
+	aiApiKey: "AI_API_KEY",
+	aiModel: "AI_MODEL",
+	aiGateway: "AI_GATEWAY",
 };
 
 /** Which values come from the environment, so the dashboard can show them as fixed. */
@@ -117,11 +130,16 @@ const KEY_DESTINATION_OPTIONS = ["smtpHost", "smtpPort", "smtpSecurity", "custom
 
 /**
  * True when saving these values would send a stored key somewhere new: another Mailflare address or
- * another provider, server or custom request, with the key itself left as it was. A key typed along
+ * another provider, server or custom request (for mail or for the AI assistant), with the key itself left as it was. A key typed along
  * with the change replaces the stored one, so nothing stored leaves.
  */
 export function redirectsStoredKey(config: AppConfig, values: Partial<Record<StoredKey, string>>): boolean {
 	if (config.mailflareApiKey && !values.mailflareApiKey && values.mailflareUrl && values.mailflareUrl !== config.mailflareUrl) return true;
+	if (config.ai.apiKey && !values.aiApiKey) {
+		const next = { provider: isAiProvider(values.aiProvider) ? values.aiProvider : config.ai.provider, baseUrl: values.aiBaseUrl ?? config.ai.baseUrl };
+		// Cloudflare's binding takes no key, so a change to it sends nothing.
+		if (next.provider !== "cloudflare" && (next.provider !== config.ai.provider || effectiveBaseUrl(next) !== effectiveBaseUrl(config.ai))) return true;
+	}
 	if (!config.outboundApiKey || values.outboundApiKey) return false;
 	if (values.outboundProvider && values.outboundProvider !== config.outboundProvider) return true;
 	if (!values.outboundOptions) return false;
@@ -173,6 +191,7 @@ function checkEnv(env: Env): void {
 		}
 		if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new ConfigError("OUTBOUND_OPTIONS must be a JSON object");
 	}
+	if (value("AI_PROVIDER") && !isAiProvider(value("AI_PROVIDER").toLowerCase())) throw new ConfigError("AI_PROVIDER must be cloudflare, openai or anthropic");
 	if (value("WORKERS_PLAN") && !isWorkersPlan(value("WORKERS_PLAN").toLowerCase())) throw new ConfigError("WORKERS_PLAN must be free or paid");
 	// The setup code is all that stands between anyone and the first passkey.
 	if (value("SETUP_CODE") && value("SETUP_CODE").length < 10) throw new ConfigError("SETUP_CODE must be at least 10 characters long");
@@ -222,6 +241,14 @@ export async function loadConfig(env: Env, rows?: { key: string; value: string }
 		pathStyle: s3PathStyleRaw ? s3PathStyleRaw !== "false" && s3PathStyleRaw !== "0" : DEFAULT_S3_OPTIONS.pathStyle,
 		prefix: pick("mailboxS3Prefix") ? normalizeS3Prefix(pick("mailboxS3Prefix")) : DEFAULT_S3_OPTIONS.prefix,
 	};
+	const aiProvider = ((provider) => (isAiProvider(provider) ? provider : "cloudflare"))(pick("aiProvider").toLowerCase());
+	const ai: AiOptions = {
+		provider: aiProvider,
+		baseUrl: pick("aiBaseUrl"),
+		apiKey: pick("aiApiKey"),
+		model: MODEL_PATTERN.test(pick("aiModel")) ? pick("aiModel") : aiProvider === "cloudflare" ? DEFAULT_CLOUDFLARE_MODEL : "",
+		gateway: GATEWAY_PATTERN.test(pick("aiGateway")) ? pick("aiGateway") : DEFAULT_GATEWAY,
+	};
 	return {
 		mailflareUrl,
 		mailflareApiKey: pick("mailflareApiKey"),
@@ -239,6 +266,7 @@ export async function loadConfig(env: Env, rows?: { key: string; value: string }
 		workersPlan: pick("workersPlan").toLowerCase() === "paid" ? "paid" : "free",
 		mailflareService: env.MAILFLARE_SERVICE,
 		mailboxS3,
+		ai,
 	};
 }
 

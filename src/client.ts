@@ -93,6 +93,9 @@ export const PASSKEY_SCRIPT = `
     if (!first.fresh) await login("/reauth", first);
   }
 
+  // For the assistant panel, which confirms some approvals.
+  window.aliasflareReauth = reauth;
+
   const failed = (form, error) => {
     const messages = form.querySelector("[data-msg-unsupported]")?.dataset || {};
     const cancelled = error && (error.name === "NotAllowedError" || error.name === "AbortError");
@@ -196,6 +199,78 @@ export const APP_SCRIPT = `(() => {
   }
 
   // The sending provider's own fields and plan/provider notices stay in sync as options change.
+  // The assistant's provider: only the chosen one's fields show.
+  const aiProvider = document.getElementById("aiProvider");
+  if (aiProvider) aiProvider.addEventListener("change", () => {
+    for (const group of document.querySelectorAll("[data-ai-for]")) group.hidden = group.disabled = !group.dataset.aiFor.split(" ").includes(aiProvider.value);
+  });
+
+  // The models on offer: looked up when the field is first used, when the provider, address or key
+  // changes, or with the button. Names and numbers come from outside, so they go in as text.
+  const model = document.getElementById("aiModel");
+  const finder = document.querySelector("[data-find-models]");
+  if (aiProvider && model && finder) {
+    const status = document.querySelector("[data-models]");
+    const about = document.querySelector("[data-model-info]");
+    const list = document.getElementById("aiModels");
+    const key = document.getElementById("aiApiKey");
+    const text = status.dataset;
+    const fill = (message, values) => message.replace(/\\{(\\w+)\\}/g, (all, name) => values[name] ?? all);
+    const say = (message) => { status.textContent = message; status.hidden = !message; };
+    let models = new Map();
+    let asked = "";
+    const parts = (info) => [
+      info.context ? fill(text.msgContext, { count: info.context.toLocaleString(document.documentElement.lang) }) : "",
+      info.input !== undefined && info.output !== undefined ? fill(text.msgPrice, { input: "$" + info.input, output: "$" + info.output }) : "",
+    ].filter(Boolean);
+    const describe = () => {
+      const info = models.get(model.value.trim() || (aiProvider.value === "cloudflare" ? text.default : ""));
+      const lines = info ? [info.name || info.id, ...parts(info), ...(info.tools === false ? [text.msgNoTools] : [])] : [];
+      about.textContent = lines.join(" · ");
+      about.hidden = !lines.length;
+    };
+    const find = async (manual) => {
+      const form = new FormData(aiProvider.form);
+      // Only what decides the list: typing a model name must not start a new search.
+      form.delete("aiModel");
+      const now = ["aiProvider", "aiBaseUrl", "aiApiKey"].map((name) => form.get(name) || "").join("\\n");
+      if (now === asked && !manual) return;
+      asked = now;
+      say(text.msgBusy);
+      const ask = () => fetch("/settings/ai/models", { method: "POST", credentials: "same-origin", body: new URLSearchParams(form) });
+      try {
+        let response = await ask();
+        let data = await response.json().catch(() => ({}));
+        // Without a press of the button nothing should ask for the passkey.
+        if (data.reauth && manual && window.aliasflareReauth) {
+          await window.aliasflareReauth();
+          response = await ask();
+          data = await response.json().catch(() => ({}));
+        }
+        if (asked !== now) return;
+        models = new Map((data.models || []).map((info) => [info.id, info]));
+        list.replaceChildren(...[...models.values()].map((info) => {
+          const option = document.createElement("option");
+          option.value = info.id;
+          option.label = [info.name && info.name !== info.id ? info.name : "", ...parts(info)].filter(Boolean).join(" · ");
+          return option;
+        }));
+        say(!response.ok ? (data.reauth && !manual ? "" : data.error || text.msgFailed) : models.size ? fill(text.msgFound, { count: models.size }) : text.msgNone);
+      } catch (error) {
+        if (asked === now) { asked = ""; say(error && error.name === "NotAllowedError" ? "" : text.msgFailed); }
+      }
+      describe();
+    };
+    finder.hidden = false;
+    finder.addEventListener("click", () => find(true));
+    model.addEventListener("focus", () => { if (aiProvider.value === "cloudflare" || key.value || key.dataset.stored || document.getElementById("aiBaseUrl").value) find(false); });
+    model.addEventListener("input", describe);
+    for (const field of [aiProvider, document.getElementById("aiBaseUrl"), key]) field.addEventListener("change", () => {
+      models = new Map(); list.replaceChildren(); say(""); describe();
+      if (field.value && (field !== aiProvider || field.value === "cloudflare" || key.dataset.stored)) find(false);
+    });
+  }
+
   const provider = document.getElementById("outboundProvider");
   const workersPlan = document.getElementById("workersPlan");
   if (provider) {

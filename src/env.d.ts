@@ -33,4 +33,12 @@ interface Env {
 	MAILBOX_S3_SECRET_ACCESS_KEY?: string;
 	MAILBOX_S3_PATH_STYLE?: string;
 	MAILBOX_S3_PREFIX?: string;
+	/** The AI assistant's provider: cloudflare (AI Gateway through the AI binding), openai or anthropic (that API format). */
+	AI_PROVIDER?: string;
+	/** Base URL for the openai and anthropic formats, when it is not OpenAI or Anthropic itself. */
+	AI_BASE_URL?: string;
+	AI_API_KEY?: string;
+	AI_MODEL?: string;
+	/** AI Gateway ID, "default" unless set. */
+	AI_GATEWAY?: string;
 }
