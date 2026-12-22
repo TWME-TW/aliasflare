@@ -399,7 +399,7 @@ describe("5. Code quality & hardening fixes", () => {
 		).rejects.toThrow(/Unexpected data received before STARTTLS/);
 	});
 
-	it("creates no calendar organizer contacts when forwarding a kept PGP/MIME message", async () => {
+	it("creates no calendar organizer contacts when forwarding a kept PGP/MIME message that is no invitation", async () => {
 		const db = testDb();
 		const sent: unknown[] = [];
 		const env = {
@@ -420,7 +420,7 @@ describe("5. Code quality & hardening fixes", () => {
 			"--s1",
 			"Content-Type: text/calendar",
 			"",
-			"BEGIN:VCALENDAR\r\nORGANIZER:mailto:org@external.test\r\nEND:VCALENDAR",
+			"BEGIN:VCALENDAR\r\nATTENDEE:mailto:org@external.test\r\nEND:VCALENDAR",
 			"--s1",
 			"Content-Type: application/pgp-signature",
 			"",

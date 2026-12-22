@@ -278,6 +278,24 @@ export async function mapOriginalToForwarded(db: D1Database, aliasAddress: strin
 	return map;
 }
 
+/**
+ * Points an alias at one forwarding address, or at the default one (null). Recipients attached to it
+ * before (the addy.io API's list) come first when mail is forwarded, so they go: otherwise the
+ * dashboard would show the new address while mail still went to the old one. They stay when the list
+ * begins with this address already. The last statement says whether the alias changed.
+ */
+export function setDestinationStatements(db: D1Database, address: string, destination: string | null, at: number): D1PreparedStatement[] {
+	return [
+		db
+			.prepare(
+				`DELETE FROM alias_recipients WHERE alias_address = ?1 AND EXISTS (SELECT 1 FROM aliases WHERE address = ?1 AND deleted_at IS NULL)
+				 AND (SELECT recipient_email FROM alias_recipients WHERE alias_address = ?1 ORDER BY position LIMIT 1) IS NOT ?2`,
+			)
+			.bind(address, destination),
+		db.prepare("UPDATE aliases SET destination = ?, updated_at = ? WHERE address = ? AND deleted_at IS NULL").bind(destination, at, address),
+	];
+}
+
 /** Sets an alias's forwarding mode. False when there is no such alias (or it is deleted). */
 export async function setForwardMode(db: D1Database, address: string, mode: ForwardMode): Promise<boolean> {
 	const result = await db
@@ -309,17 +327,34 @@ export function blocklistCandidates(email: string): string[] {
 	return [normalized, ...domains];
 }
 
-/** Returns the matching blocklist entry for one or more sender addresses, counting the hit. */
-export async function matchBlocklistAny(db: D1Database, emails: string[]): Promise<BlocklistRow | null> {
+function blocklistStatement(db: D1Database, emails: string[]): D1PreparedStatement | null {
 	const candidates = boundedList(emails.flatMap((email) => blocklistCandidates(email)), 90);
 	if (!candidates.length) return null;
 	const placeholders = candidates.map(() => "?").join(", ");
-	const row = await db
-		.prepare(`SELECT * FROM blocklist WHERE value IN (${placeholders}) ORDER BY kind = 'address' DESC, length(value) DESC LIMIT 1`)
-		.bind(...candidates)
-		.first<BlocklistRow>();
-	if (row) await db.prepare("UPDATE blocklist SET hits = hits + 1, last_blocked_at = ? WHERE id = ?").bind(now(), row.id).run();
+	return db.prepare(`SELECT * FROM blocklist WHERE value IN (${placeholders}) ORDER BY kind = 'address' DESC, length(value) DESC LIMIT 1`).bind(...candidates);
+}
+
+const countBlocked = (db: D1Database, row: BlocklistRow) => db.prepare("UPDATE blocklist SET hits = hits + 1, last_blocked_at = ? WHERE id = ?").bind(now(), row.id).run();
+
+/** Returns the matching blocklist entry for one or more sender addresses, counting the hit. */
+export async function matchBlocklistAny(db: D1Database, emails: string[]): Promise<BlocklistRow | null> {
+	const row = (await blocklistStatement(db, emails)?.first<BlocklistRow>()) ?? null;
+	if (row) await countBlocked(db, row);
 	return row;
+}
+
+/**
+ * The same for a message's From and envelope sender, and whether the envelope sender is a blocked
+ * contact of the alias: one round trip for both.
+ */
+export async function matchBlockedSenders(db: D1Database, aliasAddress: string, from: string, envelopeSender: string | null): Promise<{ blocklist: BlocklistRow | null; contact: boolean }> {
+	if (!envelopeSender || envelopeSender === from) return { blocklist: await matchBlocklistAny(db, [from]), contact: false };
+	const contact = db.prepare("SELECT 1 FROM contacts WHERE alias_address = ? AND email = ? AND blocked = 1").bind(aliasAddress, envelopeSender);
+	const listed = blocklistStatement(db, [from, envelopeSender]);
+	const [contacts, entries] = await db.batch<Record<string, unknown>>(listed ? [contact, listed] : [contact]);
+	const row = (entries?.results[0] as BlocklistRow | undefined) ?? null;
+	if (row) await countBlocked(db, row);
+	return { blocklist: row, contact: contacts!.results.length > 0 };
 }
 
 /** Returns the matching blocklist entry, counting the hit. */

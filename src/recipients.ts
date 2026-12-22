@@ -357,17 +357,19 @@ export async function setAliasRecipients(db: D1Database, addresses: string[], em
 	}
 }
 
-/** Effective target recipient emails for an alias (for forwarding). */
+export type AttachedRecipient = { recipient_email: string };
+export const attachedRecipientsStatement = (db: D1Database, aliasAddress: string): D1PreparedStatement =>
+	db.prepare("SELECT recipient_email FROM alias_recipients WHERE alias_address = ? ORDER BY position ASC").bind(aliasAddress);
+
+/** Effective target recipient emails for an alias (for forwarding). `attached` when its recipients were read already. */
 export async function effectiveAliasDestinations(
 	db: D1Database,
 	alias: Pick<AliasRow, "address" | "destination">,
 	settings: Settings,
 	domainDefaultRecipient?: string | null,
+	attached?: AttachedRecipient[],
 ): Promise<string[]> {
-	const { results } = await db
-		.prepare("SELECT recipient_email FROM alias_recipients WHERE alias_address = ? ORDER BY position ASC")
-		.bind(alias.address)
-		.all<{ recipient_email: string }>();
+	const results = attached ?? (await attachedRecipientsStatement(db, alias.address).all<AttachedRecipient>()).results;
 	if (results.length > 0) {
 		return [...new Set(results.map((r) => normalizeEmail(r.recipient_email)))];
 	}

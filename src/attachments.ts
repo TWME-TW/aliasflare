@@ -3,14 +3,18 @@ import { cleanAttachment, cleanSubjectLine, domainOf, extractEmail, parseBareEma
 import { buildMime } from "./mime";
 import { siteOf } from "./unsubscribe";
 
+export type AddressPart = "calendar" | "message" | "report";
+
 /**
  * Attachments that name people by address in plain text: calendar invitations (ORGANIZER,
- * ATTENDEE) and attached messages (their headers). The rest of a message is rewritten so the
- * owner's real address never reaches a correspondent; these parts need the same.
+ * ATTENDEE), attached messages (their headers) and reports about a message (delivery status, read
+ * receipts, its headers alone). The rest of a message is rewritten so the owner's real address
+ * never reaches a correspondent; these parts need the same.
  */
-export function carriesAddresses(type: string, filename: string): "calendar" | "message" | null {
+export function carriesAddresses(type: string, filename: string): AddressPart | null {
 	if (type === "text/calendar" || type === "application/ics" || /\.(ics|ifb|vcs)$/i.test(filename)) return "calendar";
 	if (type === "message/rfc822" || type === "message/global" || /\.eml$/i.test(filename)) return "message";
+	if (type.startsWith("message/") || type === "text/rfc822-headers") return "report";
 	return null;
 }
 
@@ -37,32 +41,71 @@ function unfoldHeaders(text: string): string {
 	return `${text.slice(0, split).replace(/\r?\n[ \t]+/g, " ")}${text.slice(split)}`;
 }
 
+const ORGANIZER_LINE = /^ORGANIZER[;:][^\r\n]*/gim;
+/** A property's parameters, whose values may be quoted and then hold colons and semicolons, and what comes after them. */
+const ORGANIZER_PARTS = /^ORGANIZER((?:;(?:[^":;]|"[^"]*")*)*):(.*)$/i;
+/** Parameters that name another address, which some calendar apps answer instead. */
+const OTHER_ADDRESS = /^(?:SENT-BY|EMAIL)\s*=/i;
+
+/** An ORGANIZER line's parameters and its address, null where they cannot be read. A mailto: query can name others (?cc=). */
+function readOrganizer(line: string): { params: string[]; address: string | null; query: boolean } {
+	const [, params, value] = ORGANIZER_PARTS.exec(line) ?? [];
+	const mailto = /^\s*mailto:([^?]*)/i.exec(value ?? "")?.[1]?.trim() ?? "";
+	let address: string | null;
+	try {
+		address = parseBareEmail(decodeURIComponent(mailto));
+	} catch {
+		address = null;
+	}
+	return { params: params?.match(/;(?:[^":;]|"[^"]*")*/g) ?? [], address, query: !!value?.includes("?") };
+}
+
 /** The ORGANIZER addresses of a calendar attachment. */
 export function calendarOrganizers(content: ArrayBuffer): string[] {
 	const text = unfoldCalendar(bytesToBinary(new Uint8Array(content)));
-	const found = new Set<string>();
-	for (const match of text.matchAll(/^ORGANIZER[^:\r\n]*:mailto:([^\s;\r?]+@[^\s;\r?]+)(?:\?[^\r\n]*)?\r?$/gim)) {
-		const email = parseBareEmail(match[1]);
-		if (email) found.add(email);
-	}
-	return [...found];
+	const addresses = (text.match(ORGANIZER_LINE) ?? []).map((line) => readOrganizer(line).address);
+	return [...new Set(addresses.filter((address): address is string => !!address))];
 }
+
+/** Whether a calendar attachment is an invitation or the like: someone would get the answer to it. */
+export const hasOrganizer = (content: ArrayBuffer): boolean => unfoldCalendar(bytesToBinary(new Uint8Array(content))).search(ORGANIZER_LINE) >= 0;
+
+/**
+ * A calendar attachment whose answers come back through aliasflare. `answerTo` says where the answer
+ * to an organizer goes (null: leave that organizer as it is); it is asked with null for a line without
+ * an address that can be read, since a calendar app may still find one there.
+ */
+export function rewriteOrganizers(content: ArrayBuffer, answerTo: (organizer: string | null) => string | null): ArrayBuffer {
+	const text = unfoldCalendar(bytesToBinary(new Uint8Array(content)));
+	return binaryToBytes(
+		text.replace(ORGANIZER_LINE, (line) => {
+			const { params, address, query } = readOrganizer(line);
+			const target = answerTo(address);
+			const kept = params.filter((param) => !OTHER_ADDRESS.test(param.slice(1).trimStart()));
+			if (target === null && kept.length === params.length && !query) return line;
+			return `ORGANIZER${kept.join("")}:mailto:${target ?? address}`;
+		}),
+	);
+}
+
+/** Headers that name the servers a message went through, and so where the owner's mailbox is. */
+const TRANSPORT_HEADER = /^(?:x-)?(?:received|received-spf|delivered-to|original-to|return-path|authentication-results|arc-[\w-]+|google-[\w-]+):[^\r\n]*(?:\r?\n|$)/gim;
 
 /**
  * The attachment with each address replaced and optional signed links stripped. A calendar is
- * unfolded first, which calendar readers accept. In an attached message headers are unfolded
- * before scanning so folded addresses and List-Unsubscribe links are caught.
+ * unfolded first, which calendar readers accept. In an attached message or a report headers are
+ * unfolded before scanning so folded addresses and List-Unsubscribe links are caught.
  */
 export function rewriteAttachment(
 	content: ArrayBuffer,
-	kind: "calendar" | "message",
+	kind: AddressPart,
 	replacements: Replacement[],
 	options: { stripLinks?: (text: string) => string } = {},
 ): ArrayBuffer {
 	if (!replacements.length && !options.stripLinks) return content;
 	let text = bytesToBinary(new Uint8Array(content));
 	if (kind === "calendar") text = unfoldCalendar(text);
-	else text = unfoldHeaders(text);
+	else text = kind === "report" ? text.replace(/\r?\n[ \t]+/g, " ").replace(TRANSPORT_HEADER, "") : unfoldHeaders(text);
 	let out = replacements.length ? replaceAddresses(text, replacements, { encodedPlus: true }) : text;
 	if (options.stripLinks) out = options.stripLinks(out);
 	return out === text && kind === "message" ? content : binaryToBytes(out);
@@ -82,12 +125,12 @@ export type EmlParseBudget = { remaining: number };
  */
 export async function attachmentSearchText(
 	content: ArrayBuffer,
-	kind: "calendar" | "message",
+	kind: AddressPart,
 	depth = 0,
 	budget: EmlParseBudget = { remaining: MAX_NESTED_EML_PARSES },
 ): Promise<string> {
 	const raw = new TextDecoder("latin1").decode(content);
-	if (kind === "calendar") return unfoldCalendar(raw);
+	if (kind !== "message") return unfoldCalendar(raw);
 	const unfolded = unfoldHeaders(raw);
 	if (depth >= MAX_EML_DEPTH || budget.remaining <= 0) return unfolded;
 	budget.remaining -= 1;
@@ -228,8 +271,8 @@ export async function scrubAttachedMessage(
 			const data =
 				nestedKind === "message"
 					? await scrubAttachedMessage(attachment.content as ArrayBuffer, replacements, stripLinks, { ...options, depth: depth + 1, budget })
-					: nestedKind === "calendar"
-						? rewriteAttachment(attachment.content as ArrayBuffer, "calendar", replacements, { stripLinks })
+					: nestedKind
+						? rewriteAttachment(attachment.content as ArrayBuffer, nestedKind, replacements, { stripLinks })
 						: (attachment.content as ArrayBuffer);
 			attachments.push({
 				disposition: (attachment.disposition === "inline" || !!attachment.related) && scrubbedCid ? ("inline" as const) : ("attachment" as const),

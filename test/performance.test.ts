@@ -82,10 +82,11 @@ describe("performance", () => {
 		expect(count(/^SELECT \* FROM aliases WHERE address = \?$/)).toBe(2);
 		// The alias exists: nothing tries to create it again.
 		expect(count(/^INSERT INTO aliases/)).toBe(0);
-		// The first three go together as one round trip: the configuration, the settings, the alias.
-		expect(batches[0]).toEqual(["SELECT key, value FROM config", "SELECT key, value FROM settings", "SELECT * FROM aliases WHERE address = ?"]);
-		// Claiming the delivery carries the second alias read in the same round trip as the insert.
-		expect(batches.some((batch) => batch.length === 2 && batch[0]!.startsWith("INSERT INTO forwards") && batch[1]!.startsWith("SELECT * FROM aliases"))).toBe(true);
+		// The first four go together as one round trip: the configuration, the settings, the alias, its domain.
+		expect(batches[0]).toEqual(["SELECT key, value FROM config", "SELECT key, value FROM settings", "SELECT * FROM aliases WHERE address = ?", "SELECT * FROM domains WHERE domain = ?"]);
+		expect(count(/FROM domains/)).toBe(1);
+		// Claiming the delivery carries the second alias read, and its recipients, in the same round trip as the insert.
+		expect(batches.some((batch) => batch.length === 3 && batch[0]!.startsWith("INSERT INTO forwards") && batch[1]!.startsWith("SELECT * FROM aliases") && batch[2]!.includes("FROM alias_recipients"))).toBe(true);
 	});
 });
 

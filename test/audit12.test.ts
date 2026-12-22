@@ -164,6 +164,7 @@ describe("5. a message follows the alias, even when it changed while the message
 		return {
 			settings: settingsFromRows(settingsRows!.results as { key: string; value: string }[]),
 			known: (aliasRows!.results[0] as AliasRow | undefined) ?? null,
+			domainRow: null,
 		};
 	}
 

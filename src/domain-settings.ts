@@ -175,8 +175,10 @@ export function matchesSafeRegex(pattern: string, value: string): boolean {
 	return regex !== null && testLinearRegex(regex, value.slice(0, 1000));
 }
 
+export const domainRowStatement = (db: D1Database, domain: string): D1PreparedStatement => db.prepare("SELECT * FROM domains WHERE domain = ?").bind(domain.toLowerCase());
+
 export async function getDomainRow(db: D1Database, domain: string): Promise<DomainRow | null> {
-	return db.prepare("SELECT * FROM domains WHERE domain = ?").bind(domain.toLowerCase()).first<DomainRow>();
+	return domainRowStatement(db, domain).first<DomainRow>();
 }
 
 export async function ensureDomainRow(db: D1Database, domain: string): Promise<DomainRow> {

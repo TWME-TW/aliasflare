@@ -185,10 +185,10 @@ const ENCODED_AT_PATTERN = /%40|&#0*64;|&#x0*40;|&commat;/gi;
 /**
  * Message-IDs to send on in In-Reply-To and References. A forwarded copy's ID becomes the
  * original's. An ID that maps to nothing and was made by the owner's own mail provider (the
- * owner's earlier replies) is dropped: it would show the correspondent where the owner's
- * real mailbox is.
+ * owner's earlier replies), holds the owner's address or is one of a forwarded copy no longer known
+ * is dropped: it would show the correspondent where the owner's real mailbox is.
  */
-function threadIds(ids: string[], toOriginal: Map<string, string>, owners: string[]): string[] {
+function threadIds(ids: string[], toOriginal: Map<string, string>, owners: string[], reverseDomain: string): string[] {
 	const ownSites = new Set(owners.map((owner) => siteOf(domainOf(owner))).filter(Boolean));
 	return ids.flatMap((id) => {
 		const original = toOriginal.get(id);
@@ -197,7 +197,9 @@ function threadIds(ids: string[], toOriginal: Map<string, string>, owners: strin
 			return safe ? [safe] : [];
 		}
 		const domain = id.slice(1, -1).split("@").pop() ?? "";
-		return domain.includes(".") && ownSites.has(siteOf(domain)) ? [] : [id];
+		const lower = id.toLowerCase();
+		const telling = (domain.includes(".") && ownSites.has(siteOf(domain))) || domain.toLowerCase() === reverseDomain || owners.some((owner) => lower.includes(owner));
+		return telling ? [] : [id];
 	});
 }
 
@@ -412,7 +414,8 @@ export async function handleReverseAliasMail(message: ForwardableEmailMessage, e
 		return;
 	}
 
-	let rawCopyForFailed: Uint8Array | null = settings.mailboxEnabled && settings.storeFailed ? raw.slice() : null;
+	// Parsing only reads it, so the message itself is kept rather than a second copy of up to 25 MB.
+	let rawForFailed: Uint8Array | null = settings.mailboxEnabled && settings.storeFailed ? raw : null;
 	let email: Email;
 	try {
 		email = await PostalMime.parse(raw, { attachmentEncoding: "arraybuffer" });
@@ -488,8 +491,8 @@ export async function handleReverseAliasMail(message: ForwardableEmailMessage, e
 	// Map recent references before dropping own-site IDs so surviving earlier IDs are never left unmapped.
 	const parentIds = [...rawInReplyTo, ...rawReferences.slice(-80)];
 	const toOriginal = await mapForwardedToOriginal(db, contact.alias_address, parentIds);
-	const inReplyTo = threadIds(rawInReplyTo, toOriginal, ownerAddresses)[0];
-	const references = threadIds(rawReferences, toOriginal, ownerAddresses).slice(-MAX_REFERENCES);
+	const inReplyTo = threadIds(rawInReplyTo, toOriginal, ownerAddresses, reverseDomain)[0];
+	const references = threadIds(rawReferences, toOriginal, ownerAddresses, reverseDomain).slice(-MAX_REFERENCES);
 
 	const ownSites = new Set(ownerAddresses.map((owner) => siteOf(domainOf(owner))).filter(Boolean));
 	const scrubBudget = { remaining: MAX_NESTED_EML_PARSES };
@@ -509,8 +512,8 @@ export async function handleReverseAliasMail(message: ForwardableEmailMessage, e
 			content:
 				addressParts[index] === "message"
 					? await scrubAttachedMessage(attachment.content as ArrayBuffer, replacements, stripSignedLinks, { ownSites, removeBanner, budget: scrubBudget })
-					: addressParts[index] === "calendar"
-						? rewriteAttachment(attachment.content as ArrayBuffer, "calendar", replacements, { stripLinks: stripSignedLinks })
+					: addressParts[index]
+						? rewriteAttachment(attachment.content as ArrayBuffer, addressParts[index], replacements, { stripLinks: stripSignedLinks })
 						: (attachment.content as ArrayBuffer),
 		});
 	}
@@ -592,14 +595,14 @@ export async function handleReverseAliasMail(message: ForwardableEmailMessage, e
 				subject,
 				reason: "failed",
 				reasonDetail: detail,
-				raw: rawCopyForFailed,
+				raw: rawForFailed,
 			}).catch(() => undefined);
 		}
 		// Rejecting bounces the message back to the user, who learns it was not delivered.
 		message.setReject("This message could not be sent. Check the aliasflare activity log.");
 		return;
 	}
-	rawCopyForFailed = null;
+	rawForFailed = null;
 
 	// The reply is out. A failure to record it must not throw: Email Routing would retry the
 	// delivery and the correspondent would get the reply twice.

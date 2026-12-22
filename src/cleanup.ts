@@ -13,7 +13,8 @@ const PER_RUN = 5000;
 /**
  * Daily: removes activity older than ACTIVITY_RETENTION_SECONDS, forgets expired unsubscribe links
  * and old assistant conversations (after the days the owner chose),
- * and cleans up expired built-in mailbox messages (including R2/S3 blobs).
+ * and cleans up expired built-in mailbox messages (including R2/S3 blobs). Those also go while the
+ * mailbox is turned off: that stops new mail from being stored, not how long the rest is kept.
  */
 export async function cleanUp(db: D1Database, at = now(), extra?: { env: Env; config: AppConfig; settings: Settings }): Promise<void> {
 	const { aiChatRetentionDays } = extra?.settings ?? (await loadSettings(db));
@@ -32,7 +33,7 @@ export async function cleanUp(db: D1Database, at = now(), extra?: { env: Env; co
 		db.prepare("DELETE FROM used_links WHERE token_hash IN (SELECT token_hash FROM used_links WHERE used_at < ? LIMIT ?)").bind(linkCutoff, PER_RUN),
 		...expiredChatStatements(db, at, aiChatRetentionDays),
 	]);
-	if (extra?.settings.mailboxEnabled) {
+	if (extra) {
 		await cleanupMailbox(extra.env, extra.config, extra.settings, at);
 	}
 }
