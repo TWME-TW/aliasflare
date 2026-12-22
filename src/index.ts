@@ -37,8 +37,8 @@ import { ConfigError, DOMAIN_PATTERN, envOverrides, isWorkersPlan, loadConfig, m
 import { customValues, fillTemplate, isOutboundProvider, normalizeOutboundOptions, parseHeaderLines, SES_REGION, type OutboundOptions } from "./outbound";
 import { aliasDomainOfReverse, clashingDomain, contactReverseAddress, isOwnAddress } from "./domains";
 import { verifyWebhookSignature } from "./crypto";
-import { deleteAliasStatement, restoreAliasStatement, ensureAlias, ensureContact, getAlias, isForwardMode, newId, now, setForwardMode, type AliasRow, type BlocklistRow, type ContactRow } from "./db";
-import { getDomainRow } from "./domain-settings";
+import { deleteAliasStatement, restoreAliasStatement, ensureAlias, ensureContact, getAlias, isForwardMode, newId, now, setDestinationStatements, setForwardMode, type AliasRow, type BlocklistRow, type ContactRow } from "./db";
+import { domainRowStatement, getDomainRow, type DomainRow } from "./domain-settings";
 import { parseInlineSend, cleanAttachment, cleanDisplayName, cleanSubjectLine, domainOf, extractEmail, hostnameOf, isPublicHost, MAX_NOTE_LENGTH, normalizeEmail, pageParam } from "./format";
 import { dmarcVerifiedSender, handleDirectInbound, handleInbound, resendMailboxMessage, type InboundEvent } from "./forward";
 import {
@@ -759,10 +759,10 @@ app.get("/mailbox", async (c) => {
 	const pageNum = pageParam(c.req.query("page"), 1);
 	const requestedSize = Number(c.req.query("per"));
 	const perPage = (ALIAS_PAGE_SIZES as readonly number[]).includes(requestedSize) ? requestedSize : DEFAULT_MAILBOX_PAGE_SIZE;
-	const stats = await folderStats(db);
 	const storageBackend = resolveStorageBackend(c.env, config, settings.mailboxStorageBackend);
 
 	if (source === "mailflare") {
+		const stats = await folderStats(db);
 		try {
 			const mailflareMessages = await listMailflareEmails(mailflareConfig(config), { text: query || undefined, limit: 30 });
 			return c.html(
@@ -801,7 +801,7 @@ app.get("/mailbox", async (c) => {
 		}
 	}
 
-	const { messages, total } = await listMailboxMessages(db, { folder, search: query, limit: perPage, offset: (pageNum - 1) * perPage });
+	const [stats, { messages, total }] = await Promise.all([folderStats(db), listMailboxMessages(db, { folder, search: query, limit: perPage, offset: (pageNum - 1) * perPage })]);
 	const lastPage = Math.max(1, Math.ceil(total / perPage));
 	return c.html(
 		mailboxListPage(c.get("t"), {
@@ -931,7 +931,13 @@ app.post("/mailbox/compose", async (c) => {
 		} else {
 			await sendOutbound(c.env, config, { from: fromHeader, to: toAddr, subject, text });
 		}
-		if (settings.mailboxEnabled && settings.storeSentCopy) {
+	} catch (error) {
+		console.error("Mailbox compose failed:", error instanceof Error ? error.message : error);
+		return redirectWithNotice(c, "/mailbox/compose", "notice.mbSendFailed");
+	}
+	// The message is out: a copy that cannot be kept must not read as a failure, or it is sent twice.
+	if (settings.mailboxEnabled && settings.storeSentCopy) {
+		try {
 			const rawMime = buildMime({ from: fromHeader, to: toAddr, subject, text }, newMessageId(fromHeader));
 			await storeMailboxMessage(c.env, config, settings, {
 				folder: "Sent",
@@ -944,12 +950,11 @@ app.post("/mailbox/compose", async (c) => {
 				flags: ["\\Seen"],
 				raw: new TextEncoder().encode(rawMime),
 			});
+		} catch (error) {
+			console.error("Sent, but the copy could not be kept:", error instanceof Error ? error.message : error);
 		}
-		return redirectWithNotice(c, "/mailbox?folder=Sent", "notice.mbSent");
-	} catch (error) {
-		console.error("Mailbox compose failed:", error instanceof Error ? error.message : error);
-		return redirectWithNotice(c, "/mailbox/compose", "notice.mbSendFailed");
 	}
+	return redirectWithNotice(c, "/mailbox?folder=Sent", "notice.mbSent");
 });
 
 app.post("/mailbox/empty", async (c) => {
@@ -2478,7 +2483,7 @@ app.post("/aliases/bulk", async (c) => {
 				: action === "note"
 					? statement("UPDATE aliases SET note = ?, updated_at = ? WHERE address = ? AND deleted_at IS NULL", value.slice(0, MAX_NOTE_LENGTH) || null, timestamp)
 					: action === "destination"
-						? statement("UPDATE aliases SET destination = ?, updated_at = ? WHERE address = ? AND deleted_at IS NULL", destination, timestamp)
+						? ids.flatMap((id) => setDestinationStatements(db, id, destination, timestamp))
 						: action === "delete"
 							? ids.map((id) => deleteAliasStatement(db, id, timestamp))
 							: action === "restore"
@@ -2553,8 +2558,8 @@ app.post("/aliases/:address/destination", async (c) => {
 	if (destination && (isOwnAddress(destination, [...(c.get("settings") ?? (await loadSettings(c.env.DB))).aliasDomains, domainOf(address)]) || destination === address)) {
 		return savedNotice(c, back, "notice.loop", false);
 	}
-	const saved = await c.env.DB.prepare("UPDATE aliases SET destination = ?, updated_at = ? WHERE address = ? AND deleted_at IS NULL").bind(destination, now(), address).run();
-	if (!saved.meta.changes) return savedNotice(c, back, "notice.aliasMissing", false);
+	const saved = await c.env.DB.batch(setDestinationStatements(c.env.DB, address, destination, now()));
+	if (!saved.at(-1)!.meta.changes) return savedNotice(c, back, "notice.aliasMissing", false);
 	return savedNotice(c, back, "notice.aliasDestinationSaved", true, { alias: address });
 });
 
@@ -2710,29 +2715,38 @@ export default {
 		);
 	},
 	async email(message, env) {
-		// One D1 round trip for what every message needs: the configuration, the settings and the
-		// alias it was sent to (none for a reply, whose address is a reverse alias).
+		// One D1 round trip for what every message needs: the configuration, the settings, the alias it
+		// was sent to and the settings of its domain (neither for a reply, whose address is a reverse alias).
 		const address = normalizeEmail(message.to);
+		const domain = domainOf(address);
 		const db = env.DB;
 		const loaded = await db
-			.batch<Record<string, unknown>>([db.prepare("SELECT key, value FROM config"), db.prepare("SELECT key, value FROM settings"), db.prepare("SELECT * FROM aliases WHERE address = ?").bind(address)])
-			.then(async ([config, settings, alias]) => ({
+			.batch<Record<string, unknown>>([
+				db.prepare("SELECT key, value FROM config"),
+				db.prepare("SELECT key, value FROM settings"),
+				db.prepare("SELECT * FROM aliases WHERE address = ?").bind(address),
+				domainRowStatement(db, domain),
+			])
+			.then(async ([config, settings, alias, domains]) => ({
 				config: await loadConfig(env, config!.results as { key: string; value: string }[]),
 				settings: settingsFromRows(settings!.results as { key: string; value: string }[]),
 				known: (alias!.results[0] as AliasRow | undefined) ?? null,
+				domainRow: (domains!.results[0] as DomainRow | undefined) ?? null,
 			}))
 			.catch((error) => {
 				console.error("Configuration error:", error instanceof Error ? error.message : error);
+				// A setting that cannot be used stays that way. Anything else (D1 did not answer) may be over
+				// in a moment: throwing makes the sending server try again instead of returning the mail.
+				if (!(error instanceof ConfigError)) throw error;
 				return null;
 			});
 		if (!loaded) {
 			message.setReject("This address is temporarily unavailable");
 			return;
 		}
-		const { config, settings, known } = loaded;
+		const { config, settings, known, domainRow } = loaded;
 		// An alias domain may itself start with "r." (when its parent is not an alias domain),
 		// so alias domains are matched first.
-		const domain = domainOf(address);
 		if (!settings.aliasDomains.includes(domain)) {
 			if (aliasDomainOfReverse(domain)) await handleReverseAliasMail(message, env, config, settings);
 			else message.setReject("This address does not exist");
@@ -2748,21 +2762,17 @@ export default {
 			const sender = inline ? dmarcVerifiedSender(await source.head()) : null;
 			if (inline && sender) {
 				const aliasAddress = `${inline.aliasLocal}@${domain}`;
-				const ownerCandidates = await listKnownDestinationEmails(db, settings);
-				const [domainRow, baseContact] = await db.batch<Record<string, unknown>>([
-					db.prepare("SELECT default_recipient FROM domains WHERE domain = ?").bind(domain),
-					db.prepare("SELECT destination FROM contacts WHERE alias_address = ? AND email = ?").bind(aliasAddress, inline.recipient),
+				const [ownerCandidates, contactDest] = await Promise.all([
+					listKnownDestinationEmails(db, settings),
+					db.prepare("SELECT destination FROM contacts WHERE alias_address = ? AND email = ?").bind(aliasAddress, inline.recipient).first<string | null>("destination"),
 				]);
-				const domainDefault = (domainRow?.results?.[0] as { default_recipient?: string | null } | undefined)?.default_recipient;
-				const contactDest = (baseContact?.results?.[0] as { destination?: string | null } | undefined)?.destination;
-				if (domainDefault) ownerCandidates.add(normalizeEmail(domainDefault));
 				if (contactDest) ownerCandidates.add(normalizeEmail(contactDest));
 				if (ownerCandidates.has(sender)) {
 					await handleReverseAliasMail(message, env, config, settings, { aliasAddress, recipient: inline.recipient }, () => source.body());
 					return;
 				}
 			}
-			const outcome = await handleDirectInbound(message, env, config, { settings, known }, source);
+			const outcome = await handleDirectInbound(message, env, config, { settings, known, domainRow }, source);
 			if (outcome.status === 404) {
 				message.setReject("This address does not exist");
 				return;

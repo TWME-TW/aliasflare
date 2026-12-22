@@ -1445,8 +1445,10 @@ describe("rules", () => {
 		const { plan, ids, names, env } = await withRules({ name: "Block" }, { name: "Label", actions: [{ type: "addLabel", value: "X" }] }, { name: "Hook", actions: [{ type: "webhook", value: HOOK }] });
 		const move = (index: number, position: number, more = {}) => plan("change_rule", { id: ids[index], position, ...more });
 		expect((await move(0, 3)).passkey).toBe(true);
-		// Not past it, turned off, or a rule whose place makes no difference to what gets out.
-		expect([(await move(0, 2)).passkey, (await move(0, 3, { turned_on: false })).passkey, (await move(1, 3)).passkey]).toEqual([false, false, false]);
+		// Not past it, or a rule whose place makes no difference to what gets out.
+		expect([(await move(0, 2)).passkey, (await move(1, 3)).passkey]).toEqual([false, false]);
+		// Turned off it stops nothing any more, wherever it stands.
+		expect([(await move(0, 3, { turned_on: false })).passkey, (await move(0, 1, { turned_on: false })).passkey]).toEqual([true, true]);
 		await setRuleActive(env.DB, ids[2]!, false);
 		const late = await move(0, 3);
 		expect(late.passkey).toBe(false);

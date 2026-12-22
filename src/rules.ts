@@ -282,8 +282,8 @@ export async function deleteRule(db: D1Database, id: string): Promise<boolean> {
 }
 
 /** Puts the rules in this order; rules left out keep their place after them. */
-export async function reorderRules(db: D1Database, ids: string[]): Promise<void> {
-	const rules = await listRules(db);
+export async function reorderRules(db: D1Database, ids: string[], current?: Rule[]): Promise<void> {
+	const rules = current ?? (await listRules(db));
 	const known = new Set(rules.map((rule) => rule.id));
 	const first = [...new Set(ids)].filter((id) => known.has(id));
 	const order = [...first, ...rules.map((rule) => rule.id).filter((id) => !first.includes(id))];
@@ -292,12 +292,13 @@ export async function reorderRules(db: D1Database, ids: string[]): Promise<void>
 
 /** Moves a rule one place up (-1) or down (+1). */
 export async function moveRule(db: D1Database, id: string, step: -1 | 1): Promise<void> {
-	const ids = (await listRules(db)).map((rule) => rule.id);
+	const rules = await listRules(db);
+	const ids = rules.map((rule) => rule.id);
 	const at = ids.indexOf(id);
 	const to = at + step;
 	if (at < 0 || to < 0 || to >= ids.length) return;
 	[ids[at], ids[to]] = [ids[to]!, ids[at]!];
-	await reorderRules(db, ids);
+	await reorderRules(db, ids, rules);
 }
 
 function test(match: Match, subject: string, value: string): boolean {
@@ -329,6 +330,8 @@ export type RuleMessage = {
 	sender: string;
 	senders?: string[];
 	envelopeSender?: string | null;
+	/** SPF passed for the envelope sender. Without that anyone can write any address there. */
+	envelopeVerified?: boolean;
 	displayFrom?: string | null;
 	spoofed?: boolean;
 	subject: string;
@@ -442,13 +445,14 @@ export type RuleOutcome = {
 	applied: string[];
 };
 
-/** Evaluates a block rule condition-by-condition across candidate senders.
+/**
+ * Evaluates a rule that protects (see PROTECTIVE) condition by condition across candidate senders.
  * Positive sender conditions match if any candidate matches (envelope or From, so spoofing From
  * cannot evade a block). Negative sender conditions ("does not end with @work.test") must hold
- * for every non-spoofed candidate; when the From header is spoofed, it is excluded so a forged
- * From cannot exempt a message from a negative-sender block rule.
+ * for every sender that is not forged: a From that failed DMARC, or an envelope sender SPF did not
+ * pass for, cannot exempt a message.
  */
-function blockRuleMatches(rule: Rule, message: NormalizedMessage, candidates: string[], negativeCandidates: string[]): boolean {
+function protectiveRuleMatches(rule: Rule, message: NormalizedMessage, candidates: string[], negativeCandidates: string[]): boolean {
 	if (!rule.conditions.length || hasUnusableRegex(rule)) return false;
 	const check = (condition: Condition) => {
 		if (condition.type !== "sender") return meets(condition, message);
@@ -461,35 +465,45 @@ function blockRuleMatches(rule: Rule, message: NormalizedMessage, candidates: st
 	return rule.operator === "OR" ? rule.conditions.some(check) : rule.conditions.every(check);
 }
 
-/** The combined actions of every active rule that matches, for forwarded mail, replies, or sends. */
-export async function runRules(db: D1Database, kind: "forwards" | "replies" | "sends", message: RuleMessage): Promise<RuleOutcome> {
+/** Actions that keep something from the owner's inbox. A sender that failed DMARC must not get past them. */
+const PROTECTIVE: readonly ActionType[] = ["block", "quarantine", "removeAttachments"];
+
+type RuleKind = "forwards" | "replies" | "sends";
+
+/** The active rules for forwarded mail, replies, or sends, in the order they run. */
+export async function activeRules(db: D1Database, kind: RuleKind): Promise<Rule[]> {
 	const column = kind === "forwards" ? "forwards = 1" : kind === "sends" ? "sends = 1" : "replies = 1";
 	const { results } = await db.prepare(`SELECT * FROM rules WHERE active = 1 AND ${column} ORDER BY position, created_at`).all<RuleRow>();
+	return results.map(parse);
+}
+
+/** The combined actions of every active rule that matches. `rules` when they were read already, for a message to several recipients. */
+export async function runRules(db: D1Database, kind: RuleKind, message: RuleMessage, rules?: Rule[]): Promise<RuleOutcome> {
 	const outcome: RuleOutcome = { applied: [] };
 	const normalized = normalizeMessage(message);
 	const candidates = [...new Set([message.sender, ...(message.senders ?? [])].filter(Boolean).map(normalizeEmail))];
-	// When From is spoofed (DMARC fail / missing / multiple From), only the envelope sender (if any)
-	// may participate in negative-sender checks so a forged From cannot bypass "does not end with ...".
-	const negativeCandidates = message.spoofed ? (message.envelopeSender ? [normalizeEmail(message.envelopeSender)] : []) : candidates;
-	for (const rule of results.map(parse)) {
+	// Who may exempt a message from "does not end with ...": the From address unless it is spoofed (DMARC
+	// fail / missing / multiple From), and the envelope sender only when SPF passed for it.
+	const negativeCandidates = [...(message.spoofed ? [] : [message.sender]), ...(message.envelopeVerified && message.envelopeSender ? [message.envelopeSender] : [])].map(normalizeEmail);
+	for (const rule of rules ?? (await activeRules(db, kind))) {
 		const actions = kind !== "forwards" ? rule.actions.filter((action) => REPLY_ACTIONS.includes(action.type)) : rule.actions;
 		if (!actions.length) continue;
-		const hasBlock = actions.some((action) => action.type === "block");
-		const blockMatched = hasBlock && blockRuleMatches(rule, normalized, candidates, negativeCandidates);
+		const protectiveMatched = actions.some((action) => PROTECTIVE.includes(action.type)) && protectiveRuleMatches(rule, normalized, candidates, negativeCandidates);
 		// A spoofed From address must not trigger positive sender/displayFrom rules (forwardTo, displayFrom, subject, banner, encryption).
 		const hasSenderCondition = rule.conditions.some((condition) => condition.type === "sender" || condition.type === "displayFrom");
 		const normalMatched = !(message.spoofed && hasSenderCondition) && ruleMatchesNormalized(rule, normalized);
-		if (!blockMatched && !normalMatched) continue;
+		if (!protectiveMatched && !normalMatched) continue;
 		let applied = false;
 		for (const action of actions) {
 			if (action.type === "block") {
-				if (blockMatched) {
+				if (protectiveMatched) {
 					outcome.block ??= rule.name;
 					applied = true;
 				}
 				continue;
 			}
-			if (!normalMatched) continue;
+			// On mail with a forged sender only what protects acts; elsewhere all of it, on the From address.
+			if (!normalMatched && !(message.spoofed && protectiveMatched && PROTECTIVE.includes(action.type))) continue;
 			applied = true;
 			if (action.type === "subject") outcome.subject = action.value;
 			else if (action.type === "displayFrom") outcome.displayFrom = action.value;

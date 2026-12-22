@@ -35,7 +35,7 @@ import { mailflareReady } from "./config";
 import { mailflareConfig, sendViaMailflare } from "./mailflare";
 import { parseMailCredentials, verifyMailPassword, type MailPasswordRow, type MailProtocol } from "./mail-passwords";
 import { OUTBOUND_ATTACHMENT_LIMITS, sendOutbound, unsendableAttachments, type OutboundAttachment } from "./outbound";
-import { runRules } from "./rules";
+import { activeRules, runRules } from "./rules";
 import { clientKey } from "./ratelimit";
 import { loadSettings, type Settings } from "./settings";
 import { readLimited, readTextLimited } from "./streams";
@@ -520,6 +520,7 @@ mailGateway.post("/smtp/send", async (c) => {
 	// recipients cannot bypass a block rule.
 	let removeAttachments = false;
 	let ruleSubject: string | null = null;
+	const sendRules = await activeRules(db, "sends");
 	for (const rcpt of recipients) {
 		const rules = await runRules(db, "sends", {
 			sender: alias.address,
@@ -529,7 +530,7 @@ mailGateway.post("/smtp/send", async (c) => {
 			alias: alias.address,
 			aliasDescription: alias.note,
 			recipient: rcpt,
-		});
+		}, sendRules);
 		if (rules.block) {
 			return c.json({ error: `Blocked by rule: ${rules.block}` }, 403);
 		}

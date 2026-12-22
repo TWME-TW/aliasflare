@@ -1,7 +1,7 @@
 import PostalMime, { addressParser, type Email } from "postal-mime";
 import { ownHosts, type AppConfig } from "./config";
 import { signToken } from "./crypto";
-import { CATCH_ALL_NOTE, ensureAlias, ensureContact, mapOriginalToForwarded, matchBlocklist, matchBlocklistAny, newId, now, SMTP_AUTO_SOURCE, type AliasRow, type ForwardRow } from "./db";
+import { CATCH_ALL_NOTE, ensureAlias, ensureContact, mapOriginalToForwarded, matchBlockedSenders, matchBlocklist, matchBlocklistAny, newId, now, SMTP_AUTO_SOURCE, type AliasRow, type ForwardRow } from "./db";
 import { cleanAttachment, domainOf, ensureAngle, extractEmail, cleanSubjectLine, formatSenderName, parseBareEmail, normalizeEmail, parseMessageIds, reverseAddress as reverseAddressOf, sanitizeDisplayName } from "./format";
 import { loadLocale, translator } from "./i18n";
 import { getStoredMessage, mailflareConfig, MailflareError, MAX_MESSAGE_BYTES, type StoredMessage } from "./mailflare";
@@ -11,13 +11,13 @@ import { LINK_TTL_SECONDS } from "./unsubscribe";
 import { authResultClauses, dmarcPassedByCloudflare, firstAuthenticationResults, hasSingleFromHeader, singleFromHeader } from "./reply";
 import { createsAliasesFromMail, settingsFromRows } from "./settings";
 import { headerSection, rawMessage, readLimited, type RawMessage } from "./streams";
-import { calendarOrganizers, carriesAddresses, rewriteAttachment } from "./attachments";
+import { calendarOrganizers, carriesAddresses, hasOrganizer, rewriteAttachment, rewriteOrganizers } from "./attachments";
 import type { Replacement } from "./format";
 import { callWebhooks, runRules } from "./rules";
 import { anyPgpKeyFor, isPgpKeyAttachment, isPgpSignatureAttachment, sendEncrypted, sendInlineEncrypted, sendKept } from "./pgp";
 import { pgpKind, topEntity } from "./mime";
-import { getDomainRow, matchesSafeRegex } from "./domain-settings";
-import { effectiveAliasDestinations, recipientPolicies, recipientPolicy } from "./recipients";
+import { domainRowStatement, matchesSafeRegex, type DomainRow } from "./domain-settings";
+import { attachedRecipientsStatement, effectiveAliasDestinations, recipientPolicies, recipientPolicy, type AttachedRecipient } from "./recipients";
 import { listLabels, toggleAliasLabels } from "./labels";
 import {
 	getMailboxMessage,
@@ -74,6 +74,24 @@ function isValidPgpMimeEncrypted(email: Email): boolean {
 	if (!/^version:\s*1$/i.test(decode(version.content as ArrayBuffer | string).trim())) return false;
 	return isInlinePgpArmor(decode(payload.content as ArrayBuffer | string));
 }
+
+/**
+ * Whether a message that calls itself PGP/MIME has to be sent on as it came. Anyone can write that
+ * header, and a message kept whole gets no banner, no tracker removal and no answers through the
+ * alias, so the parts must bear it out: a signed one has a signature, an encrypted one no text to read.
+ * An invitation is never kept: its answer would go from the owner's real mailbox to the organizer.
+ */
+function mustKeep(email: Email, kind: "encrypted" | "signed"): boolean {
+	if (kind === "encrypted") return !email.html?.trim() && !email.text?.trim();
+	const text = (content: ArrayBuffer | string) => (typeof content === "string" ? content : new TextDecoder("latin1").decode(content));
+	return (
+		email.attachments.some((part) => part.mimeType?.trim().toLowerCase() === "application/pgp-signature" && text(part.content as ArrayBuffer | string).includes("-----BEGIN PGP SIGNATURE-----")) &&
+		!email.attachments.some((part, index) => {
+			const { filename, type } = cleanAttachment(part, index);
+			return carriesAddresses(type, filename) === "calendar" && hasOrganizer(part.content as ArrayBuffer);
+		})
+	);
+}
 import { listKnownDestinationEmails } from "./compat/aliases";
 import type { Settings } from "./settings";
 import { transformForward, type BannerInfo } from "./transform";
@@ -87,6 +105,8 @@ const MAX_ATTEMPTS = 5;
 const MAX_ATTACHMENTS = 32;
 const MAX_UNSUBSCRIBE_LENGTH = 4096;
 const MAX_NAME_LENGTH = 120;
+/** Calendar organizers of one message that become contacts, each with a reverse alias. */
+const MAX_ORGANIZERS = 5;
 
 export type InboundEvent = {
 	messageId: string;
@@ -99,25 +119,27 @@ export type ForwardOutcome = { status: number; result: string };
 
 /**
  * Claims a delivery so that retries and concurrent deliveries forward a message once, and reads
- * the alias again in the same round trip. The alias is read at the start of the message too, but
- * the owner may have turned it off, deleted it or changed its address since, and mail has to follow
- * that: the row that comes back here is the one the rest of the forwarding uses.
+ * the alias again, with its recipients, in the same round trip. The alias is read at the start of the
+ * message too, but the owner may have turned it off, deleted it or changed its address since, and mail
+ * has to follow that: what comes back here is what the rest of the forwarding uses.
  */
 async function claim(
 	db: D1Database,
 	messageId: string,
 	aliasAddress: string,
-): Promise<{ id: string; alias: AliasRow | null } | ForwardOutcome> {
+): Promise<{ id: string; alias: AliasRow | null; recipients: AttachedRecipient[] } | ForwardOutcome> {
 	const timestamp = now();
 	const id = newId("fw");
-	const [inserted, current] = await db.batch([
+	const [inserted, current, attached] = await db.batch([
 		db
 			.prepare("INSERT INTO forwards (id, inbound_id, alias_address, status, attempts, created_at, updated_at) VALUES (?, ?, ?, 'processing', 1, ?, ?) ON CONFLICT (inbound_id) DO NOTHING")
 			.bind(id, messageId, aliasAddress, timestamp, timestamp),
 		db.prepare("SELECT * FROM aliases WHERE address = ?").bind(aliasAddress),
+		attachedRecipientsStatement(db, aliasAddress),
 	]);
 	const alias = (current?.results?.[0] as AliasRow | undefined) ?? null;
-	if ((inserted?.meta.changes ?? 0) > 0) return { id, alias };
+	const recipients = (attached?.results ?? []) as AttachedRecipient[];
+	if ((inserted?.meta.changes ?? 0) > 0) return { id, alias, recipients };
 
 	const existing = await db.prepare("SELECT * FROM forwards WHERE inbound_id = ?").bind(messageId).first<ForwardRow>();
 	if (!existing) return { status: 409, result: "busy" };
@@ -131,7 +153,7 @@ async function claim(
 		)
 		.bind(timestamp, existing.id, timestamp - STALE_PROCESSING_SECONDS)
 		.run();
-	if (reclaimed.meta.changes > 0) return { id: existing.id, alias };
+	if (reclaimed.meta.changes > 0) return { id: existing.id, alias, recipients };
 	// Another delivery is working on it; Mailflare retries later and finds it sent.
 	return { status: 409, result: "in progress" };
 }
@@ -329,8 +351,8 @@ export async function handleDirectInbound(message: ForwardableEmailMessage, env:
  */
 export const FREE_PLAN_REWRITE_BYTES = 512 * 1024;
 
-/** The settings and the alias, when the caller has read them already. */
-type Preloaded = { settings: Settings; known: AliasRow | null };
+/** The settings, the alias and the settings of its domain, when the caller has read them already. */
+type Preloaded = { settings: Settings; known: AliasRow | null; domainRow: DomainRow | null };
 
 type ForwardInput = {
 	/** Identifies the delivery, so the same message is forwarded once. */
@@ -366,14 +388,23 @@ type ForwardInput = {
 export function aliasSourceOf(envelopeFrom: string | null | undefined, authResults: string | null, expectCloudflare = false): string {
 	const address = parseBareEmail(envelopeFrom);
 	const domain = address ? domainOf(address) : "";
+	const passed = spfPassedAtCloudflare(domain, authResults);
+	if (passed === null) return expectCloudflare ? "?" : `?${domain}`;
+	return passed ? domain : "?";
+}
+
+/** Whether Cloudflare's SPF check passed for this envelope sender domain. Null: Cloudflare gave no verdict. */
+function spfPassedAtCloudflare(domain: string, authResults: string | null): boolean | null {
 	const [authserv, ...results] = authResultClauses(firstHeaderValue(authResults) ?? "");
-	if (authserv?.split(/\s+/)[0]?.toLowerCase() !== "mx.cloudflare.net") return expectCloudflare ? "?" : `?${domain}`;
-	const passed = results.some((result) => {
-		if (!/^spf\s*=\s*pass\b/i.test(result)) return false;
-		const mailFrom = result.match(/(?:^|\s)smtp\.mailfrom\s*=\s*"?([^\s"]+)/i)?.[1]?.toLowerCase();
-		return !!mailFrom && mailFrom.slice(mailFrom.lastIndexOf("@") + 1) === domain;
-	});
-	return domain && passed ? domain : "?";
+	if (authserv?.split(/\s+/)[0]?.toLowerCase() !== "mx.cloudflare.net") return null;
+	return (
+		!!domain &&
+		results.some((result) => {
+			if (!/^spf\s*=\s*pass\b/i.test(result)) return false;
+			const mailFrom = result.match(/(?:^|\s)smtp\.mailfrom\s*=\s*"?([^\s"]+)/i)?.[1]?.toLowerCase();
+			return !!mailFrom && mailFrom.slice(mailFrom.lastIndexOf("@") + 1) === domain;
+		})
+	);
 }
 
 /** Whether mail has created as many aliases in 24 hours as Settings allow, in all or for this source. */
@@ -391,10 +422,18 @@ async function catchAllBudgetExhausted(db: D1Database, settings: Settings, sourc
 	);
 }
 
-/** The settings and the alias in one D1 round trip. */
+/** All of these in one D1 round trip. */
 async function loadSettingsAndAlias(db: D1Database, aliasAddress: string): Promise<Preloaded> {
-	const [settings, alias] = await db.batch<Record<string, unknown>>([db.prepare("SELECT key, value FROM settings"), db.prepare("SELECT * FROM aliases WHERE address = ?").bind(aliasAddress)]);
-	return { settings: settingsFromRows(settings!.results as { key: string; value: string }[]), known: (alias!.results[0] as AliasRow | undefined) ?? null };
+	const [settings, alias, domains] = await db.batch<Record<string, unknown>>([
+		db.prepare("SELECT key, value FROM settings"),
+		db.prepare("SELECT * FROM aliases WHERE address = ?").bind(aliasAddress),
+		domainRowStatement(db, domainOf(aliasAddress)),
+	]);
+	return {
+		settings: settingsFromRows(settings!.results as { key: string; value: string }[]),
+		known: (alias!.results[0] as AliasRow | undefined) ?? null,
+		domainRow: (domains!.results[0] as DomainRow | undefined) ?? null,
+	};
 }
 
 async function forwardMessage(env: Env, config: AppConfig, input: ForwardInput): Promise<ForwardOutcome> {
@@ -424,7 +463,7 @@ async function forwardMessage(env: Env, config: AppConfig, input: ForwardInput):
 			}
 		}
 	}
-	const domainRow = await getDomainRow(db, aliasDomain);
+	const { domainRow } = loaded;
 	if (domainRow && domainRow.active === 0) {
 		const claimedInactive = await claim(db, input.key, aliasAddress);
 		if (!("id" in claimedInactive)) return claimedInactive;
@@ -486,6 +525,29 @@ async function forwardMessage(env: Env, config: AppConfig, input: ForwardInput):
 	// Accumulated forward metadata flushed in one final D1 write (instead of intermediate UPDATEs).
 	const pendingMeta: Partial<ForwardRow> = {};
 
+	const store = (folder: MailboxFolder, reason: string, reasonDetail: string, raw: ArrayBuffer | Uint8Array | null) =>
+		storeMailboxMessage(env, config, settings, {
+			folder,
+			aliasAddress,
+			forwardId,
+			fromAddress: parsedEmail?.from?.address ?? event.from ?? "",
+			fromName: parsedEmail?.from?.name ?? null,
+			toAddress: aliasAddress,
+			subject: parsedEmail?.subject ?? input.headers?.get("Subject") ?? undefined,
+			reason,
+			reasonDetail,
+			raw,
+			parsed: parsedEmail,
+		});
+	/**
+	 * Keeps a message whose place is the built-in mailbox. There is no other copy, so when it cannot be
+	 * kept this throws, and the sending server tries again.
+	 */
+	const keepLocally = async (): Promise<{ id: string; note: string | null }> => {
+		const stored = await store("INBOX", "local_mailbox", "stored in built-in mailbox", (await loadOnce()).raw);
+		if (!stored) throw new Error("not stored: the built-in mailbox is turned off");
+		return { id: stored.id, note: stored.storage_kind === "headers_only" ? "stored in the built-in mailbox with its headers only: too large, or no room left" : null };
+	};
 	const archive = async (
 		folder: MailboxFolder,
 		reason: string,
@@ -503,19 +565,7 @@ async function forwardMessage(env: Env, config: AppConfig, input: ForwardInput):
 					rawData = null;
 				}
 			}
-			const storedMsg = await storeMailboxMessage(env, config, settings, {
-				folder,
-				aliasAddress,
-				forwardId,
-				fromAddress: parsedEmail?.from?.address ?? event.from ?? "",
-				fromName: parsedEmail?.from?.name ?? null,
-				toAddress: aliasAddress,
-				subject: parsedEmail?.subject ?? input.headers?.get("Subject") ?? undefined,
-				reason,
-				reasonDetail,
-				raw: rawData,
-				parsed: parsedEmail,
-			});
+			const storedMsg = await store(folder, reason, reasonDetail, rawData);
 			if (storedMsg) {
 				if (!deferForwardLink) {
 					await db.prepare("UPDATE forwards SET mailbox_message_id = ? WHERE id = ?").bind(storedMsg.id, forwardId).run();
@@ -557,7 +607,7 @@ async function forwardMessage(env: Env, config: AppConfig, input: ForwardInput):
 		let stored: StoredMessage | null = passThrough ? null : await loadOnce();
 		// No address of its own: the alias follows its domain's default, or the account default.
 		const alias = await ensureAlias(db, aliasAddress, stored?.mailboxId ?? "", { forwardEnabled: settings.autoForwardNewAliases, autoSource: aliasSource }, current);
-		const aliasTargets = (await effectiveAliasDestinations(db, alias, settings, domainRow?.default_recipient)).filter(
+		const aliasTargets = (await effectiveAliasDestinations(db, alias, settings, domainRow?.default_recipient, claimed.recipients)).filter(
 			(addr) => addr === LOCAL_MAILBOX_ADDRESS || !isOwnAddress(addr, [...settings.aliasDomains, aliasDomain]),
 		);
 		const destination = aliasTargets[0] ?? "";
@@ -603,6 +653,7 @@ async function forwardMessage(env: Env, config: AppConfig, input: ForwardInput):
 				sender: primarySender,
 				senders,
 				envelopeSender,
+				envelopeVerified: !!envelopeSender && spfPassedAtCloudflare(domainOf(envelopeSender), head === null ? null : firstAuthenticationResults(head)) === true,
 				displayFrom: rawFromEntries[0]?.name ?? null,
 				spoofed: passSpoofed,
 				subject: ruleSubject,
@@ -625,12 +676,12 @@ async function forwardMessage(env: Env, config: AppConfig, input: ForwardInput):
 			lastRecipientEmail = target;
 			if (rules.storeInMailbox || target === LOCAL_MAILBOX_ADDRESS) {
 				const contact = await ensureContact(db, aliasAddress, primarySender, null, settings.includeSenderInReverseAlias);
-				const archivedId = await archive("INBOX", "local_mailbox", "stored in built-in mailbox", undefined, true);
+				const kept = await keepLocally();
 				const sentAt = now();
 				await db.batch([
 					db
-						.prepare("UPDATE forwards SET status = 'sent', contact_id = ?, recipient_email = ?, mailbox_message_id = COALESCE(?, mailbox_message_id), updated_at = ? WHERE id = ?")
-						.bind(contact.id, LOCAL_MAILBOX_ADDRESS, archivedId, sentAt, forwardId),
+						.prepare("UPDATE forwards SET status = 'sent', error = ?, contact_id = ?, recipient_email = ?, mailbox_message_id = ?, updated_at = ? WHERE id = ?")
+						.bind(kept.note, contact.id, LOCAL_MAILBOX_ADDRESS, kept.id, sentAt, forwardId),
 					db.prepare("UPDATE aliases SET last_used_at = ? WHERE address = ?").bind(sentAt, aliasAddress),
 					db.prepare("UPDATE contacts SET forward_count = forward_count + 1, last_forward_at = ? WHERE id = ?").bind(sentAt, contact.id),
 				]);
@@ -697,7 +748,7 @@ async function forwardMessage(env: Env, config: AppConfig, input: ForwardInput):
 		// already ended within 64 KiB (headerBlock !== null), reuse it instead of scanning raw twice;
 		// otherwise fall back to fullHeaderSection so oversized headers cannot disguise PGP/MIME.
 		const pgp = pgpKind(headerBlock ?? fullHeaderSection(stored!.raw));
-		const kept = pgp ? topEntity(stored!.raw) : null;
+		let kept = pgp ? topEntity(stored!.raw) : null;
 		// Without the entity there is nothing to keep, and rebuilding PGP/MIME would hand the owner
 		// something their app cannot open. Refuse instead of sending a broken message.
 		if (pgp && !kept) return await skip("unreadable PGP/MIME message");
@@ -713,6 +764,7 @@ async function forwardMessage(env: Env, config: AppConfig, input: ForwardInput):
 			stored = null;
 		}
 		if (headerValue(email, LOOP_HEADER)) return await skip("already forwarded by this Worker", "other");
+		if (pgp && !mustKeep(email, pgp)) kept = null;
 
 		// The parsed From address must itself be one plain address. One that is not (a quoted
 		// local part hiding another address, or multiple From addresses/headers) is not trusted:
@@ -731,23 +783,15 @@ async function forwardMessage(env: Env, config: AppConfig, input: ForwardInput):
 		// Filters run before a contact is made, so a blocked sender gets no reverse alias. The
 		// envelope sender is checked too: the From header alone is the sender's to choose.
 		const envelopeSender = parseBareEmail(event.from);
-		const blockedSender = await matchBlocklistAny(
-			db,
-			[senderEmail, envelopeSender].filter((value): value is string => !!value),
-		);
-		if (blockedSender) return await skip(`blocklist: ${blockedSender.value}`, "blocked_sender");
-		if (envelopeSender && envelopeSender !== senderEmail) {
-			const blockedEnvelope = await db
-				.prepare("SELECT 1 FROM contacts WHERE alias_address = ? AND email = ? AND blocked = 1")
-				.bind(aliasAddress, envelopeSender)
-				.first();
-			if (blockedEnvelope) return await skip("sender is blocked", "blocked_sender");
-		}
+		const blocked = await matchBlockedSenders(db, aliasAddress, senderEmail, envelopeSender);
+		if (blocked.blocklist) return await skip(`blocklist: ${blocked.blocklist.value}`, "blocked_sender");
+		if (blocked.contact) return await skip("sender is blocked", "blocked_sender");
 		if (alias.forward_mode === "no_promotions" && isPromotional(email.headers)) return await skip("promotional mail is blocked for this alias", "promotions");
 		if (email.attachments.length > MAX_ATTACHMENTS) return await skip(`${email.attachments.length} attachments (at most ${MAX_ATTACHMENTS})`, "other");
 
-		// A display name from a message that failed DMARC is not trusted to rename a contact.
-		const senderName = spoofed ? null : email.from?.name?.replace(/[\u0000-\u001f\u007f]+/g, " ").trim().slice(0, MAX_NAME_LENGTH) || null;
+		// A display name from a message that failed DMARC is not trusted to rename a contact, but rules see it.
+		const writtenName = email.from?.name?.replace(/[\u0000-\u001f\u007f]+/g, " ").trim().slice(0, MAX_NAME_LENGTH) || null;
+		const senderName = spoofed ? null : writtenName;
 		const contact = await ensureContact(db, aliasAddress, senderEmail, senderName, settings.includeSenderInReverseAlias);
 		pendingMeta.contact_id = contact.id;
 		if (contact.blocked) return await skip("sender is blocked", "blocked_sender");
@@ -757,7 +801,9 @@ async function forwardMessage(env: Env, config: AppConfig, input: ForwardInput):
 			sender: senderEmail,
 			senders: ruleSenders,
 			envelopeSender,
-			displayFrom: senderName,
+			// Only the header Email Routing put there says so; mail from Mailflare has no such verdict here.
+			envelopeVerified: !!input.head && !!envelopeSender && headerBlock !== null && spfPassedAtCloudflare(domainOf(envelopeSender), firstAuthenticationResults(headerBlock)) === true,
+			displayFrom: writtenName,
 			spoofed,
 			subject: email.subject ?? "",
 			alias: aliasAddress,
@@ -782,24 +828,25 @@ async function forwardMessage(env: Env, config: AppConfig, input: ForwardInput):
 				? [contact.destination]
 				: aliasTargets;
 		if (rules.storeInMailbox || (targetList.length === 1 && targetList[0] === LOCAL_MAILBOX_ADDRESS)) {
-			const archivedId = await archive("INBOX", "local_mailbox", "stored in built-in mailbox", undefined, true);
+			const local = await keepLocally();
 			const sentAt = now();
 			await db.batch([
 				db
 					.prepare(
 						`UPDATE forwards
-						 SET status = 'sent', original_message_id = ?, original_unsubscribe = ?, original_unsubscribe_post = ?,
-						     subject = ?, contact_id = ?, recipient_email = ?, mailbox_message_id = COALESCE(?, mailbox_message_id), updated_at = ?
+						 SET status = 'sent', error = ?, original_message_id = ?, original_unsubscribe = ?, original_unsubscribe_post = ?,
+						     subject = ?, contact_id = ?, recipient_email = ?, mailbox_message_id = ?, updated_at = ?
 						 WHERE id = ?`,
 					)
 					.bind(
+						local.note,
 						pendingMeta.original_message_id ?? null,
 						pendingMeta.original_unsubscribe ?? null,
 						pendingMeta.original_unsubscribe_post ?? 0,
 						pendingMeta.subject ?? null,
 						contact.id,
 						LOCAL_MAILBOX_ADDRESS,
-						archivedId,
+						local.id,
 						sentAt,
 						forwardId,
 					),
@@ -829,7 +876,6 @@ async function forwardMessage(env: Env, config: AppConfig, input: ForwardInput):
 		await loadLocale(settings.language);
 		const sign = (purpose: string, payload: string) => signToken(config.signingSecret, purpose, payload, LINK_TTL_SECONDS);
 		const warnInBanner = spoofed && (settings.spamWarningBehaviour === "both" || settings.spamWarningBehaviour === "banner");
-		const warnInSubject = spoofed && (settings.spamWarningBehaviour === "both" || settings.spamWarningBehaviour === "subject");
 		const effectiveBannerLocation =
 			rules.bannerLocation === "off" && warnInBanner
 				? settings.bannerLocation === "off"
@@ -847,6 +893,10 @@ async function forwardMessage(env: Env, config: AppConfig, input: ForwardInput):
 						spoofWarning: warnInBanner,
 					}
 				: null;
+		// The owner wants the attachments gone, and they are part of what is signed.
+		if (rules.removeAttachments && pgp === "signed") kept = null;
+		// Where the banner cannot go (it is off, or the message is kept as it came), its warning is in the subject.
+		const warnInSubject = spoofed && (settings.spamWarningBehaviour === "both" || settings.spamWarningBehaviour === "subject" || (warnInBanner && (!banner || !!kept)));
 		// A kept body is sent as it came: no banner and no tracker removal can go into it.
 		const needsRebuilt = !kept || (pgp === "signed" && activeTargets.some((t) => t.policy.removePgpSignatures));
 		const body: { html?: string; text?: string; trackersRemoved: number } = needsRebuilt
@@ -860,27 +910,27 @@ async function forwardMessage(env: Env, config: AppConfig, input: ForwardInput):
 		// A calendar client answers an invitation straight to its ORGANIZER, from the owner's real
 		// mailbox. Each organizer becomes a reverse alias, so the answer comes back through here
 		// like a reply (which puts the alias in place of the owner's address).
+		// Only the first few get one of their own, and none that is blocked: the answer to any other goes
+		// to the sender of the message.
 		const calendarReplacements: Replacement[] = [];
+		const ownOrganizer = (organizer: string) =>
+			organizer === normalizeEmail(destination) ||
+			activeTargets.some((t) => organizer === normalizeEmail(t.email)) ||
+			isOwnAddress(organizer, [...settings.aliasDomains, aliasDomain]) ||
+			isReverseDomainOf(domainOf(organizer), settings.aliasDomains);
 		if (needsRebuilt) {
-			for (const [index, attachment] of email.attachments.entries()) {
+			const organizers = email.attachments.flatMap((attachment, index) => {
 				const { filename, type } = cleanAttachment(attachment, index);
-				if (carriesAddresses(type, filename) !== "calendar") continue;
-				for (const organizer of calendarOrganizers(attachment.content as ArrayBuffer).slice(0, 3)) {
-					if (calendarReplacements.length >= 5 || calendarReplacements.some((r) => r.from === organizer)) continue;
-					if (
-						organizer === normalizeEmail(destination) ||
-						activeTargets.some((t) => organizer === normalizeEmail(t.email)) ||
-						isOwnAddress(organizer, [...settings.aliasDomains, aliasDomain]) ||
-						isReverseDomainOf(domainOf(organizer), settings.aliasDomains) ||
-						(await matchBlocklist(db, organizer))
-					) {
-						continue;
-					}
-					const organizerContact = organizer === contact.email ? contact : await ensureContact(db, aliasAddress, organizer, null, settings.includeSenderInReverseAlias);
-					calendarReplacements.push({ from: organizer, to: reverseAddressOf(organizerContact.reverse_local, reverseDomain) });
-				}
+				return carriesAddresses(type, filename) === "calendar" ? calendarOrganizers(attachment.content as ArrayBuffer) : [];
+			});
+			for (const organizer of [...new Set(organizers)].filter((address) => !ownOrganizer(address)).slice(0, MAX_ORGANIZERS)) {
+				if (await matchBlocklist(db, organizer)) continue;
+				const organizerContact = organizer === contact.email ? contact : await ensureContact(db, aliasAddress, organizer, null, settings.includeSenderInReverseAlias);
+				calendarReplacements.push({ from: organizer, to: reverseAddressOf(organizerContact.reverse_local, reverseDomain) });
 			}
 		}
+		const answerTo = (organizer: string | null) =>
+			organizer && ownOrganizer(organizer) ? null : (calendarReplacements.find((replacement) => replacement.from === organizer)?.to ?? reverseAddress);
 		const displayName = rules.displayFrom ? sanitizeDisplayName(rules.displayFrom) : formatSenderName(settings.senderFormat, contact.name, contact.email);
 		const headers: Record<string, string> = {
 			[LOOP_HEADER]: aliasAddress,
@@ -945,7 +995,7 @@ async function forwardMessage(env: Env, config: AppConfig, input: ForwardInput):
 					const { filename, type, contentId } = cleanAttachment(attachment, index);
 					const content =
 						carriesAddresses(type, filename) === "calendar"
-							? rewriteAttachment(attachment.content as ArrayBuffer, "calendar", calendarReplacements)
+							? rewriteOrganizers(rewriteAttachment(attachment.content as ArrayBuffer, "calendar", calendarReplacements), answerTo)
 							: (attachment.content as ArrayBuffer);
 					return (attachment.disposition === "inline" || attachment.related) && contentId
 						? { disposition: "inline" as const, contentId, filename, type, content }
@@ -982,6 +1032,7 @@ async function forwardMessage(env: Env, config: AppConfig, input: ForwardInput):
 						true,
 					)
 				: null;
+		if (alsoStoreLocal && !archivedId) partialFailures.push("the built-in mailbox");
 		const result = firstResult ?? {};
 		if (partialFailures.length) console.error("Forwarded to some recipients only", event.messageId, partialFailures.join("; "));
 
@@ -1054,13 +1105,14 @@ export async function resendMailboxMessage(env: Env, config: AppConfig, messageI
 	if (msg.folder === "Sent") return { ok: false, detail: "A sent copy cannot be resent." };
 	const raw = await readMailboxRaw(env, config, msg);
 	if (!raw) return { ok: false, detail: "No raw message copy is stored for this entry." };
-	const rawCopy = raw.slice().buffer as ArrayBuffer;
+	// Copied only when it is a part of a larger buffer: it can be 25 MB.
+	const rawBuffer = (raw.byteLength === raw.buffer.byteLength ? raw.buffer : raw.slice().buffer) as ArrayBuffer;
 	const outcome = await forwardMessage(env, config, {
 		key: `resend:${msg.id}:${now()}:${crypto.randomUUID().slice(0, 8)}`,
 		aliasAddress: msg.alias_address,
 		envelopeFrom: msg.from_address || undefined,
 		origin: config.siteOrigin,
-		load: async () => ({ mailboxId: "", raw: rawCopy }),
+		load: async () => ({ mailboxId: "", raw: rawBuffer }),
 		size: raw.byteLength,
 	});
 	if (outcome.status === 200 && (outcome.result === "forwarded" || outcome.result === "stored in mailbox" || outcome.result === "passed through")) {

@@ -4,7 +4,7 @@
  * catch-all (or Mailflare's, when Mailflare is used); one created here receives mail at once,
  * which is why new aliases may only use those domains.
  */
-import { now, type AliasRow, type ContactRow } from "../db";
+import { now, setDestinationStatements, type AliasRow, type ContactRow } from "../db";
 import { isOwnAddress } from "../domains";
 import { cleanDisplayName, MAX_NOTE_LENGTH, normalizeEmail } from "../format";
 import type { AliasSeparator, RandomAliasFormat, Settings } from "../settings";
@@ -311,7 +311,9 @@ export async function listKnownDestinationEmails(db: D1Database, settings: Setti
 			 UNION
 			 SELECT DISTINCT destination AS email FROM aliases WHERE deleted_at IS NULL AND destination IS NOT NULL AND destination != ''
 			 UNION
-			 SELECT DISTINCT ar.recipient_email AS email FROM alias_recipients ar JOIN aliases a ON a.address = ar.alias_address WHERE a.deleted_at IS NULL`,
+			 SELECT DISTINCT ar.recipient_email AS email FROM alias_recipients ar JOIN aliases a ON a.address = ar.alias_address WHERE a.deleted_at IS NULL
+			 UNION
+			 SELECT default_recipient AS email FROM domains WHERE default_recipient IS NOT NULL AND default_recipient != ''`,
 		)
 		.all<{ email: string }>();
 	const emails = new Set<string>();
@@ -458,10 +460,13 @@ export async function createAlias(db: D1Database, settings: Settings, input: Cre
 	const timestamp = now();
 	if (existing && (!existing.deleted_at || input.allowRestore === false)) throw new ClientError(409, "This alias already exists.");
 	if (existing) {
-		await db
-			.prepare("UPDATE aliases SET deleted_at = NULL, forward_mode = 'all', forward_enabled = 1, note = ?, name = ?, destination = ?, attached_recipients_only = ?, updated_at = ? WHERE address = ?")
-			.bind(note, name, input.destination ?? null, attachedOnly, timestamp, address)
-			.run();
+		// Nothing of the old one decides where mail goes: recipients attached to it would come before the destination.
+		await db.batch([
+			db.prepare("DELETE FROM alias_recipients WHERE alias_address = ?").bind(address),
+			db
+				.prepare("UPDATE aliases SET deleted_at = NULL, forward_mode = 'all', forward_enabled = 1, note = ?, name = ?, destination = ?, attached_recipients_only = ?, updated_at = ? WHERE address = ?")
+				.bind(note, name, input.destination ?? null, attachedOnly, timestamp, address),
+		]);
 	} else {
 		// Replies need a Mailflare mailbox; until the alias first receives mail, borrow the one of
 		// another alias on the same domain. The webhook corrects it on the first message.
@@ -542,15 +547,12 @@ export async function updateAliases(
 		sets.push(fields.enabled ? "forward_mode = CASE WHEN forward_mode = 'none' THEN 'all' ELSE forward_mode END" : "forward_mode = 'none'");
 		sets.push("forward_enabled = ?"), params.push(fields.enabled ? 1 : 0);
 	}
-	if (fields.destination !== undefined) sets.push("destination = ?"), params.push(fields.destination);
-	if (!sets.length) return;
-	sets.push("updated_at = ?"), params.push(now());
+	const { destination } = fields;
+	if (!sets.length && destination === undefined) return;
+	const ts = now();
+	sets.push("updated_at = ?"), params.push(ts);
 	const sql = `UPDATE aliases SET ${sets.join(", ")} WHERE address = ? AND deleted_at IS NULL`;
-	if (addresses.length === 1) {
-		await db.prepare(sql).bind(...params, addresses[0]).run();
-		return;
-	}
-	const statements = addresses.map((address) => db.prepare(sql).bind(...params, address));
+	const statements = addresses.flatMap((address) => [db.prepare(sql).bind(...params, address), ...(destination === undefined ? [] : setDestinationStatements(db, address, destination, ts))]);
 	for (let i = 0; i < statements.length; i += 100) await db.batch(statements.slice(i, i + 100));
 }
 
@@ -587,7 +589,7 @@ export async function restoreAliases(db: D1Database, addresses: string[]): Promi
 }
 
 /**
- * Statements that remove a deleted alias and everything recorded about it: its contacts,
+ * Statements that remove a deleted alias and everything recorded about it: its contacts, labels,
  * forwards (subjects, unsubscribe links) and other activity. The alias row goes last, and
  * nothing is removed unless the alias is deleted.
  */
@@ -598,6 +600,7 @@ export function forgetStatements(db: D1Database, address: string): D1PreparedSta
 		db.prepare(`DELETE FROM events WHERE alias_address = ? AND ${ifDeleted}`).bind(address, address),
 		db.prepare(`DELETE FROM contacts WHERE alias_address = ? AND ${ifDeleted}`).bind(address, address),
 		db.prepare(`DELETE FROM wkd_keys WHERE alias_address = ? AND ${ifDeleted}`).bind(address, address),
+		db.prepare(`DELETE FROM alias_labels WHERE alias_address = ? AND ${ifDeleted}`).bind(address, address),
 		db.prepare("DELETE FROM aliases WHERE address = ? AND deleted_at IS NOT NULL").bind(address),
 	];
 }
@@ -607,12 +610,12 @@ export async function forgetAlias(db: D1Database, address: string): Promise<void
 	await forgetAliases(db, [address]);
 }
 
-/** Batch-forgets aliases, keeping each alias's 6 statements atomic in the same batch (16 aliases = 96 statements). */
+/** Batch-forgets aliases, keeping each alias's 7 statements atomic in the same batch (14 aliases = 98 statements). */
 export async function forgetAliases(db: D1Database, addresses: string[]): Promise<void> {
 	if (!addresses.length) return;
 	const ts = now();
-	for (let i = 0; i < addresses.length; i += 16) {
-		const chunk = addresses.slice(i, i + 16);
+	for (let i = 0; i < addresses.length; i += 14) {
+		const chunk = addresses.slice(i, i + 14);
 		await db.batch(chunk.flatMap((address) => [db.prepare("UPDATE aliases SET deleted_at = COALESCE(deleted_at, ?) WHERE address = ?").bind(ts, address), ...forgetStatements(db, address)]));
 	}
 }
