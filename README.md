@@ -65,7 +65,7 @@ Give every site its own address on your domains. aliasflare forwards their mail 
 - **Export your aliases** as CSV, labels and deleted aliases included. The import reads the file back, so it doubles as a backup.
 
 **Dashboard**
-- **Passkey sign-in**, with no password.
+- **Passkey sign-in**, with no password, and an optional recovery code (off by default).
 - **Cloudflare set up from the dashboard.** With an API token, one button sets up every alias domain: catch-all, reverse-alias domain, routing rule and Email Sending.
 - **35 languages**, right to left where needed, in light and dark mode, on phones and desktops.
 - **Installs as an app** from the browser (Chrome, Edge, Safari's Add to Home Screen or Dock), with its own window and icon.
@@ -275,8 +275,10 @@ Found a vulnerability? Please report it privately as described in [SECURITY.md](
 - **Links in forwarded mail** (unsubscribe, block, disable) are signed, work once and expire after 90 days. `GET` only shows a confirmation. Replies never carry the banner or these links to the correspondent.
 - **App API keys** are random 238-bit values; only their SHA-256 hash is stored. Both client APIs are off by default and rate limited.
 - **Secrets.** The Cloudflare token is never stored. The optional Mailflare API key and webhook secret are stored in D1 unless set as secrets.
-- **Passkeys belong to an address.** A passkey works only on the hostname it was added on. To move the dashboard to another domain, keep the old address working (it still takes your passkeys) or reset the passkeys as below and register new ones on the new address.
-- **Lost all your passkeys?** In the Cloudflare dashboard, open **Storage & databases → D1 → aliasflare → Console** and run `DELETE FROM passkeys`, or run `npx wrangler d1 execute aliasflare --remote --command "DELETE FROM passkeys"`. Then open the dashboard and register again with a new setup code. A session needs its passkey to exist, so this also ends every session those passkeys had.
+- **Recovery code** (optional, off by default). Turned on under **Passkeys**, it registers a new passkey when all others are lost. It is a random 140-bit code, shown once; only its SHA-256 hash is stored. It cannot sign in by itself: using it registers a new passkey, removes all earlier ones, signs out every device and ends the code, in one step. The use is recorded in Activity and mailed to the default forwarding address, without any link. Making, replacing or turning off the code asks for the passkey again. Anyone who has the code can take over the dashboard, so keep it offline, away from the password manager that holds your passkeys.
+- **Replace all passkeys**, under **Passkeys**, does the same from a signed-in session after confirming a current passkey. API keys and mail passwords keep working after either one unless you tick the box to revoke them.
+- **Passkeys belong to an address.** A passkey works only on the hostname it was added on. To move the dashboard to another domain, keep the old address working (it still takes your passkeys), use the recovery code on the new address, or reset the passkeys as below.
+- **Lost all your passkeys, and no recovery code?** In the Cloudflare dashboard, open **Storage & databases → D1 → aliasflare → Console** and run `DELETE FROM passkeys`, or run `npx wrangler d1 execute aliasflare --remote --command "DELETE FROM passkeys"`. Then open the dashboard and register again with a new setup code. A session needs its passkey to exist, so this also ends every session those passkeys had.
 
 ## Limitations
 

@@ -85,7 +85,10 @@ import {
 	registrationOptions,
 	relyingParty,
 	renamePasskey,
+	replaceAllPasskeys,
+	type ReplaceAuthority,
 } from "./passkeys";
+import { checkRecoveryCode, endRecoveryCode, mailRecoveryNotice, makeRecoveryCode, recordSecurityEvent, recoveryState, turnOffRecovery } from "./recovery";
 import { deviceLabel, listSessions, sessionHandle } from "./sessions";
 import { handleReverseAliasMail } from "./reply";
 import { createLabel, deleteLabel, LabelError, labelsOf, listLabels, MAX_LABELS, setAliasLabels, toggleAliasLabels, updateLabel } from "./labels";
@@ -109,6 +112,7 @@ import {
 	messagePage,
 	onboardingPage,
 	passkeysPage,
+	recoverPage,
 	settingsPage,
 	setupPage,
 	ALIAS_PAGE_SIZES,
@@ -149,7 +153,7 @@ app.use("*", async (c, next) => {
 const MAX_IMPORT_UPLOAD = 5_100_000;
 
 /** Pages that show addresses, codes or one-time links, which no cache should keep. */
-const NO_STORE = /^\/(?:unsubscribe|action|setup|login)(?:\/|$)/;
+const NO_STORE = /^\/(?:unsubscribe|action|setup|login|recover)(?:\/|$)/;
 
 /** Static files: they need neither the configuration (a D1 read) nor a language. */
 const STATIC_PATHS = new Set(["/assets/passkey.js", "/assets/app.js", "/assets/app.css", "/favicon.svg"]);
@@ -609,16 +613,72 @@ app.post("/setup/verify", async (c) => {
 	});
 	if (!passkey) return jsonError(c, "err.registerFailed", 400);
 	await c.env.DB.prepare("DELETE FROM auth_challenges WHERE purpose = 'setup'").run();
+	// Passkeys reset from the Cloudflare account: a recovery code from before must not undo that.
+	await endRecoveryCode(c.env.DB);
 	// The language picked during setup also becomes the language of forwarded-mail banners.
 	await saveSettingKeys(c.env.DB, { language: c.get("t").locale });
 	await startSession(c, passkey.id);
 	return c.json({ ok: true });
 });
 
+type ReplaceBody = { response?: RegistrationResponseJSON; name?: unknown; revoke?: unknown };
+
+/** Puts a newly registered passkey in place of all others and signs in with it, or answers with the error. */
+async function replacePasskeys(c: C, body: ReplaceBody | null, authority: ReplaceAuthority): Promise<Response | null> {
+	if (!body?.response) return jsonError(c, "err.missingResponse", 400);
+	const passkey = await replaceAllPasskeys(
+		c.env.DB,
+		relyingParty(c.req.url),
+		takeChallengeCookie(c),
+		body.response,
+		typeof body.name === "string" ? body.name : "",
+		authority,
+		{ revokeKeys: body.revoke === "1" },
+	).catch((error) => {
+		console.warn("Replacing the passkeys failed:", error instanceof Error ? error.message : error);
+		return null;
+	});
+	if (!passkey) return jsonError(c, "err.registerFailed", 400);
+	await startSession(c, passkey.id);
+	return null;
+}
+
 app.get("/login", async (c) => {
 	if (!(await hasPasskeys(c.env.DB))) return c.redirect("/setup");
 	if (await isSignedIn(c)) return c.redirect("/");
-	return c.html(loginPage(c.get("t")));
+	return c.html(loginPage(c.get("t"), { recovery: (await recoveryState(c.env.DB)).ready }));
+});
+
+// Lost every passkey: the recovery code, when the owner turned it on, registers a new one. The code
+// is asked for in both steps and does nothing else; without one these routes lead back to sign-in.
+app.get("/recover", async (c) => {
+	if (!(await hasPasskeys(c.env.DB))) return c.redirect("/setup");
+	if (await isSignedIn(c)) return c.redirect("/passkeys");
+	if (!(await recoveryState(c.env.DB)).ready) return c.redirect("/login");
+	return c.html(recoverPage(c.get("t")));
+});
+
+app.post("/recover/options", async (c) => {
+	if (!sameOrigin(c)) return jsonError(c, "err.crossSite", 403);
+	if (await rateLimited(c)) return jsonError(c, "err.rateLimited", 429);
+	const body = await readJson<{ code?: unknown }>(c);
+	if (!(await checkRecoveryCode(c.env.DB, body?.code))) return jsonError(c, "err.badRecovery", 401);
+	const { options, challengeId } = await registrationOptions(c.env.DB, relyingParty(c.req.url), "recover");
+	setChallengeCookie(c, challengeId);
+	return c.json({ options });
+});
+
+app.post("/recover/verify", async (c) => {
+	if (!sameOrigin(c)) return jsonError(c, "err.crossSite", 403);
+	if (await rateLimited(c)) return jsonError(c, "err.rateLimited", 429);
+	const body = await readJson<ReplaceBody & { code?: unknown }>(c);
+	const recoveryHash = await checkRecoveryCode(c.env.DB, body?.code);
+	if (!recoveryHash) return jsonError(c, "err.badRecovery", 401);
+	const refused = await replacePasskeys(c, body, { recoveryHash });
+	if (refused) return refused;
+	await recordSecurityEvent(c.env.DB, c.req.raw, "Recovery code used: all passkeys replaced");
+	await mailRecoveryNotice(c.env, c.get("settings") ?? (await loadSettings(c.env.DB)), c.req.raw);
+	return c.json({ ok: true });
 });
 
 app.post("/login/options", async (c) => {
@@ -2084,13 +2144,47 @@ app.post("/mail-passwords/:id/delete", async (c) => {
 	return redirectWithNotice(c, "/api-keys", "notice.keyRevoked");
 });
 
-app.get("/passkeys", async (c) => {
-	const [passkeys, sessions] = await Promise.all([listPasskeys(c.env.DB), listSessions(c.env.DB)]);
+async function renderPasskeys(c: C, extra: { newRecoveryCode?: string } = {}) {
+	const [passkeys, sessions, recovery] = await Promise.all([listPasskeys(c.env.DB), listSessions(c.env.DB), recoveryState(c.env.DB)]);
 	const current = await sessionId(c);
 	const devices = await Promise.all(
 		sessions.map(async (row) => ({ ...row, handle: await sessionHandle(row.id), current: row.id === current, label: deviceLabel(row.user_agent) })),
 	);
-	return c.html(passkeysPage(c.get("t"), { passkeys, devices, host: new URL(c.req.url).hostname, notice: noticeFrom(c) }));
+	return c.html(passkeysPage(c.get("t"), { passkeys, devices, host: new URL(c.req.url).hostname, recovery, notice: noticeFrom(c), ...extra }));
+}
+
+app.get("/passkeys", (c) => renderPasskeys(c));
+
+// Turns the recovery code on, or makes a new one in place of the current one. It is shown on this
+// page only, once.
+app.post("/recovery-code", async (c) => {
+	if (!(await recentlyVerified(c))) return redirectWithNotice(c, "/passkeys", "notice.reauth");
+	const newRecoveryCode = await makeRecoveryCode(c.env.DB);
+	await recordSecurityEvent(c.env.DB, c.req.raw, "New recovery code made");
+	return renderPasskeys(c, { newRecoveryCode });
+});
+
+app.post("/recovery-code/off", async (c) => {
+	if (!(await recentlyVerified(c))) return redirectWithNotice(c, "/passkeys", "notice.reauth");
+	await turnOffRecovery(c.env.DB);
+	await recordSecurityEvent(c.env.DB, c.req.raw, "Recovery code turned off");
+	return redirectWithNotice(c, "/passkeys", "notice.recoveryOff");
+});
+
+app.post("/passkeys/replace/options", async (c) => {
+	if (!(await recentlyVerified(c))) return jsonError(c, "err.reauth", 403);
+	const { options, challengeId } = await registrationOptions(c.env.DB, relyingParty(c.req.url), "replace");
+	setChallengeCookie(c, challengeId);
+	return c.json({ options });
+});
+
+app.post("/passkeys/replace/verify", async (c) => {
+	const id = await sessionId(c);
+	if (!id || !(await recentlyVerified(c))) return jsonError(c, "err.reauth", 403);
+	const refused = await replacePasskeys(c, await readJson<ReplaceBody>(c), { sessionId: id });
+	if (refused) return refused;
+	await recordSecurityEvent(c.env.DB, c.req.raw, "All passkeys replaced");
+	return c.json({ ok: true });
 });
 
 // Confirming the passkey again, inside a session. With a confirmation from the last few minutes
