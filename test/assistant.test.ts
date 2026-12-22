@@ -1,9 +1,10 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { expiredChatStatements } from "../src/ai/agent";
-import { anthropicBody, DEFAULT_CLOUDFLARE_MODEL, effectiveBaseUrl, openAiBody, parseAnthropic, parseOpenAi, type AiOptions, type ChatMessage } from "../src/ai/provider";
-import { SETTING_SPECS, settingChanges, type SettingKey } from "../src/ai/settings-spec";
-import { loadConfig, redirectsStoredKey, saveConfig } from "../src/config";
+import { decide, expiredChatStatements } from "../src/ai/agent";
+import { anthropicBody, DEFAULT_CLOUDFLARE_MODEL, effectiveBaseUrl, errorDetail, openAiBody, parseAnthropic, parseOpenAi, type AiOptions, type ChatMessage } from "../src/ai/provider";
+import { SETTING_SPECS, settingChanges, settingsProblem, type SettingKey } from "../src/ai/settings-spec";
+import { ConfigError, loadConfig, redirectsStoredKey, saveConfig } from "../src/config";
 import { now } from "../src/db";
+import { translator } from "../src/i18n";
 import { app } from "../src/index";
 import { cleanPrefix } from "../src/compat/aliases";
 import { findModels } from "../src/ai/models";
@@ -275,7 +276,58 @@ describe("approving changes", () => {
 		const card = (await turn(env, cookie, "go"))[1]!;
 		expect(card.fields.map((field) => [field.key, field.sensitive])).toEqual([["mailboxRetentionDays", true], ["removeTrackers", undefined]]);
 		expect((await answer(env, cookie, card.id, { approve: true })).status).toBe(403);
-		for (const key of ["mailboxQuotaMb", "mailboxQuotaPolicy", "pop3DeleteAction"] as const) expect(SETTING_SPECS[key].sensitive).toBe(true);
+		for (const key of [
+			"mailboxQuotaMb",
+			"mailboxQuotaPolicy",
+			"pop3DeleteAction",
+			"forwardMethod",
+			"reverseAliasReplacement",
+			"unsubscribeBehavior",
+			"unsubscribeFallback",
+			"spamWarningBehaviour",
+			"storeSkippedUnknownAlias",
+			"mailboxStorageBackend",
+			"pop3Folders",
+		] as const) {
+			expect(SETTING_SPECS[key].sensitive, key).toBe(true);
+		}
+	});
+
+	it("re-reads settings in decide() so a stale request snapshot cannot overwrite concurrent changes", async () => {
+		const ai = fakeAi(proposeSettings({ webhooksPerMinute: 60 }));
+		const { env, cookie } = await setup(ai);
+		const staleSettings = await loadSettings(env.DB);
+		const card = (await turn(env, cookie, "go"))[1]!;
+		await saveSettingKeys(env.DB, { webhooksPerMinute: 7 });
+		const decision = await decide({ env, config: await loadConfig(env), settings: staleSettings }, translator("en"), card.id, { approve: true }, async () => true);
+		expect(decision).toMatchObject({ action: { status: "failed" }, message: expect.stringContaining("Nothing was changed") });
+		expect((await loadSettings(env.DB)).webhooksPerMinute).toBe(7);
+	});
+
+	it("enforces per-domain unsubscribe rules in settingsProblem", () => {
+		const withDomainRule = normalizeSettings({
+			...DEFAULT_SETTINGS,
+			aliasDomains: ["a.test"],
+			unsubscribeRedirect: "unsub@home.test",
+			unsubscribeDomains: { "a.test": { behavior: "redirect_contact", redirect: "box@other.test" } },
+		});
+		expect(settingsProblem({ ...withDomainRule, aliasDomains: ["a.test", "other.test"] })).toEqual({ key: "notice.destinationOnReverse" });
+		const relyingOnGeneral = normalizeSettings({
+			...DEFAULT_SETTINGS,
+			aliasDomains: ["a.test"],
+			unsubscribeRedirect: "unsub@home.test",
+			unsubscribeDomains: { "a.test": { behavior: "redirect_contact", redirect: "" } },
+		});
+		expect(settingsProblem({ ...relyingOnGeneral, unsubscribeRedirect: "" })).toEqual({ key: "notice.unsubRedirectMissing" });
+	});
+
+	it("rejects malformed turn payloads and Unicode case-expanding LIKE searches", async () => {
+		const ai = fakeAi({ calls: [{ name: "list_activity", args: { search: "\u0130".repeat(17) } }] }, { text: "ok" });
+		const { env, cookie } = await setup(ai);
+		expect((await postJson(env, "/assistant/turn", cookie, [])).status).toBe(400);
+		expect((await postJson(env, "/assistant/turn", cookie, { message: 123 })).status).toBe(400);
+		expect((await turn(env, cookie, "go"))[0]).toEqual({ type: "text", text: "ok" });
+		expect(sentTo(ai, 1).at(-1)).toMatchObject({ role: "tool", content: expect.stringContaining("at most 48 bytes") });
 	});
 
 	it("withdraws open proposals even when the conversation has become too long, and says so", async () => {
@@ -402,7 +454,40 @@ describe("providers", () => {
 		expect(fetched.mock.calls[1]![1]!.headers).toMatchObject({ "x-api-key": "sk-secret", "anthropic-version": "2023-06-01" });
 		await saveConfig(env.DB, { aiBaseUrl: "https://127.0.0.1" });
 		expect((await turn(env, cookie, "hi"))[0]!.message).toContain("public https");
+		await saveConfig(env.DB, { aiBaseUrl: "not-a-url" });
+		expect((await turn(env, cookie, "hi"))[0]!.message).toContain("public https");
+		await saveConfig(env.DB, { aiBaseUrl: "https://llm.vendor.com/v1#frag" });
+		expect((await turn(env, cookie, "hi"))[0]!.message).toContain("public https");
 		expect(fetched).toHaveBeenCalledTimes(2);
+		expect(errorDetail("err\u202e sk-secret \u2066", "sk-secret")).toBe("err …");
+	});
+
+	it("validates AI environment overrides and blocks self-host URLs on test and models", async () => {
+		const db = testDb();
+		const baseEnv = { DB: db, SIGNING_SECRET: TEST_SECRET } as unknown as Env;
+		await expect(loadConfig({ ...baseEnv, AI_BASE_URL: "http://llm.vendor.com/v1" })).rejects.toThrow(ConfigError);
+		await expect(loadConfig({ ...baseEnv, AI_BASE_URL: "https://llm.vendor.com/v1?x=1" })).rejects.toThrow(ConfigError);
+		await expect(loadConfig({ ...baseEnv, AI_BASE_URL: "https://llm.vendor.com/v1#frag" })).rejects.toThrow(ConfigError);
+		await expect(loadConfig({ ...baseEnv, AI_MODEL: "bad model\u202e" })).rejects.toThrow(ConfigError);
+		await expect(loadConfig({ ...baseEnv, AI_GATEWAY: "../bad" })).rejects.toThrow(ConfigError);
+		const fetched = vi.fn();
+		vi.stubGlobal("fetch", fetched);
+		await expect(findModels(options({ baseUrl: "not-a-url" }), [])).rejects.toThrow("public https");
+		await expect(findModels(options({ baseUrl: "https://127.0.0.1/v1" }), [])).rejects.toThrow("public https");
+		await expect(findModels(options({ baseUrl: "https://llm.vendor.com/v1?x=1" }), [])).rejects.toThrow("public https");
+		// Even when PUBLIC_URL points elsewhere, the current request host is blocked as a self-loop target.
+		const cookie = await signIn(db, TEST_SECRET);
+		await saveConfig(db, { publicUrl: "https://public.vendor.com", aiProvider: "openai", aiBaseUrl: "https://alt.vendor.com/v1", aiApiKey: "sk-secret", aiModel: "m1" });
+		const altTest = await app.fetch(
+			new Request("https://alt.vendor.com/settings/ai/test", {
+				method: "POST",
+				headers: { Cookie: cookie, Origin: "https://alt.vendor.com", "Content-Type": "application/x-www-form-urlencoded" },
+				body: "",
+			}),
+			baseEnv,
+		);
+		expect(noticeOf(altTest.headers.get("Location"))).toContain("public https");
+		expect(fetched).not.toHaveBeenCalled();
 	});
 });
 

@@ -3,7 +3,7 @@
  * or any service that speaks the OpenAI chat completions or the Anthropic messages format.
  * The rest of the assistant works with the neutral message types below.
  */
-import { safeHttpsUrl } from "../format";
+import { hostnameOf, safeHttpsUrl } from "../format";
 import { readTextLimited } from "../streams";
 
 export const AI_PROVIDERS = ["cloudflare", "openai", "anthropic"] as const;
@@ -167,7 +167,7 @@ export function anthropicBody(options: AiOptions, system: string, tools: ToolSpe
 		messages: out,
 		...(tools.length ? { tools: tools.map(({ name, description, parameters }) => ({ name, description, input_schema: parameters })) } : {}),
 		// Compatible services may not know the field, so only Anthropic itself gets it.
-		...(options.provider === "anthropic" && new URL(effectiveBaseUrl(options)).hostname === "api.anthropic.com" ? { cache_control: { type: "ephemeral" } } : {}),
+		...(options.provider === "anthropic" && hostnameOf(effectiveBaseUrl(options)) === "api.anthropic.com" ? { cache_control: { type: "ephemeral" } } : {}),
 	};
 }
 
@@ -200,7 +200,7 @@ export function errorDetail(text: string, apiKey: string): string {
 		// Not JSON: the text itself.
 	}
 	if (apiKey) detail = detail.replaceAll(apiKey, "…");
-	return detail.replace(/[\u0000-\u001f\u007f]+/g, " ").trim().slice(0, 300);
+	return detail.replace(/\p{Cf}+/gu, "").replace(/\p{Cc}+/gu, " ").trim().slice(0, 300);
 }
 
 /** Asks the model once. An answer has text, tool calls or both. */
@@ -217,12 +217,12 @@ async function send(
 	request: CompletionRequest,
 ): Promise<Completion> {
 	const format = formatOf(options);
-	const body = (format === "openai" ? openAiBody : anthropicBody)(options, request.system, request.tools, request.messages, request.from);
 	const parse = format === "openai" ? parseOpenAi : parseAnthropic;
 	const signal = AbortSignal.any([AbortSignal.timeout(TIMEOUT_MS), ...(request.signal ? [request.signal] : [])]);
 	if (signal.aborted) throw new AiError("Stopped.");
 	if (options.provider === "cloudflare") {
 		if (!env.AI) throw new AiError('This Worker has no AI binding. Add "ai": { "binding": "AI" } to its Wrangler configuration and deploy again.');
+		const body = (format === "openai" ? openAiBody : anthropicBody)(options, request.system, request.tools, request.messages, request.from);
 		let answer: unknown;
 		try {
 			// collectLog: the gateway would otherwise keep the whole conversation in its logs.
@@ -232,8 +232,11 @@ async function send(
 		}
 		return parse(answer);
 	}
+	const base = safeHttpsUrl(effectiveBaseUrl(options), request.blockedHosts);
+	if (!base || base.search || base.hash) throw new AiError("The base URL must be a public https address.");
 	const url = safeHttpsUrl(endpoint(options), request.blockedHosts);
-	if (!url) throw new AiError("The base URL must be a public https address.");
+	if (!url || url.search || url.hash) throw new AiError("The base URL must be a public https address.");
+	const body = (format === "openai" ? openAiBody : anthropicBody)(options, request.system, request.tools, request.messages, request.from);
 	const headers = { ...providerHeaders(options), "Content-Type": "application/json" };
 	let status: number;
 	let text: string | null;

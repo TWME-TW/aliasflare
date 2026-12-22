@@ -1340,6 +1340,8 @@ app.get("/settings/ai", async (c) => {
 
 type AiValues = Partial<Record<"aiProvider" | "aiBaseUrl" | "aiApiKey" | "aiModel" | "aiGateway", string>>;
 
+const aiBlockedHosts = (c: C, config: AppConfig) => [hostnameOf(c.req.url), ...ownHosts(config)].filter((host): host is string => !!host);
+
 /** The provider fields of the form, checked. Values set in the environment and a blank key are left out. */
 async function readAiForm(c: C): Promise<{ form: Record<string, unknown>; provider: AiProvider; values: AiValues } | { error: MessageKey }> {
 	const form = await c.req.parseBody();
@@ -1360,8 +1362,7 @@ async function readAiForm(c: C): Promise<{ form: Record<string, unknown>; provid
 	} else {
 		if (!fixed.has("aiBaseUrl")) {
 			// The key and the conversation go to this URL: a public https host, not this Worker.
-			const selfHosts = [hostnameOf(c.req.url), ...ownHosts(config)].filter((host): host is string => !!host);
-			const url = text("aiBaseUrl") ? safeHttpsUrl(text("aiBaseUrl"), selfHosts) : null;
+			const url = text("aiBaseUrl") ? safeHttpsUrl(text("aiBaseUrl"), aiBlockedHosts(c, config)) : null;
 			if (text("aiBaseUrl") && (!url || url.search || url.hash)) return { error: "notice.badAi" };
 			values.aiBaseUrl = url ? trimSlashes(url.href) : "";
 		}
@@ -1394,7 +1395,7 @@ app.post("/settings/ai/models", async (c) => {
 	if (redirectsStoredKey(config, values) && !(await recentlyVerified(c))) return c.json({ error: c.get("t")("err.reauth"), reauth: true }, 403);
 	try {
 		const options = { ...config.ai, provider, baseUrl: values.aiBaseUrl ?? config.ai.baseUrl, apiKey: values.aiApiKey ?? config.ai.apiKey };
-		return c.json({ models: await findModels(options, ownHosts(config)) });
+		return c.json({ models: await findModels(options, aiBlockedHosts(c, config)) });
 	} catch (error) {
 		if (!(error instanceof AiError)) throw error;
 		return c.json({ error: c.get("t")("notice.aiFailed", { detail: error.message }) }, 502);
@@ -1411,7 +1412,7 @@ app.post("/settings/ai/test", async (c) => {
 			tools: [{ name: "ping", description: "Reports that tool calls work.", parameters: { type: "object", properties: {}, additionalProperties: false } }],
 			messages: [{ role: "user", text: "Call the ping tool now.", at: now() }],
 			from: "",
-			blockedHosts: ownHosts(config),
+			blockedHosts: aiBlockedHosts(c, config),
 		});
 		return redirectWithNotice(c, "/settings/ai", answer.calls.some((call) => call.name === "ping") ? "notice.aiWorks" : "notice.aiNoTools", { model: config.ai.model });
 	} catch (error) {
@@ -1426,7 +1427,10 @@ app.use("/assistant/*", async (c, next) => {
 	return next();
 });
 
-const aiContext = async (c: C) => ({ env: c.env, config: c.get("config"), settings: c.get("settings") ?? (await loadSettings(c.env.DB)) });
+const aiContext = async (c: C) => {
+	const config = c.get("config");
+	return { env: c.env, config, settings: c.get("settings") ?? (await loadSettings(c.env.DB)), blockedHosts: aiBlockedHosts(c, config) };
+};
 
 app.get("/assistant/chat", async (c) => c.json(await chatState(c.env.DB, c.get("t"))));
 
@@ -1440,12 +1444,15 @@ app.post("/assistant/new", async (c) => {
 app.post("/assistant/turn", async (c) => {
 	if (await rateLimited(c, "ai")) return jsonError(c, "err.rateLimited", 429);
 	const body = await readJson<{ message?: unknown }>(c);
-	const message = typeof body?.message === "string" ? body.message.trim() : null;
-	if (!body || message === "" || (message && message.length > MAX_MESSAGE_LENGTH)) return jsonError(c, "ai.failed", 400);
+	if (!body || typeof body !== "object" || Array.isArray(body)) return jsonError(c, "ai.failed", 400);
+	if (body.message !== undefined && typeof body.message !== "string") return jsonError(c, "ai.failed", 400);
+	const message = typeof body.message === "string" ? body.message.trim() : null;
+	if (message === "" || (message && message.length > MAX_MESSAGE_LENGTH)) return jsonError(c, "ai.failed", 400);
 	const context = await aiContext(c);
 	const t = c.get("t");
 	const encoder = new TextEncoder();
 	const abort = new AbortController();
+	let cancelTimer: ReturnType<typeof setTimeout> | undefined;
 	let turn = Promise.resolve();
 	const stream = new ReadableStream<Uint8Array>({
 		start(controller) {
@@ -1462,6 +1469,7 @@ app.post("/assistant/turn", async (c) => {
 					emit({ type: "error", message: t("ai.failed") });
 				})
 				.finally(() => {
+					clearTimeout(cancelTimer);
 					try {
 						controller.close();
 					} catch {
@@ -1472,7 +1480,7 @@ app.post("/assistant/turn", async (c) => {
 		cancel() {
 			// The page was left. The Worker may go on for about 30 seconds: enough for most turns, and one
 			// that takes longer stops in time to free the conversation.
-			setTimeout(() => abort.abort(), 20_000);
+			cancelTimer = setTimeout(() => abort.abort(), 20_000);
 		},
 	});
 	try {

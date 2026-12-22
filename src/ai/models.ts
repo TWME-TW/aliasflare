@@ -83,11 +83,11 @@ async function catalogProvider(host: string): Promise<string | null> {
 }
 
 /** The provider's own list. OpenAI's and Anthropic's formats both hold it in `data`. */
-async function listedModels(options: AiOptions, blockedHosts: string[]): Promise<ModelInfo[]> {
+async function listedModels(options: AiOptions, baseUrl: URL, blockedHosts: string[]): Promise<ModelInfo[]> {
 	const base = effectiveBaseUrl(options);
 	const path = options.provider === "anthropic" ? `${base.endsWith("/v1") ? "" : "/v1"}/models?limit=1000` : "/models";
 	const url = safeHttpsUrl(`${base}${path}`, blockedHosts);
-	if (!url) throw new AiError("The base URL must be a public https address.");
+	if (!url || url.origin !== baseUrl.origin) throw new AiError("The base URL must be a public https address.");
 	let status: number;
 	let text: string | null;
 	try {
@@ -99,9 +99,10 @@ async function listedModels(options: AiOptions, blockedHosts: string[]): Promise
 		throw new AiError(errorDetail(error instanceof Error ? error.message : String(error), options.apiKey));
 	}
 	if (status < 200 || status > 299) throw new AiError(`HTTP ${status}${text ? `: ${errorDetail(text, options.apiKey)}` : ""}`);
+	if (text === null) throw new AiError("The model list is too large.");
 	let body: unknown;
 	try {
-		body = JSON.parse(text ?? "");
+		body = JSON.parse(text);
 	} catch {
 		throw new AiError("The model list is not JSON. Check the base URL.");
 	}
@@ -128,9 +129,11 @@ function sorted(models: ModelInfo[]): ModelInfo[] {
 export async function findModels(options: AiOptions, blockedHosts: string[]): Promise<ModelInfo[]> {
 	if (options.provider === "cloudflare") {
 		const lists = await Promise.all([catalogModels("cloudflare-workers-ai"), catalogModels("cloudflare-ai-gateway")]);
-		return sorted([...new Map(lists.flatMap((list) => [...list])).values()].filter((model) => MODEL_PATTERN.test(model.id)));
+		return sorted([...new Map(lists.flatMap((list) => [...list])).values()].filter((model) => MODEL_PATTERN.test(model.id))).slice(0, MAX_MODELS);
 	}
-	const [models, provider] = await Promise.all([listedModels(options, blockedHosts), catalogProvider(new URL(effectiveBaseUrl(options)).hostname)]);
+	const baseUrl = safeHttpsUrl(effectiveBaseUrl(options), blockedHosts);
+	if (!baseUrl || baseUrl.search || baseUrl.hash) throw new AiError("The base URL must be a public https address.");
+	const [models, provider] = await Promise.all([listedModels(options, baseUrl, blockedHosts), catalogProvider(baseUrl.hostname)]);
 	if (!provider || !models.length) return models;
 	const catalog = await catalogModels(provider);
 	return sorted(

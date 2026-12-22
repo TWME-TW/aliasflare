@@ -8,7 +8,7 @@ import type { AppConfig } from "../config";
 import { ownHosts } from "../config";
 import { newId, now, recordEvent } from "../db";
 import type { MessageKey, Translate } from "../i18n";
-import type { Settings } from "../settings";
+import { loadSettings, type Settings } from "../settings";
 import { AiError, AiRefusal, complete, setupFingerprint, type ChatMessage, type Completion, type ToolOutput } from "./provider";
 import { AI_TOOLS, describeProposal, isChangeTool, needsPasskey, proposalFields, propose, runLookup, runProposal, selectChanges, type Proposal, type ProposalField } from "./tools";
 
@@ -39,7 +39,7 @@ Style:
 - Answer in the language the owner writes in, briefly and in plain text. The chat shows no Markdown, links or images.
 - Look things up instead of guessing.`;
 
-export type AiContext = { env: Env; config: AppConfig; settings: Settings };
+export type AiContext = { env: Env; config: AppConfig; settings: Settings; blockedHosts?: string[] };
 type ActionStatus = "pending" | "running" | "done" | "failed" | "declined" | "expired" | "auto";
 type ActionRow = { id: string; message_seq: number; call_id: string; tool: string; input: string; status: ActionStatus; result: string | null; expires_at: number };
 type StoredMessage = { seq: number; message: ChatMessage };
@@ -151,7 +151,8 @@ export async function runTurn(context: AiContext, t: Translate, text: string | n
 		if (text === null) return emit({ type: "end", waiting: false });
 		// Two first messages at once must share one conversation: a second one would keep proposals nobody sees.
 		await db.prepare("INSERT INTO ai_chats (id, created_at, updated_at) SELECT ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM ai_chats)").bind(newId("chat"), now(), now()).run();
-		chat = (await currentChat(db))!;
+		chat = await currentChat(db);
+		if (!chat) return emit({ type: "error", message: t("ai.failed") });
 	}
 	const chatId = chat.id;
 	const claim = await db.prepare("UPDATE ai_chats SET busy_until = ?, updated_at = ? WHERE id = ? AND busy_until <= ?").bind(now() + BUSY_SECONDS, now(), chatId, now()).run();
@@ -186,7 +187,7 @@ export async function runTurn(context: AiContext, t: Translate, text: string | n
 		for (let step = 0; step < steps; step += 1) {
 			let answer: Completion;
 			try {
-				answer = await complete(env, config.ai, { system: SYSTEM, tools: AI_TOOLS, messages: history, from, blockedHosts: ownHosts(config), signal });
+				answer = await complete(env, config.ai, { system: SYSTEM, tools: AI_TOOLS, messages: history, from, blockedHosts: context.blockedHosts ?? ownHosts(config), signal });
 			} catch (error) {
 				if (error instanceof AiRefusal) return fail("ai.err.refused");
 				if (error instanceof AiError) return fail("notice.aiFailed", { detail: error.message });
@@ -251,7 +252,9 @@ export async function decide(context: AiContext, t: Translate, id: string, answe
 	if (needsPasskey(proposal) && !(await verified())) return { reauth: true };
 	const input = JSON.stringify(proposal);
 	if (!(await take("running", input, null))) return { gone: true };
-	const outcome = await runProposal(db, context.settings, proposal).catch((error) => {
+	// Re-read settings after claiming the row so concurrent edits cannot slip past the stale check.
+	const currentSettings = await loadSettings(db);
+	const outcome = await runProposal(db, currentSettings, proposal).catch((error) => {
 		console.error("Assistant change failed:", error instanceof Error ? error.message : error);
 		return { ok: false as const, content: "It failed with an internal error. It may be partly done; look it up.", message: undefined };
 	});

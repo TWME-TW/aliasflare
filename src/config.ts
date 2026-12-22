@@ -3,7 +3,7 @@
  * registered and kept in D1, so a deploy needs no secrets. An environment variable or
  * secret of the same name, when set, overrides the stored value.
  */
-import { hostnameOf, randomToken } from "./format";
+import { hostnameOf, randomToken, safeHttpsUrl } from "./format";
 import type { MessageKey } from "./i18n";
 import { isOutboundProvider, normalizeOutboundOptions, type OutboundOptions, type OutboundProvider } from "./outbound";
 import { DEFAULT_CLOUDFLARE_MODEL, DEFAULT_GATEWAY, effectiveBaseUrl, GATEWAY_PATTERN, isAiProvider, MODEL_PATTERN, type AiOptions } from "./ai/provider";
@@ -192,6 +192,12 @@ function checkEnv(env: Env): void {
 		if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new ConfigError("OUTBOUND_OPTIONS must be a JSON object");
 	}
 	if (value("AI_PROVIDER") && !isAiProvider(value("AI_PROVIDER").toLowerCase())) throw new ConfigError("AI_PROVIDER must be cloudflare, openai or anthropic");
+	if (value("AI_BASE_URL")) {
+		const url = safeHttpsUrl(value("AI_BASE_URL"));
+		if (!url || url.search || url.hash) throw new ConfigError("AI_BASE_URL must be a public https:// URL without a query or fragment");
+	}
+	if (value("AI_MODEL") && !MODEL_PATTERN.test(value("AI_MODEL"))) throw new ConfigError("AI_MODEL is not a valid model name");
+	if (value("AI_GATEWAY") && !GATEWAY_PATTERN.test(value("AI_GATEWAY"))) throw new ConfigError("AI_GATEWAY is not a valid AI Gateway name");
 	if (value("WORKERS_PLAN") && !isWorkersPlan(value("WORKERS_PLAN").toLowerCase())) throw new ConfigError("WORKERS_PLAN must be free or paid");
 	// The setup code is all that stands between anyone and the first passkey.
 	if (value("SETUP_CODE") && value("SETUP_CODE").length < 10) throw new ConfigError("SETUP_CODE must be at least 10 characters long");

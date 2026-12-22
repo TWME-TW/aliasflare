@@ -68,8 +68,8 @@ const failure = (error: unknown): { error: string } => {
 /** Runs a lookup. Its text goes to the model only. */
 export async function runLookup(db: D1Database, settings: Settings, name: string, args: Json): Promise<{ content: string; error?: boolean }> {
 	let data: unknown;
-	// D1 refuses longer LIKE patterns; % on both ends and escapes count too.
-	if (typeof args.search === "string" && new TextEncoder().encode(args.search.trim().replace(/[!%_\\]/g, "!$&")).length > MAX_SEARCH_BYTES) return { content: `search may have at most ${MAX_SEARCH_BYTES} bytes.`, error: true };
+	// D1 refuses longer LIKE patterns; % on both ends, lowercasing (e.g. İ -> i̇) and escapes count too.
+	if (typeof args.search === "string" && new TextEncoder().encode(args.search.trim().toLowerCase().replace(/[!%_\\]/g, "!$&")).length > MAX_SEARCH_BYTES) return { content: `search may have at most ${MAX_SEARCH_BYTES} bytes.`, error: true };
 	if (!LOOKUPS.has(name)) return { content: `Unknown tool: ${name.slice(0, 60)}`, error: true };
 	if (name === "get_settings") data = { settings: describeSettings(translator("en"), settings) };
 	else if (name === "list_activity") {

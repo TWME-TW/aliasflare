@@ -51,18 +51,18 @@ const choice = (label: MessageKey, values: readonly string[], prefix: string): S
 const FOLDERS = ["INBOX", "Skipped", "Failed", "Sent", "Trash"] as const;
 
 export const SETTING_SPECS: Record<SettingKey, Spec> = {
-	forwardMethod: choice("settings.forwardMethod", FORWARD_METHODS, "forwardMethod"),
+	forwardMethod: { ...choice("settings.forwardMethod", FORWARD_METHODS, "forwardMethod"), sensitive: true },
 	senderFormat: {
 		kind: "choice",
 		label: "settings.senderFormat",
 		values: SENDER_FORMATS.map((format) => format.value),
 		show: (t, value) => (value === "NO_NAME" ? t("settings.noName") : (SENDER_FORMATS.find((format) => format.value === value)?.label ?? value)),
 	},
-	reverseAliasReplacement: flag("settings.replacement"),
+	reverseAliasReplacement: flag("settings.replacement", true),
 	sendAutoReplies: flag("settings.autoReplies"),
 	includeSenderInReverseAlias: flag("settings.includeSender"),
-	unsubscribeBehavior: choice("settings.unsubscribe", UNSUBSCRIBE_BEHAVIORS, "unsub"),
-	unsubscribeFallback: choice("settings.unsubFallback", UNSUBSCRIBE_FALLBACKS, "unsubFallback"),
+	unsubscribeBehavior: { ...choice("settings.unsubscribe", UNSUBSCRIBE_BEHAVIORS, "unsub"), sensitive: true },
+	unsubscribeFallback: { ...choice("settings.unsubFallback", UNSUBSCRIBE_FALLBACKS, "unsubFallback"), sensitive: true },
 	unsubscribeRedirect: { kind: "email", label: "settings.unsubRedirect", sensitive: true },
 	defaultDestination: { kind: "email", label: "settings.destination", sensitive: true },
 	autoForwardNewAliases: flag("settings.autoForward"),
@@ -75,7 +75,7 @@ export const SETTING_SPECS: Record<SettingKey, Spec> = {
 	bannerLocation: choice("settings.bannerLocation", BANNER_LOCATIONS, "bannerLoc"),
 	defaultFromName: { kind: "text", label: "settings.defaultFromName", max: 100 },
 	defaultEmailSubject: { kind: "text", label: "settings.defaultEmailSubject", max: 200 },
-	spamWarningBehaviour: choice("settings.spamWarning", SPAM_WARNING_BEHAVIOURS, "spamWarn"),
+	spamWarningBehaviour: { ...choice("settings.spamWarning", SPAM_WARNING_BEHAVIOURS, "spamWarn"), sensitive: true },
 	aliasSeparator: { kind: "choice", label: "settings.aliasSeparator", values: ALIAS_SEPARATORS, show: (_t, value) => value },
 	language: { kind: "choice", label: "settings.mailLanguage", values: LOCALE_LIST, show: (_t, value) => LOCALE_NAMES[value as Locale] ?? value },
 	simpleloginApi: flag("set.simpleloginApi", true),
@@ -90,19 +90,19 @@ export const SETTING_SPECS: Record<SettingKey, Spec> = {
 	storeSkippedPromotions: flag("mb.storeSkippedPromotions"),
 	storeSkippedRuleBlock: flag("mb.storeSkippedRuleBlock"),
 	storeSkippedBlockedSender: flag("mb.storeSkippedBlockedSender"),
-	storeSkippedUnknownAlias: flag("mb.storeSkippedUnknownAlias"),
+	storeSkippedUnknownAlias: flag("mb.storeSkippedUnknownAlias", true),
 	storeForwardedCopy: flag("mb.storeForwardedCopy"),
 	storeSentCopy: flag("mb.storeSentCopy"),
 	mailboxRetentionDays: number("mb.retentionDays", 0, 3650, true),
 	mailboxMaxMessageKb: number("mb.maxMessageKb", 64, 25600),
 	mailboxQuotaMb: number("mb.quotaMb", 10, 102400, true),
 	mailboxQuotaPolicy: { ...choice("mb.quotaPolicy", QUOTA_POLICIES, "mb.quota"), sensitive: true },
-	mailboxStorageBackend: choice("mb.storageBackend", STORAGE_BACKENDS, "mb.backend"),
+	mailboxStorageBackend: { ...choice("mb.storageBackend", STORAGE_BACKENDS, "mb.backend"), sensitive: true },
 	mailboxMailflareIntegration: flag("mb.mailflareIntegration"),
 	imapEnabled: flag("proto.imapEnable", true),
 	pop3Enabled: flag("proto.pop3Enable", true),
 	smtpEnabled: flag("proto.smtpEnable", true),
-	pop3Folders: { kind: "choices", label: "proto.pop3Folders", values: FOLDERS, show: (t, value) => t(`mb.folder.${value}` as MessageKey) },
+	pop3Folders: { kind: "choices", label: "proto.pop3Folders", values: FOLDERS, show: (t, value) => t(`mb.folder.${value}` as MessageKey), sensitive: true },
 	pop3DeleteAction: { ...choice("proto.pop3Delete", POP3_DELETE_ACTIONS, "proto.pop3Del"), sensitive: true },
 	smtpFromPolicy: { ...choice("proto.smtpFromPolicy", SMTP_FROM_POLICIES, "proto.smtpFrom"), sensitive: true },
 	smtpRateLimitPerHour: number("proto.smtpRateLimit", 1, 1000),
@@ -147,8 +147,25 @@ function applied(settings: Settings, values: Record<string, unknown>): Settings 
 export function settingsProblem(settings: Settings): { key: MessageKey; params?: Record<string, string> } | null {
 	const clash = clashingDomain(settings.aliasDomains);
 	if (clash) return { key: "notice.badAliasDomain", params: { value: clash } };
-	if ([settings.defaultDestination, settings.unsubscribeRedirect].some((address) => address && isOwnAddress(address, settings.aliasDomains))) return { key: "notice.destinationOnReverse" };
-	if (!settings.unsubscribeRedirect && (settings.unsubscribeBehavior === "redirect_contact" || settings.unsubscribeFallback === "redirect_contact")) return { key: "notice.unsubRedirectMissing" };
+	const domainRules = Object.values(settings.unsubscribeDomains);
+	if (
+		[settings.defaultDestination, settings.unsubscribeRedirect, ...domainRules.map((rule) => rule.redirect)].some(
+			(address) => address && isOwnAddress(address, settings.aliasDomains),
+		)
+	) {
+		return { key: "notice.destinationOnReverse" };
+	}
+	const rules = [
+		{ behavior: settings.unsubscribeBehavior, fallback: settings.unsubscribeFallback, redirect: settings.unsubscribeRedirect },
+		...domainRules.map((rule) => ({
+			behavior: rule.behavior ?? settings.unsubscribeBehavior,
+			fallback: rule.fallback ?? settings.unsubscribeFallback,
+			redirect: rule.redirect,
+		})),
+	];
+	if (rules.some((rule) => (rule.behavior === "redirect_contact" || rule.fallback === "redirect_contact") && !rule.redirect && !settings.unsubscribeRedirect)) {
+		return { key: "notice.unsubRedirectMissing" };
+	}
 	return null;
 }
 
