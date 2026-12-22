@@ -480,7 +480,7 @@ describe("providers", () => {
 			expect((await request(bad, "/", cookie)).status, name).toBe(200);
 			const page = await request(bad, "/settings/ai", cookie);
 			expect(page.status, name).toBe(200);
-			expect(await page.text()).toMatch(new RegExp(`role="alert">${name} `));
+			expect(await page.text()).toContain(`role="alert">${name} `);
 			expect((await turn(bad, cookie, "hi")).find((event) => event.type === "error")!.message).toContain(name);
 			expect(noticeOf((await postForm(bad, "/settings/ai/test", cookie, {})).headers.get("Location"))).toContain(name);
 			const found = await postForm(bad, "/settings/ai/models", cookie, { aiProvider: "openai" });
