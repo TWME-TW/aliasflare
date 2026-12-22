@@ -6,7 +6,7 @@
 import { hostnameOf, randomToken, safeHttpsUrl } from "./format";
 import type { MessageKey } from "./i18n";
 import { isOutboundProvider, normalizeOutboundOptions, type OutboundOptions, type OutboundProvider } from "./outbound";
-import { AI_EFFORTS, AI_MAX_TOKENS_RANGE, DEFAULT_CLOUDFLARE_MODEL, DEFAULT_GATEWAY, effectiveBaseUrl, GATEWAY_PATTERN, isAiEffort, isAiProvider, MODEL_PATTERN, parseMaxTokens, type AiOptions } from "./ai/provider";
+import { AI_EFFORTS, AI_MAX_TOKENS_RANGE, AI_TIMEOUT_RANGE, DEFAULT_CLOUDFLARE_MODEL, DEFAULT_GATEWAY, effectiveBaseUrl, GATEWAY_PATTERN, isAiEffort, isAiProvider, MODEL_PATTERN, parseWithin, type AiOptions } from "./ai/provider";
 import { DEFAULT_S3_OPTIONS, normalizeS3Prefix, validS3Endpoint, type S3Options } from "./storage";
 
 export type AppConfig = {
@@ -78,7 +78,8 @@ type StoredKey =
 	| "aiModel"
 	| "aiGateway"
 	| "aiEffort"
-	| "aiMaxTokens";
+	| "aiMaxTokens"
+	| "aiTimeout";
 
 const ENV_OVERRIDES: Record<StoredKey, keyof Env> = {
 	mailflareUrl: "MAILFLARE_URL",
@@ -106,6 +107,7 @@ const ENV_OVERRIDES: Record<StoredKey, keyof Env> = {
 	aiGateway: "AI_GATEWAY",
 	aiEffort: "AI_EFFORT",
 	aiMaxTokens: "AI_MAX_TOKENS",
+	aiTimeout: "AI_TIMEOUT",
 };
 
 /** Which values come from the environment, so the dashboard can show them as fixed. */
@@ -207,7 +209,7 @@ function checkEnv(env: Env): void {
  * stops only the assistant, not mail. It must not fall back to a default: the key could go to the wrong service.
  */
 function aiEnvProblem(env: Env): string | undefined {
-	const value = (name: "AI_PROVIDER" | "AI_BASE_URL" | "AI_MODEL" | "AI_GATEWAY" | "AI_EFFORT" | "AI_MAX_TOKENS") => {
+	const value = (name: "AI_PROVIDER" | "AI_BASE_URL" | "AI_MODEL" | "AI_GATEWAY" | "AI_EFFORT" | "AI_MAX_TOKENS" | "AI_TIMEOUT") => {
 		const raw: unknown = env[name];
 		return typeof raw === "string" ? raw.trim() : "";
 	};
@@ -219,7 +221,8 @@ function aiEnvProblem(env: Env): string | undefined {
 	if (value("AI_MODEL") && !MODEL_PATTERN.test(value("AI_MODEL"))) return "AI_MODEL is not a valid model name";
 	if (value("AI_GATEWAY") && !GATEWAY_PATTERN.test(value("AI_GATEWAY"))) return "AI_GATEWAY is not a valid AI Gateway name";
 	if (value("AI_EFFORT") && !isAiEffort(value("AI_EFFORT").toLowerCase())) return `AI_EFFORT must be ${AI_EFFORTS.join(", ")}`;
-	if (value("AI_MAX_TOKENS") && !parseMaxTokens(value("AI_MAX_TOKENS"))) return `AI_MAX_TOKENS must be a number from ${AI_MAX_TOKENS_RANGE.min} to ${AI_MAX_TOKENS_RANGE.max}`;
+	if (value("AI_MAX_TOKENS") && !parseWithin(value("AI_MAX_TOKENS"), AI_MAX_TOKENS_RANGE)) return `AI_MAX_TOKENS must be a number from ${AI_MAX_TOKENS_RANGE.min} to ${AI_MAX_TOKENS_RANGE.max}`;
+	if (value("AI_TIMEOUT") && !parseWithin(value("AI_TIMEOUT"), AI_TIMEOUT_RANGE)) return `AI_TIMEOUT must be a number of seconds from ${AI_TIMEOUT_RANGE.min} to ${AI_TIMEOUT_RANGE.max}`;
 	return undefined;
 }
 
@@ -269,7 +272,8 @@ export async function loadConfig(env: Env, rows?: { key: string; value: string }
 	const aiProblem = aiEnvProblem(env);
 	const hasModel = MODEL_PATTERN.test(pick("aiModel"));
 	const effort = pick("aiEffort").toLowerCase();
-	const maxTokens = parseMaxTokens(pick("aiMaxTokens"));
+	const maxTokens = parseWithin(pick("aiMaxTokens"), AI_MAX_TOKENS_RANGE);
+	const timeout = parseWithin(pick("aiTimeout"), AI_TIMEOUT_RANGE);
 	const ai: AiOptions = {
 		provider: aiProvider,
 		baseUrl: pick("aiBaseUrl"),
@@ -279,6 +283,7 @@ export async function loadConfig(env: Env, rows?: { key: string; value: string }
 		...(hasModel ? {} : { defaultModel: true }),
 		...(isAiEffort(effort) ? { effort } : {}),
 		...(maxTokens ? { maxTokens } : {}),
+		...(timeout ? { timeout } : {}),
 		...(aiProblem ? { problem: aiProblem } : {}),
 	};
 	return {

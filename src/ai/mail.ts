@@ -1,0 +1,132 @@
+/**
+ * The built-in mailbox as the assistant gets it. Listing shows who, what and when. The text of a
+ * message is read only for the owner's own look at it and for a proposal they approved, and both get
+ * the same text from readMail.
+ */
+import PostalMime from "postal-mime";
+import type { AppConfig } from "../config";
+import { deleteMailboxMessages, getMailboxMessage, isMailboxFolder, listMailboxMessages, MAILBOX_FOLDERS, moveMailboxMessages, readMailboxRaw, type MailboxFolder } from "../mailbox";
+import { htmlToPlainText } from "../pgp";
+
+type Json = Record<string, unknown>;
+
+export const MAX_MAIL_READ = 5;
+export const MAX_MAIL_MOVE = 50;
+const MAX_LISTED = 50;
+/** Characters of one message's text that the assistant gets. */
+const MAX_TEXT = 8_000;
+/** What is looked at to get them: markup and padding take room. */
+const MAX_SOURCE = 300_000;
+
+/** A message on a card: enough for the owner to know it, and to notice that it moved since. */
+export type MailRef = { id: string; folder: MailboxFolder; from: string; to: string; subject: string; alias: string | null; at: number };
+
+export async function listMail(db: D1Database, args: Json): Promise<{ data: unknown } | { error: string }> {
+	if (args.search !== undefined && typeof args.search !== "string") return { error: "search must be a string." };
+	if (args.folder !== undefined && !isMailboxFolder(args.folder)) return { error: `folder must be one of: ${MAILBOX_FOLDERS.join(", ")}.` };
+	const limit = Number.isInteger(args.limit) ? Math.min(MAX_LISTED, Math.max(1, args.limit as number)) : 20;
+	const page = Number.isInteger(args.page) ? Math.min(10_000, Math.max(1, args.page as number)) : 1;
+	// Without the snippet: it is text of the message, and a search in it would tell what the text says.
+	const { messages, total } = await listMailboxMessages(db, { folder: args.folder as MailboxFolder | undefined, search: args.search as string | undefined, withoutSnippet: true, limit, offset: (page - 1) * limit });
+	return {
+		data: {
+			messages: messages.map((message) => {
+				const fromName = message.from_name ? plainLine(message.from_name).slice(0, 120) : "";
+				const reason = message.reason_detail ? plainLine(message.reason_detail).slice(0, 200) : "";
+				return {
+					id: message.id,
+					folder: message.folder,
+					from: fromName ? `${fromName} <${message.from_address}>` : message.from_address,
+					to: message.to_address,
+					alias: message.alias_address,
+					subject: plainLine(message.subject).slice(0, 200),
+					at: new Date(message.created_at * 1000).toISOString(),
+					unread: !message.flags.includes("\\Seen"),
+					size_bytes: message.size_bytes,
+					...(reason ? { reason } : {}),
+					...(message.storage_kind === "headers_only" ? { text_kept: false } : {}),
+				};
+			}),
+			total,
+			page,
+			pages: Math.max(1, Math.ceil(total / limit)),
+		},
+	};
+}
+
+/** The messages the model named, as the card shows them. */
+export async function mailRefs(db: D1Database, given: unknown, max: number, readable: boolean): Promise<{ messages: MailRef[] } | { error: string }> {
+	if (!Array.isArray(given) || !given.length || given.length > max || !given.every((id) => typeof id === "string" && id.length <= 100)) return { error: `ids must be a list of 1 to ${max} message ids from list_mail.` };
+	const ids = [...new Set(given as string[])];
+	const { results } = await db
+		.prepare("SELECT id, folder, from_address AS \"from\", to_address AS \"to\", subject, alias_address AS alias, created_at AS at, storage_kind AS kind FROM mailbox_messages WHERE id IN (SELECT value FROM json_each(?))")
+		.bind(JSON.stringify(ids))
+		.all<MailRef & { kind: string }>();
+	const found = new Map(results.map((message) => [message.id, message]));
+	const missing = ids.filter((id) => !found.has(id));
+	if (missing.length) return { error: `There is no such message: ${missing.join(", ").slice(0, 1000)}` };
+	const bare = readable ? ids.filter((id) => found.get(id)!.kind === "headers_only") : [];
+	if (bare.length) return { error: `Only the headers were kept, there is no text to read: ${bare.join(", ")}` };
+	return { messages: ids.map((id) => { const { kind: _kind, ...message } = found.get(id)!; return message; }) };
+}
+
+/**
+ * Text without the characters nobody sees (controls, zero-width and direction marks, tag characters,
+ * variation selectors supplement, fillers): the owner has to see all that the model gets. Single
+ * joiners and text/emoji presentation selectors stay, since scripts and emoji need them.
+ */
+export function plain(text: string): string {
+	return text
+		.replace(/\r\n?|[\u2028\u2029]/g, "\n")
+		.replace(/[\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}]/gu, (char) => (/[\n\t\u200c\u200d\ufe0e\ufe0f]/.test(char) ? char : ""))
+		.replace(/[\u200c\u200d]{2,}|[\ufe0e\ufe0f]{2,}/g, "")
+		.replace(/[ \t\u00a0\u2007]{3,}/g, " ")
+		.replace(/[ \t]+\n/g, "\n")
+		.replace(/\n{3,}/g, "\n\n")
+		.trim();
+}
+
+/** One line without invisible characters, for subjects, sender names, attachment names and memories. */
+export function plainLine(text: string): string {
+	return text
+		.replace(/[\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}]/gu, (char) => (/[\n\r\t\u200c\u200d\ufe0e\ufe0f]/.test(char) ? char : ""))
+		.replace(/[\u200c\u200d]{2,}|[\ufe0e\ufe0f]{2,}/g, "")
+		.replace(/\s+/g, " ")
+		.trim();
+}
+
+/** `text` is null when there is none to show. `cut` says that the message goes on after it. Attachments are only named. */
+export type MailText = { text: string | null; cut: boolean; attachments: string[] };
+
+/** The text of a message, the same for the owner's look before approving and for the model after it. Does not mark it as read. */
+export async function readMail(env: Env, config: AppConfig, id: string): Promise<MailText | null> {
+	const message = await getMailboxMessage(env.DB, id);
+	if (!message) return null;
+	const raw = await readMailboxRaw(env, config, message);
+	const parsed = raw ? await PostalMime.parse(raw, { attachmentEncoding: "arraybuffer" }).catch(() => null) : null;
+	if (!parsed) return { text: null, cut: false, attachments: [] };
+	const parsedText = parsed.text ? plain(parsed.text.slice(0, MAX_SOURCE)) : "";
+	const source = parsedText ? parsed.text! : (parsed.html ?? "");
+	const text = parsedText || plain(htmlToPlainText(source.slice(0, MAX_SOURCE)));
+	return {
+		text: text.slice(0, MAX_TEXT).replace(/[\ud800-\udbff]$/, "") || null,
+		cut: text.length > MAX_TEXT || source.length > MAX_SOURCE,
+		attachments: parsed.attachments.slice(0, 20).map((attachment, index) => plainLine(attachment.filename ?? "").slice(0, 100) || `attachment-${index + 1}`),
+	};
+}
+
+/** Moves messages to Trash. Only those still in the folder the card showed; returns them. */
+export const trashMail = (db: D1Database, messages: MailRef[]): Promise<MailRef[]> => moveMailboxMessages(db, messages, "Trash");
+
+/** Moves messages back to the inbox, in the same way. */
+export const restoreMail = (db: D1Database, messages: MailRef[]): Promise<MailRef[]> => moveMailboxMessages(db, messages, "INBOX");
+
+/** Deletes messages for good. Only those still in the folder the card showed; returns the ones that are gone. */
+export async function deleteMail(env: Env, config: AppConfig, messages: MailRef[]): Promise<MailRef[]> {
+	const { results } = await env.DB.prepare("SELECT id, folder, storage_kind, storage_key FROM mailbox_messages WHERE id IN (SELECT value FROM json_each(?))")
+		.bind(JSON.stringify(messages.map((message) => message.id)))
+		.all<{ id: string; folder: string; storage_kind: string; storage_key: string | null }>();
+	const shown = new Map(messages.map((message) => [message.id, message.folder as string]));
+	const { deletedIds } = await deleteMailboxMessages(env, config, results.filter((row) => shown.get(row.id) === row.folder));
+	return messages.filter((message) => deletedIds.includes(message.id));
+}

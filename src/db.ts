@@ -291,6 +291,12 @@ export async function setForwardMode(db: D1Database, address: string, mode: Forw
 export const deleteAliasStatement = (db: D1Database, address: string, at: number): D1PreparedStatement =>
 	db.prepare("UPDATE aliases SET deleted_at = ?, forward_mode = 'none', forward_enabled = 0, pinned = 0, updated_at = ? WHERE address = ? AND deleted_at IS NULL").bind(at, at, address);
 
+/** Brings a deleted alias back. Deleting turned forwarding off; this turns it on again, as the API's restore does. */
+export const restoreAliasStatement = (db: D1Database, address: string, at: number): D1PreparedStatement =>
+	db
+		.prepare("UPDATE aliases SET deleted_at = NULL, forward_mode = CASE WHEN forward_mode = 'none' THEN 'all' ELSE forward_mode END, forward_enabled = 1, updated_at = ? WHERE address = ? AND deleted_at IS NOT NULL")
+		.bind(at, address);
+
 export type BlocklistRow = { id: string; kind: "address" | "domain"; value: string; hits: number; last_blocked_at?: number | null; created_at: number };
 
 /** Candidate blocklist values for a sender: the address, its domain and every parent domain. */

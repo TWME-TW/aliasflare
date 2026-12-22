@@ -1,4 +1,5 @@
 import { LABEL_COLOURS, MAX_LABEL_NAME, nearestColour, type LabelRow, type LabelWithCount } from "./labels";
+import { actionText, conditionText } from "./rule-text";
 import { ACTION_TYPES, CONDITION_TYPES, hasUnusableRegex, MATCHES, MAX_CONDITIONS, MAX_RULE_NAME, MAX_VALUE_LENGTH, MAX_VALUES, type Action, type Condition, type Rule } from "./rules";
 import { html, raw } from "hono/html";
 import type { HtmlEscapedString } from "hono/utils/html";
@@ -16,6 +17,7 @@ import type { PasskeyRow } from "./passkeys";
 import type { RecoveryState } from "./recovery";
 import type { SessionRow } from "./sessions";
 import {
+	MAX_AI_INSTRUCTIONS,
 	ALIAS_SEPARATORS,
 	BANNER_LOCATIONS,
 	FORWARD_METHODS,
@@ -33,7 +35,8 @@ import {
 import { STORAGE_BACKENDS, type S3Options } from "./storage";
 import { ASSISTANT_SCRIPT } from "./ai/client-script";
 import { MAX_CHAT_SEARCH_LENGTH, MAX_MESSAGE_LENGTH } from "./ai/agent";
-import { AI_EFFORTS, AI_MAX_TOKENS_RANGE, AI_PROVIDERS, DEFAULT_CLOUDFLARE_MODEL, DEFAULT_GATEWAY, type AiOptions } from "./ai/provider";
+import type { Memory } from "./ai/memory";
+import { AI_EFFORTS, AI_MAX_TOKENS_RANGE, AI_PROVIDERS, AI_TIMEOUT_RANGE, DEFAULT_AI_TIMEOUT, DEFAULT_CLOUDFLARE_MODEL, DEFAULT_GATEWAY, type AiOptions } from "./ai/provider";
 import { APP_SCRIPT, OPENPGP_BROWSER, PASSKEY_SCRIPT } from "./client";
 import { OUTBOUND_PROVIDERS, type OutboundOptions, type OutboundProvider } from "./outbound";
 import { WORKERS_PLANS, type WorkersPlan } from "./config";
@@ -47,6 +50,54 @@ export type Notice = string | { text: string; bad?: boolean };
  * Visual style follows Mailflare's (Gmail-like): a #f6f8fc canvas, white cards with large radii,
  * #0b57d0 as the accent, pill-shaped buttons and navigation, and Mailflare's dark palette.
  */
+/** The layout of a page with little room: menu on top, tables as cards. */
+const NARROW_PAGE = `	.topbar { padding:8px 14px; min-height:56px; }
+	.brand { font-size:18px; }
+	.shell { display:block; padding:0 10px 16px; }
+	.sidebar { position:static; flex-direction:row; overflow-x:auto; overscroll-behavior-x:contain; gap:6px; padding:0 4px 10px; scrollbar-width:none; }
+	.sidebar::-webkit-scrollbar { display:none; }
+	.sidebar a { flex:none; height:38px; padding:0 14px; gap:8px; background:var(--card); font-size:14px; }
+	.sidebar .lang, .sidebar .powered { display:none; }
+	.mobile-only { display:flex !important; }
+	section { padding:18px; border-radius:20px; }
+	main.single, main.center { margin-top:3vh; }
+	input[type=text], input[type=email], input[type=password], input[type=url], input[type=search], input[type=number], textarea, select { max-width:none; font-size:16px; }
+	table.rt thead { display:none; }
+	table.rt, table.rt tbody, table.rt tr, table.rt td { display:block; width:100%; }
+	table.rt tr { border:1px solid var(--line); border-radius:16px; margin:10px 0; padding:4px 14px; }
+	table.rt tbody tr:hover { background:none; }
+	table.rt td, table.rt td:first-child, table.rt td:last-child { display:flex; gap:12px; align-items:center; justify-content:space-between; border:none; padding:8px 0; text-align:end; }
+	table.rt td + td { border-top:1px solid var(--line); }
+	table.rt td::before { content:attr(data-label); color:var(--muted); font-size:12px; text-align:start; flex:0 0 32%; }
+	table.rt td:empty { display:none; }
+	table.rt td > form.row, table.rt td > form.label-edit, table.rt td > .stack { flex:1; justify-content:flex-end; }
+	td input[type=text], td input[type=email], td select { max-width:none; font-size:16px; }
+	table.rt.compact tr { display:grid; gap:6px 10px; margin:6px 0; padding:10px 12px; border-radius:14px; }
+	table.rt.compact td, table.rt.compact td:first-child, table.rt.compact td:last-child { display:block; padding:0; border:none; text-align:start; min-width:0; }
+	table.rt.compact td::before { content:none; }
+	table.rt.aliases tr { grid-template-columns:auto minmax(0,1fr) auto; align-items:center; }
+	table.rt.aliases td.pick { grid-row:1; grid-column:1; width:auto; }
+	table.rt.aliases td.c-alias { grid-row:1; grid-column:2; }
+	table.rt.aliases .alias-cell { display:flex; flex-wrap:nowrap; min-width:0; }
+	table.rt.aliases .alias-cell code { overflow-wrap:anywhere; white-space:normal; }
+	table.rt.aliases td.c-used { grid-row:1; grid-column:3; color:var(--muted); font-size:12px; white-space:nowrap; }
+	table.rt.aliases td.c-note { grid-row:2; grid-column:1 / -1; }
+	table.rt.aliases td.c-mode { grid-row:3; grid-column:1 / -1; }
+	table.rt.aliases td.c-mode select { flex:1; width:100%; }
+	table.rt.aliases td.c-note input, table.rt.aliases td.c-mode select { min-height:40px; padding-top:6px; padding-bottom:6px; }
+	table.rt.aliases td.c-dest, table.rt.aliases td.c-count, table.rt.aliases td.c-created { display:none; }
+	table.rt.activity tr { grid-template-columns:5.25rem minmax(0,1fr) auto; align-items:center; gap:4px 8px; padding:8px 12px; }
+	table.rt.activity td.a-what { grid-row:1; grid-column:1; font-weight:500; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+	table.rt.activity td.a-alias { grid-row:1; grid-column:2; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+	table.rt.activity td.a-when { grid-row:1; grid-column:3; color:var(--muted); font-size:12px; white-space:nowrap; }
+	table.rt.activity td.a-status { grid-row:2; grid-column:1; }
+	table.rt.activity td.a-detail { grid-row:2; grid-column:2 / -1; font-size:13px; white-space:normal; overflow-wrap:anywhere; }
+	table.rt.activity td.a-detail:empty { display:block; }
+	table.rt.mailbox { table-layout:auto; }
+	table.rt.mailbox td { align-items:flex-start; }
+	table.rt.mailbox td > * { min-width:0; }
+	table.rt.mailbox td.mb-subject > .mb-subj { flex:1 1 0; min-width:0; text-align:start; }`;
+
 export const STYLE = raw(`
 :root { color-scheme: light dark;
 	--bg:#f6f8fc; --card:#fff; --text:#202124; --muted:#5f6368; --line:#dadce0; --soft:#eef3fb; --hover:#e9eef6;
@@ -259,52 +310,11 @@ footer.page { display:flex; justify-content:center; padding:24px 16px; }
 .sidebar .powered a:hover { background:none; }
 
 @media (max-width: 900px) {
-	.topbar { padding:8px 14px; min-height:56px; }
-	.brand { font-size:18px; }
-	.shell { display:block; padding:0 10px 16px; }
-	.sidebar { position:static; flex-direction:row; overflow-x:auto; overscroll-behavior-x:contain; gap:6px; padding:0 4px 10px; scrollbar-width:none; }
-	.sidebar::-webkit-scrollbar { display:none; }
-	.sidebar a { flex:none; height:38px; padding:0 14px; gap:8px; background:var(--card); font-size:14px; }
-	.sidebar .lang, .sidebar .powered { display:none; }
-	.mobile-only { display:flex !important; }
-	section { padding:18px; border-radius:20px; }
-	main.single, main.center { margin-top:3vh; }
-	input[type=text], input[type=email], input[type=password], input[type=url], input[type=search], input[type=number], textarea, select { max-width:none; font-size:16px; }
-	table.rt thead { display:none; }
-	table.rt, table.rt tbody, table.rt tr, table.rt td { display:block; width:100%; }
-	table.rt tr { border:1px solid var(--line); border-radius:16px; margin:10px 0; padding:4px 14px; }
-	table.rt tbody tr:hover { background:none; }
-	table.rt td, table.rt td:first-child, table.rt td:last-child { display:flex; gap:12px; align-items:center; justify-content:space-between; border:none; padding:8px 0; text-align:end; }
-	table.rt td + td { border-top:1px solid var(--line); }
-	table.rt td::before { content:attr(data-label); color:var(--muted); font-size:12px; text-align:start; flex:0 0 32%; }
-	table.rt td:empty { display:none; }
-	table.rt td > form.row, table.rt td > form.label-edit, table.rt td > .stack { flex:1; justify-content:flex-end; }
-	td input[type=text], td input[type=email], td select { max-width:none; font-size:16px; }
-	table.rt.compact tr { display:grid; gap:6px 10px; margin:6px 0; padding:10px 12px; border-radius:14px; }
-	table.rt.compact td, table.rt.compact td:first-child, table.rt.compact td:last-child { display:block; padding:0; border:none; text-align:start; min-width:0; }
-	table.rt.compact td::before { content:none; }
-	table.rt.aliases tr { grid-template-columns:auto minmax(0,1fr) auto; align-items:center; }
-	table.rt.aliases td.pick { grid-row:1; grid-column:1; width:auto; }
-	table.rt.aliases td.c-alias { grid-row:1; grid-column:2; }
-	table.rt.aliases .alias-cell { display:flex; flex-wrap:nowrap; min-width:0; }
-	table.rt.aliases .alias-cell code { overflow-wrap:anywhere; white-space:normal; }
-	table.rt.aliases td.c-used { grid-row:1; grid-column:3; color:var(--muted); font-size:12px; white-space:nowrap; }
-	table.rt.aliases td.c-note { grid-row:2; grid-column:1 / -1; }
-	table.rt.aliases td.c-mode { grid-row:3; grid-column:1 / -1; }
-	table.rt.aliases td.c-mode select { flex:1; width:100%; }
-	table.rt.aliases td.c-note input, table.rt.aliases td.c-mode select { min-height:40px; padding-top:6px; padding-bottom:6px; }
-	table.rt.aliases td.c-dest, table.rt.aliases td.c-count, table.rt.aliases td.c-created { display:none; }
-	table.rt.activity tr { grid-template-columns:5.25rem minmax(0,1fr) auto; align-items:center; gap:4px 8px; padding:8px 12px; }
-	table.rt.activity td.a-what { grid-row:1; grid-column:1; font-weight:500; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-	table.rt.activity td.a-alias { grid-row:1; grid-column:2; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-	table.rt.activity td.a-when { grid-row:1; grid-column:3; color:var(--muted); font-size:12px; white-space:nowrap; }
-	table.rt.activity td.a-status { grid-row:2; grid-column:1; }
-	table.rt.activity td.a-detail { grid-row:2; grid-column:2 / -1; font-size:13px; white-space:normal; overflow-wrap:anywhere; }
-	table.rt.activity td.a-detail:empty { display:block; }
-	table.rt.mailbox { table-layout:auto; }
-	table.rt.mailbox td { align-items:flex-start; }
-	table.rt.mailbox td > * { min-width:0; }
-	table.rt.mailbox td.mb-subject > .mb-subj { flex:1 1 0; min-width:0; text-align:start; }
+${NARROW_PAGE}
+}
+/* The same beside a wide assistant panel, whose script sets the class. */
+body.page-narrow {
+${NARROW_PAGE}
 }
 .mobile-only { display:none; }
 .toolbar { display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin:12px 0; }
@@ -414,9 +424,15 @@ section[id] { scroll-margin-top:64px; }
 
 fieldset.plain { border:0; margin:0; padding:0; min-width:0; }
 /* The AI assistant's panel */
-.assistant { position:fixed; z-index:9; inset-block:0; inset-inline-end:0; width:min(400px, 100vw); display:flex; flex-direction:column; background:var(--card); border-inline-start:1px solid var(--line); box-shadow:0 0 24px rgba(0,0,0,.12); }
+:root { --assistant-size:clamp(320px, var(--assistant-width, 400px), 100vw - 40px); }
+@media (max-width: 600px) { :root { --assistant-size:min(400px, 100vw); } .assistant-resize { display:none; } }
+@media (min-width: 1200px) { :root { --assistant-size:clamp(320px, var(--assistant-width, 400px), 100vw - 640px); } }
+.assistant { position:fixed; z-index:9; inset-block:0; inset-inline-end:0; width:var(--assistant-size); display:flex; flex-direction:column; background:var(--card); border-inline-start:1px solid var(--line); box-shadow:0 0 24px rgba(0,0,0,.12); }
+.assistant-resize { position:absolute; z-index:1; inset-block:0; inset-inline-start:-6px; width:12px; cursor:col-resize; touch-action:none; outline:none; }
+.assistant-resize::before { content:""; position:absolute; inset-block:0; inset-inline-start:5px; width:3px; } .assistant-resize::after { content:""; position:absolute; top:50%; inset-inline-start:4px; width:5px; height:40px; margin-top:-20px; border-radius:3px; background:var(--muted); opacity:.5; }
+.assistant-resize:hover::before, .assistant-resize:focus-visible::before, .assistant-resizing .assistant-resize::before { background:var(--primary); } .assistant-resizing { cursor:col-resize; user-select:none; }
 .assistant-head { display:flex; align-items:center; gap:4px; padding:12px 16px; border-bottom:1px solid var(--line); }
-.assistant-head h2 { flex:1; margin:0; } .assistant-head button { padding:0 12px; }
+.assistant-head h2 { flex:1 0 auto; margin:0; } .assistant-head button { flex:none; padding:0 12px; } .assistant-head [data-assistant-new] { flex:0 1 auto; display:block; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .assistant-log { flex:1; overflow-y:auto; overscroll-behavior:contain; padding:16px; display:flex; flex-direction:column; gap:10px; }
 .assistant-log .msg { margin:0; padding:10px 14px; border-radius:16px; max-width:92%; white-space:pre-wrap; overflow-wrap:anywhere; }
 .assistant-log .said { display:flex; align-items:center; gap:2px; max-width:100%; white-space:normal; } .assistant-log .said .msg { max-width:none; min-width:0; }
@@ -454,11 +470,12 @@ fieldset.plain { border:0; margin:0; padding:0; min-width:0; }
 .action-field input { margin-top:3px; width:18px; height:18px; flex:none; accent-color:var(--primary); }
 .action-value { min-width:0; } .action-label { display:block; color:var(--muted); font-size:13px; }
 .action-change { overflow-wrap:anywhere; } .action-change > * { unicode-bidi:isolate; white-space:pre-wrap; } .action-change del { color:var(--muted); } .action-change ins { text-decoration:none; font-weight:600; }
+.mail-peek { margin:0 0 8px; } .mail-peek button { height:auto; min-height:0; padding:4px 10px; font-size:13px; } .mail-text { margin:6px 0 0; padding:10px 12px; border-radius:10px; background:var(--soft); } .mail-text pre { margin:0; max-height:300px; overflow:auto; overscroll-behavior:contain; white-space:pre-wrap; overflow-wrap:anywhere; font:inherit; font-size:13px; unicode-bidi:plaintext; } .mail-text .help { margin:6px 0 0; } .mail-text > .help:first-child { margin:0; }
 .action-buttons { display:flex; gap:8px; margin:8px 0 0; }
 .assistant-editing { display:flex; align-items:center; justify-content:space-between; gap:8px; flex:1 0 100%; margin:0; } .assistant-editing button { flex:none; }
 .assistant form { display:flex; flex-wrap:wrap; gap:8px; align-items:flex-end; padding:12px 16px; border-top:1px solid var(--line); }
 .assistant textarea { flex:1; min-width:0; max-height:40vh; resize:none; field-sizing:content; }
-@media (min-width: 1200px) { body.assistant-open { padding-inline-end:400px; } .assistant { box-shadow:none; } }
+@media (min-width: 1200px) { body.assistant-open { padding-inline-end:var(--assistant-size); } .assistant { box-shadow:none; } }
 @media (max-width: 600px) { .topbar .assistant-text, [data-assistant-open] ~ form span { display:none; } }
 `);
 /** A short hash of a file's content: its URL changes whenever the file does. */
@@ -579,7 +596,8 @@ function securitySubnav(t: Translate, current: "/encryption" | "/passkeys"): Htm
 
 /** The chat panel. Hidden until opened; the button that opens it needs script too. */
 function assistantPanel(t: Translate): Html {
-	return html`<aside class="assistant" id="assistant" aria-label="${t("ai.title")}" hidden data-msg-approve="${t("ai.approve")}" data-msg-decline="${t("ai.decline")}" data-msg-passkey="${t("ai.needsPasskey")}" data-msg-expired="${t("ai.status.expired")}" data-msg-sensitive="${t("ai.sensitive")}" data-msg-failed="${t("ai.failed")}" data-msg-cancelled="${t("passkey.cancelled")}" data-msg-reply-failed="${t("ai.replyFailed")}" data-msg-retry="${t("ai.retry")}" data-msg-edit="${t("ai.edit")}" data-msg-confirm-delete="${t("ai.confirmDeleteChat")}" data-msg-working="${t("ai.working")}" data-msg-thinking="${t("ai.thinking")}" data-msg-writing="${t("ai.writing")}" data-msg-tokens-out="${t("ai.tokensOut")}" data-msg-tokens-in="${t("ai.tokensIn")}" data-msg-stopped="${t("ai.stopped")}">
+	return html`<aside class="assistant" id="assistant" aria-label="${t("ai.title")}" hidden data-msg-approve="${t("ai.approve")}" data-msg-decline="${t("ai.decline")}" data-msg-passkey="${t("ai.needsPasskey")}" data-msg-expired="${t("ai.status.expired")}" data-msg-sensitive="${t("ai.sensitive")}" data-msg-failed="${t("ai.failed")}" data-msg-cancelled="${t("passkey.cancelled")}" data-msg-reply-failed="${t("ai.replyFailed")}" data-msg-retry="${t("ai.retry")}" data-msg-edit="${t("ai.edit")}" data-msg-confirm-delete="${t("ai.confirmDeleteChat")}" data-msg-working="${t("ai.working")}" data-msg-thinking="${t("ai.thinking")}" data-msg-writing="${t("ai.writing")}" data-msg-tokens-out="${t("ai.tokensOut")}" data-msg-tokens-in="${t("ai.tokensIn")}" data-msg-stopped="${t("ai.stopped")}" data-msg-mail-show="${t("ai.mail.show")}" data-msg-mail-hide="${t("ai.mail.hide")}" data-msg-mail-cut="${t("ai.mail.cut")}" data-msg-mail-gone="${t("ai.mail.gone")}" data-msg-mail-attachments="${t("ai.mail.attachments")}">
+<div class="assistant-resize" data-resize role="separator" tabindex="0" aria-orientation="vertical" aria-controls="assistant" aria-valuemin="320" aria-valuenow="400" aria-label="${t("ai.width")}" title="${t("ai.width")}"></div>
 <div class="assistant-head"><h2>${t("ai.title")}</h2><button type="button" class="ghost" data-assistant-history aria-expanded="false" aria-controls="assistant-history" aria-label="${t("ai.history")}" title="${t("ai.history")}">${icon("history")}</button><button type="button" class="ghost" data-assistant-new>${t("ai.new")}</button><button type="button" class="ghost" data-assistant-close aria-label="${t("ai.close")}" title="${t("ai.close")}">✕</button></div>
 <div class="assistant-history" id="assistant-history" data-history hidden><h3>${t("ai.history")}</h3>
 <input type="search" maxlength="${String(MAX_CHAT_SEARCH_LENGTH)}" aria-label="${t("ai.search")}" placeholder="${t("ai.search")}" />
@@ -1290,8 +1308,8 @@ ${SMTP_FROM_POLICIES.map((p) => html`<option value="${p}" ${settings.smtpFromPol
 }
 
 /** What the Cloudflare token needs, as the token form names it, with the scope each one is granted on. */
-export function aiSettingsPage(t: Translate, input: { enabled: boolean; keepDays: number; options: AiOptions; fixed: Set<string>; notice?: Notice }): Html {
-	const { enabled, keepDays, options, fixed, notice } = input;
+export function aiSettingsPage(t: Translate, input: { enabled: boolean; keepDays: number; instructions: string; memory: boolean; memories: Memory[]; options: AiOptions; fixed: Set<string>; notice?: Notice }): Html {
+	const { enabled, keepDays, instructions, memory, memories, options, fixed, notice } = input;
 	const off = (key: string) => (fixed.has(key) ? "disabled" : "");
 	const fixedNote = (key: string) => (fixed.has(key) ? html`<p class="help">${t("conn.fixed")}</p>` : "");
 	const group = (providers: string, body: Html) => html`<fieldset class="plain" data-ai-for="${providers}"${providers.split(" ").includes(options.provider) ? "" : html` hidden disabled`}>${body}</fieldset>`;
@@ -1335,6 +1353,13 @@ ${AI_EFFORTS.map((effort) => html`<option value="${effort}" ${options.effort ===
 <label for="aiMaxTokens">${t("ai.maxTokens")}</label>
 <input id="aiMaxTokens" name="aiMaxTokens" type="number" min="${String(AI_MAX_TOKENS_RANGE.min)}" max="${String(AI_MAX_TOKENS_RANGE.max)}" value="${String(options.maxTokens ?? "")}" ${off("aiMaxTokens")} />
 <p class="help">${t("ai.maxTokensHelp")}</p>${fixedNote("aiMaxTokens")}
+<label for="aiTimeout">${t("ai.timeout")}</label>
+<input id="aiTimeout" name="aiTimeout" type="number" min="${String(AI_TIMEOUT_RANGE.min)}" max="${String(AI_TIMEOUT_RANGE.max)}" value="${String(options.timeout ?? "")}" placeholder="${String(DEFAULT_AI_TIMEOUT)}" ${off("aiTimeout")} />
+<p class="help">${t("ai.timeoutHelp", { seconds: String(DEFAULT_AI_TIMEOUT) })}</p>${fixedNote("aiTimeout")}
+<label for="aiInstructions">${t("ai.instructions")}</label>
+<textarea id="aiInstructions" name="aiInstructions" rows="5" maxlength="${String(MAX_AI_INSTRUCTIONS)}" placeholder="${t("ai.instructionsExample")}">${instructions}</textarea>
+<p class="help">${t("ai.instructionsHelp")}</p>
+${checkbox("aiMemory", memory, t("ai.memory"), t("ai.memoryHelp"))}
 <label for="aiChatRetentionDays">${t("ai.keepDays")}</label>
 <input id="aiChatRetentionDays" name="aiChatRetentionDays" type="number" min="0" max="3650" value="${String(keepDays)}" required />
 <p class="help">${t("ai.keepDaysHelp")}</p>
@@ -1343,6 +1368,19 @@ ${errorBox(t)}
 </form>
 <form method="post" action="/settings/ai/test"><button>${t("ai.test")}</button></form>
 </section>
+${memory || memories.length ? html`<section>
+<h2>${t("ai.memories")}</h2>
+${memory ? "" : html`<p class="notice">${t("ai.memoriesOff")}</p>`}
+${memories.length === 0
+	? html`<p class="muted">${t("ai.memoriesEmpty")}</p>`
+	: html`<div class="table-wrap"><table class="rt"><thead><tr><th>${t("dash.colNote")}</th><th>${t("bl.colAdded")}</th><th></th></tr></thead><tbody>
+${memories.map(
+	({ id, content, created_at }) => html`<tr><td data-label="${t("dash.colNote")}" dir="auto">${content}</td><td data-label="${t("bl.colAdded")}">${timeTag(created_at, t.locale)}</td>
+<td data-label=""><form class="inline" method="post" action="/settings/ai/memory/${String(id)}/delete"><button class="danger" aria-label="${t("bulk.delete")}: ${content}">${t("bulk.delete")}</button></form></td></tr>`,
+)}
+</tbody></table></div>
+${memories.length > 1 ? html`<form method="post" action="/settings/ai/memory/clear" data-confirm="${t("ai.memoryConfirmAll")}"><button class="danger">${t("ai.memoryForgetAll")}</button></form>` : ""}`}
+</section>` : ""}
 </main>`,
 		{ t, nav: true, script: true, current: "/settings/ai", path: "/settings/ai" },
 	);
@@ -2102,17 +2140,7 @@ ${swatches(t, label.colour, label.id)}
 
 // ---------- rules ----------
 
-function conditionText(t: Translate, condition: Condition): string {
-	return `${t(`rules.type.${condition.type}`)} ${t(`rules.match.${condition.match}`)} “${condition.values.join("”, “")}”`;
-}
 
-function actionText(t: Translate, action: Action): string {
-	if (action.type === "block" || action.type === "removeAttachments" || action.type === "store" || action.type === "quarantine") return t(`rules.action.${action.type}`);
-	if (action.type === "banner") return `${t("rules.action.banner")} (${action.value})`;
-	// Only the host: a webhook address often carries a token of its own.
-	if (action.type === "webhook") return `${t("rules.action.webhook")} (${URL.canParse(action.value) ? new URL(action.value).host : "?"})`;
-	return `${t(`rules.action.${action.type}`)} “${action.value}”`;
-}
 
 export function rulesPage(t: Translate, input: { rules: Rule[]; notice?: Notice; webhookKey?: string }): Html {
 	const { rules, notice, webhookKey } = input;

@@ -24,11 +24,15 @@ export const MODEL_PATTERN = /^[\w@][\w@.:/+-]{0,199}$/;
 export const AI_EFFORTS = ["none", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
 export type AiEffort = (typeof AI_EFFORTS)[number];
 export const isAiEffort = (value: unknown): value is AiEffort => AI_EFFORTS.includes(value as AiEffort);
-export const AI_MAX_TOKENS_RANGE = { min: 256, max: 128_000 } as const;
-/** The number of tokens in a text field; null when it is not one that can be used. */
-export function parseMaxTokens(value: string): number | null {
-	const count = /^\d{1,6}$/.test(value) ? Number(value) : 0;
-	return count >= AI_MAX_TOKENS_RANGE.min && count <= AI_MAX_TOKENS_RANGE.max ? count : null;
+type Range = { readonly min: number; readonly max: number };
+export const AI_MAX_TOKENS_RANGE: Range = { min: 256, max: 128_000 };
+/** Seconds that one answer may take. The default is long enough for most models that think hard. */
+export const AI_TIMEOUT_RANGE: Range = { min: 10, max: 900 };
+export const DEFAULT_AI_TIMEOUT = 240;
+/** The whole number in a text field; null when it is not one within the range. */
+export function parseWithin(value: string, { min, max }: Range): number | null {
+	const count = /^\d{1,6}$/.test(value) ? Number(value) : -1;
+	return count >= min && count <= max ? count : null;
 }
 
 export type AiOptions = {
@@ -43,6 +47,8 @@ export type AiOptions = {
 	effort?: AiEffort;
 	/** The longest answer in tokens, thinking included. Left out: the defaults below. */
 	maxTokens?: number;
+	/** Seconds that one answer may take. Left out: DEFAULT_AI_TIMEOUT. */
+	timeout?: number;
 	/** An environment value that cannot be used. Nothing is sent anywhere until it is put right. */
 	problem?: string;
 };
@@ -54,7 +60,8 @@ export type ToolOutput = { id: string; name: string; content: string; error?: bo
 /** What a turn took up to and with a message. `exact` is false when tokens had to be estimated. */
 export type TurnStats = { seconds: number; output: number; input?: number; exact: boolean };
 export type ChatMessage =
-	| { role: "user"; text: string; at: number }
+	/** `local` is the time where the owner is, `page` what they were looking at. Kept as sent: what the model got before must not change. */
+	| { role: "user"; text: string; at: number; local?: string; page?: string }
 	/** `raw` is what the provider wants back unchanged (its reasoning); only for the same setup, named by `from`. */
 	| { role: "assistant"; text: string; calls: ToolCall[]; from?: string; raw?: unknown; stats?: TurnStats; stopped?: true }
 	| { role: "tool"; results: ToolOutput[] };
@@ -65,8 +72,6 @@ export type Completion = { text: string; calls: ToolCall[]; raw?: unknown; usage
 /** The model declined to answer. */
 export class AiRefusal extends Error {}
 
-/** Long enough for a model that thinks hard. */
-const TIMEOUT_MS = 240_000;
 const MAX_RESPONSE_BYTES = 2 * 1024 * 1024;
 const MAX_OUTPUT_TOKENS = 16_000;
 /** Workers AI models otherwise stop after a small default. */
@@ -122,7 +127,8 @@ function readUsage(usage: unknown, inputs: string[], output: string): { usage?: 
 }
 /** An answer the owner stopped goes back to the model as such. */
 const saidText = (message: { text: string; stopped?: true }) => (message.stopped ? `${message.text}\n\n[The owner stopped this answer.]`.trim() : message.text);
-const userText = (message: { text: string; at: number }) => `${message.text}\n\n[Sent ${new Date(message.at * 1000).toISOString()}]`;
+const userText = ({ text, at, local, page }: { text: string; at: number; local?: string; page?: string }) =>
+	`${text}\n\n[Sent ${new Date(at * 1000).toISOString()}${local ? `, for the owner ${local}` : ""}${page ? `, from the page ${page}` : ""}]`;
 
 function parseArgs(value: unknown): Json | null {
 	if (isObject(value)) return value;
@@ -275,14 +281,16 @@ async function send(env: Env, options: AiOptions, request: CompletionRequest): P
 		...(onPart ? { stream: true, ...(format === "openai" ? { stream_options: { include_usage: true } } : {}) } : {}),
 	};
 	const inOnePiece = () => send(env, options, { ...request, onPart: undefined });
-	const failure = (error: unknown) => new AiError(signal.aborted ? "No answer in time." : errorDetail(error instanceof Error ? error.message : String(error), options.apiKey));
+	const seconds = options.timeout ?? DEFAULT_AI_TIMEOUT;
+	const limit = AbortSignal.timeout(seconds * 1000);
+	const failure = (error: unknown) => new AiError(limit.aborted ? `No answer in time: the limit is ${seconds} seconds.` : signal.aborted ? "No answer in time." : errorDetail(error instanceof Error ? error.message : String(error), options.apiKey));
 	const readStream = async (stream: ReadableStream<Uint8Array>) => {
 		const answer = await (format === "openai" ? readOpenAiStream : readAnthropicStream)(stream, signal, onPart ?? (() => undefined)).catch((error) => {
 			throw failure(error);
 		});
 		return parse(answer);
 	};
-	const signal = AbortSignal.any([AbortSignal.timeout(TIMEOUT_MS), ...(request.signal ? [request.signal] : [])]);
+	const signal = AbortSignal.any([limit, ...(request.signal ? [request.signal] : [])]);
 	if (signal.aborted) throw new AiError("Stopped.");
 	if (options.provider === "cloudflare") {
 		if (!env.AI) throw new AiError('This Worker has no AI binding. Add "ai": { "binding": "AI" } to its Wrangler configuration and deploy again.');

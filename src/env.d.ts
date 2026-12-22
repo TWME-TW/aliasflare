@@ -43,4 +43,6 @@ interface Env {
 	AI_GATEWAY?: string;
 	AI_EFFORT?: string;
 	AI_MAX_TOKENS?: string;
+	/** Seconds that one answer may take. */
+	AI_TIMEOUT?: string;
 }

@@ -863,9 +863,12 @@ export const APP_SCRIPT = `(() => {
     if (url.pathname === location.pathname && url.search === location.search && url.hash) return;
     leaving(link);
   });
-  for (const form of document.querySelectorAll('form[method="get"], form:not([method])')) {
-    form.addEventListener("submit", (event) => { if (!event.defaultPrevented && !form.hasAttribute("data-autosave")) leaving(null); });
-  }
+  // On the document, so that a form a script handles (the assistant's chat) has said so by now.
+  document.addEventListener("submit", (event) => {
+    const form = event.target;
+    if (event.defaultPrevented || form.hasAttribute("data-autosave")) return;
+    if ((form.getAttribute("method") || "get").toLowerCase() === "get") leaving(null);
+  });
   // Coming back with the Back button shows the page as it was left: take the bar away and put the
   // sidebar highlight back on this page's item.
   addEventListener("pagehide", (event) => { if (event.persisted) restoreNav(); });
