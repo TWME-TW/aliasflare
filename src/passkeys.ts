@@ -164,10 +164,12 @@ export async function checkSetupCode(env: Env, code: string): Promise<boolean> {
 	return results.map((row) => safeEqual(entered, row.challenge)).includes(true);
 }
 
-export type RegistrationPurpose = "register" | "setup_register";
+/** "recover" and "replace" register the passkey that takes the place of all others (see replaceAllPasskeys). */
+export type RegistrationPurpose = "register" | "setup_register" | "recover" | "replace";
 
 export async function registrationOptions(db: D1Database, rp: RelyingParty, purpose: RegistrationPurpose = "register") {
-	const existing = await listPasskeys(db);
+	// The passkeys about to be removed may sit on the very device that registers the new one.
+	const existing = purpose === "recover" || purpose === "replace" ? [] : await listPasskeys(db);
 	const options = await generateRegistrationOptions({
 		rpName: RP_NAME,
 		rpID: rp.rpID,
@@ -181,13 +183,14 @@ export async function registrationOptions(db: D1Database, rp: RelyingParty, purp
 	return { options, challengeId };
 }
 
-export async function completeRegistration(
+/** Checks the browser's answer to a registration challenge and returns the new passkey, not stored yet. */
+async function verifiedPasskey(
 	db: D1Database,
 	rp: RelyingParty,
 	challengeId: string | undefined,
 	response: RegistrationResponseJSON,
 	name: string,
-	purpose: RegistrationPurpose = "register",
+	purpose: RegistrationPurpose,
 ): Promise<PasskeyRow | null> {
 	const expectedChallenge = await takeChallenge(db, challengeId, purpose);
 	if (!expectedChallenge) return null;
@@ -201,7 +204,7 @@ export async function completeRegistration(
 	if (!verification.verified || !verification.registrationInfo) return null;
 	const { credential } = verification.registrationInfo;
 	const transports = normalizeTransports(credential.transports);
-	const row: PasskeyRow = {
+	return {
 		id: credential.id,
 		public_key: isoBase64URL.fromBuffer(credential.publicKey),
 		counter: credential.counter,
@@ -210,21 +213,78 @@ export async function completeRegistration(
 		created_at: now(),
 		last_used_at: null,
 	};
+}
+
+const INSERT_PASSKEY = "INSERT INTO passkeys (id, public_key, counter, transports, name, created_at) SELECT ?, ?, ?, ?, ?, ?";
+const passkeyValues = (row: PasskeyRow) => [row.id, row.public_key, row.counter, row.transports, row.name, row.created_at] as const;
+
+export async function completeRegistration(
+	db: D1Database,
+	rp: RelyingParty,
+	challengeId: string | undefined,
+	response: RegistrationResponseJSON,
+	name: string,
+	purpose: "register" | "setup_register" = "register",
+): Promise<PasskeyRow | null> {
+	const row = await verifiedPasskey(db, rp, challengeId, response, name, purpose);
+	if (!row) return null;
 	// The first passkey is only added while there is none, in the same statement, so two
 	// setup attempts at once cannot both register one.
 	const firstOnly = purpose === "setup_register" ? " WHERE NOT EXISTS (SELECT 1 FROM passkeys)" : "";
 	const inserted = await db
-		.prepare(`INSERT INTO passkeys (id, public_key, counter, transports, name, created_at) SELECT ?, ?, ?, ?, ?, ?${firstOnly}`)
-		.bind(row.id, row.public_key, row.counter, row.transports, row.name, row.created_at)
+		.prepare(`${INSERT_PASSKEY}${firstOnly}`)
+		.bind(...passkeyValues(row))
 		.run();
 	return inserted.meta.changes > 0 ? row : null;
+}
+
+/** What allows replacing every passkey: the current recovery code (its hash), or the session doing it. */
+export type ReplaceAuthority = { recoveryHash: string } | { sessionId: string };
+
+/**
+ * Registers a new passkey in place of all others, in one transaction: the others and every session
+ * end, and so does the recovery code. The authority is checked again inside that transaction, so a
+ * code works once even with two attempts at the same moment, and when registering fails nothing changes.
+ */
+export async function replaceAllPasskeys(
+	db: D1Database,
+	rp: RelyingParty,
+	challengeId: string | undefined,
+	response: RegistrationResponseJSON,
+	name: string,
+	authority: ReplaceAuthority,
+	options: { revokeKeys: boolean },
+): Promise<PasskeyRow | null> {
+	const recovering = "recoveryHash" in authority;
+	const row = await verifiedPasskey(db, rp, challengeId, response, name, recovering ? "recover" : "replace");
+	if (!row) return null;
+	const allowed = recovering
+		? "EXISTS (SELECT 1 FROM recovery_code WHERE hash = ?)"
+		: "EXISTS (SELECT 1 FROM sessions s JOIN passkeys p ON p.id = s.passkey_id WHERE s.id = ?)";
+	// Everything after the insert happens only if the insert did.
+	const added = "EXISTS (SELECT 1 FROM passkeys WHERE id = ?)";
+	const [inserted] = await db.batch([
+		db.prepare(`${INSERT_PASSKEY} WHERE ${allowed}`).bind(...passkeyValues(row), recovering ? authority.recoveryHash : authority.sessionId),
+		db.prepare(`DELETE FROM sessions WHERE ${added}`).bind(row.id),
+		db.prepare(`DELETE FROM passkeys WHERE id != ? AND ${added}`).bind(row.id, row.id),
+		db.prepare(`UPDATE recovery_code SET hash = NULL WHERE ${added}`).bind(row.id),
+		...(options.revokeKeys ? ["api_keys", "mail_passwords"].map((table) => db.prepare(`DELETE FROM ${table} WHERE ${added}`).bind(row.id)) : []),
+	]);
+	return (inserted?.meta.changes ?? 0) > 0 ? row : null;
 }
 
 /** "login" signs in; "reauth" confirms the passkey again inside a session, before adding or removing a passkey, say. */
 export type AuthenticationPurpose = "login" | "reauth";
 
 export async function authenticationOptions(db: D1Database, rp: RelyingParty, purpose: AuthenticationPurpose = "login") {
-	const options = await generateAuthenticationOptions({ rpID: rp.rpID, userVerification: "required" });
+	// A device keeps the passkeys that were removed here. Inside a session the browser is told which
+	// ones still count, so it does not offer those; signing in names none, as anyone can ask.
+	const known = purpose === "reauth" ? await listPasskeys(db) : [];
+	const options = await generateAuthenticationOptions({
+		rpID: rp.rpID,
+		userVerification: "required",
+		...(known.length ? { allowCredentials: known.map((row) => ({ id: row.id, transports: transportsOf(row) })) } : {}),
+	});
 	const challengeId = await storeChallenge(db, purpose, options.challenge);
 	return { options, challengeId };
 }

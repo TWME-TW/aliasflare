@@ -13,6 +13,7 @@ import type { ImportResult } from "./importer";
 import { MAILBOX_FOLDERS } from "./mailbox";
 import type { MailPasswordRow } from "./mail-passwords";
 import type { PasskeyRow } from "./passkeys";
+import type { RecoveryState } from "./recovery";
 import type { SessionRow } from "./sessions";
 import {
 	ALIAS_SEPARATORS,
@@ -576,7 +577,7 @@ function errorBox(t: Translate): Html {
 	return html`<p class="error" role="alert" data-error hidden></p><span hidden data-msg-unsupported="${t("passkey.unsupported")}" data-msg-cancelled="${t("passkey.cancelled")}"></span>`;
 }
 
-export function loginPage(t: Translate): Html {
+export function loginPage(t: Translate, input: { recovery: boolean }): Html {
 	return page(
 		t("login.title"),
 		html`<main class="center"><section>
@@ -586,8 +587,31 @@ export function loginPage(t: Translate): Html {
 <p><button class="primary">${t("login.button")}</button></p>
 ${errorBox(t)}
 </form>
+${input.recovery ? html`<p><a href="/recover">${t("rec.link")}</a></p>` : ""}
 </section></main>`,
 		{ t, script: true, path: "/login" },
+	);
+}
+
+/** Registering a new passkey with the recovery code. */
+export function recoverPage(t: Translate): Html {
+	return page(
+		t("rec.title"),
+		html`<main class="center"><section>
+<h1>${t("rec.title")}</h1>
+<p>${t("rec.intro")}</p>
+<form data-passkey="recover" data-next="/passkeys?notice=notice.recovered">
+<label for="code">${t("rec.code")}</label>
+<input id="code" name="code" type="text" class="mono" autocomplete="off" autocapitalize="characters" spellcheck="false" maxlength="80" required autofocus />
+<label for="name">${t("setup.passkeyName")}</label>
+<input id="name" name="name" type="text" value="${t("setup.defaultName")}" maxlength="60" />
+${checkbox("revoke", false, t("pk.revokeKeys"), t("pk.revokeKeysHelp"))}
+<p><button class="primary">${t("setup.button")}</button></p>
+${errorBox(t)}
+</form>
+<p><a href="/login">${t("rec.back")}</a></p>
+</section></main>`,
+		{ t, script: true, path: "/recover" },
 	);
 }
 
@@ -1410,14 +1434,18 @@ function regionName(code: string, locale: string): string {
 	}
 }
 
-export function passkeysPage(t: Translate, input: { passkeys: PasskeyRow[]; devices: DeviceView[]; host: string; notice?: Notice }): Html {
-	const { passkeys, devices, host, notice } = input;
+export function passkeysPage(t: Translate, input: { passkeys: PasskeyRow[]; devices: DeviceView[]; host: string; recovery: RecoveryState; newRecoveryCode?: string; notice?: Notice }): Html {
+	const { passkeys, devices, host, recovery, newRecoveryCode, notice } = input;
 	return page(
 		t("pk.title"),
 		html`<main>
 ${settingsSubnav(t, "/passkeys")}
 ${securitySubnav(t, "/passkeys")}
 ${noticeBox(notice)}
+${newRecoveryCode
+	? html`<section><h2>${t("pk.recCreatedTitle")}</h2><p class="notice" role="status">${t("pk.recCreated")}</p>
+<div class="row mt12"><input type="text" readonly value="${newRecoveryCode}" aria-label="${t("rec.code")}" data-select spellcheck="false" class="mono" />${copyButton(t, newRecoveryCode)}<button type="button" data-download="${`aliasflare · ${host}\n${newRecoveryCode}\n`}" data-filename="aliasflare-recovery-code.txt" hidden>${t("pk.recDownload")}</button></div></section>`
+	: ""}
 <section>
 <h2>${t("pk.title")}</h2>
 ${passkeys.length === 1 ? html`<p class="notice">${t("pk.onlyOne")} <a href="#add">${t("pk.add")} <span class="arrow" aria-hidden="true">→</span></a></p>` : ""}
@@ -1458,6 +1486,27 @@ ${devices.length > 1
 <label for="name">${t("pk.name")}</label>
 <div class="row"><input id="name" name="name" type="text" value="${t("pk.defaultName")}" maxlength="60" /><button class="primary">${t("setup.button")}</button></div>
 <p class="help">${t("pk.addHelp")} ${t("pk.reauthHelp")}</p>
+${errorBox(t)}
+</form>
+</section>
+<section id="recovery">
+<h2>${t("rec.code")} <span class="pill ${recovery.on ? "ok" : ""}">${t(recovery.on ? "pk.recOn" : "pk.recOff")}</span></h2>
+<p class="help">${t("pk.recHelp")}</p>
+${recovery.on && !recovery.ready ? html`<p class="notice">${t("pk.recNone")}</p>` : ""}
+${recovery.createdAt ? html`<p>${t("pk.colAdded")}: ${timeTag(recovery.createdAt, t.locale)}</p>` : ""}
+<div class="row mt12">
+<form method="post" action="/recovery-code" data-reauth${recovery.ready ? html` data-confirm="${t("pk.recConfirmNew")}"` : ""}><button class="${recovery.ready ? "" : "primary"}">${t(recovery.on ? "pk.recNew" : "pk.recTurnOn")}</button>${errorBox(t)}</form>
+${recovery.on ? html`<form method="post" action="/recovery-code/off" data-reauth data-confirm="${t("pk.recConfirmOff")}"><button class="danger">${t("pk.recTurnOff")}</button>${errorBox(t)}</form>` : ""}
+</div>
+</section>
+<section id="replace">
+<h2>${t("pk.replaceTitle")}</h2>
+<p class="help">${t("pk.replaceHelp")}</p>
+<form data-passkey="replace" data-next="/passkeys?notice=notice.passkeysReplaced" data-confirm="${t("pk.confirmReplace")}">
+<label for="replace-name">${t("pk.name")}</label>
+<input id="replace-name" name="name" type="text" value="${t("setup.defaultName")}" maxlength="60" />
+${checkbox("revoke", false, t("pk.revokeKeys"), t("pk.revokeKeysHelp"))}
+<p><button class="danger">${t("pk.replaceTitle")}</button></p>
 ${errorBox(t)}
 </form>
 </section>

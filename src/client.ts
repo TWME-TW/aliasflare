@@ -56,7 +56,7 @@ export const PASSKEY_SCRIPT = `
         transports: r.getTransports ? r.getTransports() : undefined,
       },
     };
-    await post(base + "/verify", { response, name: fields.name || "" });
+    await post(base + "/verify", { ...fields, response });
   }
 
   async function login(base, preset) {
@@ -119,6 +119,7 @@ export const PASSKEY_SCRIPT = `
 
   for (const form of document.querySelectorAll("form[data-passkey]")) {
     form.addEventListener("submit", async (event) => {
+      if (event.defaultPrevented) return;
       event.preventDefault();
       show(form, "");
       const messages = form.querySelector("[data-msg-unsupported]")?.dataset || {};
@@ -128,7 +129,8 @@ export const PASSKEY_SCRIPT = `
       try {
         const flow = form.dataset.passkey;
         if (flow === "login") await login("/login");
-        else if (flow === "setup") await register(form, "/setup");
+        else if (flow === "setup" || flow === "recover") await register(form, "/" + flow);
+        else if (flow === "replace") { await reauth(); await register(form, "/passkeys/replace"); }
         else { await reauth(); await register(form, "/passkeys"); }
         location.href = form.dataset.next || "/";
       } catch (error) {
@@ -486,6 +488,21 @@ export const APP_SCRIPT = `(() => {
       } catch {
         show(button.dataset.copy, false);
       }
+    });
+  }
+  // Saves a text shown once, such as the recovery code, as a file.
+  for (const button of document.querySelectorAll("button[data-download]")) {
+    if (!window.Blob || !URL.createObjectURL) continue;
+    button.hidden = false;
+    button.addEventListener("click", () => {
+      const url = URL.createObjectURL(new Blob([button.dataset.download], { type: "text/plain" }));
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = button.dataset.filename;
+      document.body.append(link);
+      link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 60000);
     });
   }
   // A key pair made in this browser: the public key goes into the form's key field, the private
