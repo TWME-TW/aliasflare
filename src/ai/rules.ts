@@ -11,8 +11,8 @@ type Json = Record<string, unknown>;
 
 export type RuleProposal =
 	| { tool: "create_rule"; after: RuleInput }
-	/** `place` is where it stands among the rules, from 1. */
-	| { tool: "change_rule"; id: string; before: RuleInput; after: RuleInput; place?: { from: number; to: number } }
+	/** `place` is where it stands among the rules, from 1. `frees`: rules that send mail out would run before this block rule. */
+	| { tool: "change_rule"; id: string; before: RuleInput; after: RuleInput; place?: { from: number; to: number; frees?: true } }
 	| { tool: "delete_rule"; id: string; before: RuleInput };
 export const isRuleProposal = (proposal: { tool: string }): proposal is RuleProposal => proposal.tool === "create_rule" || proposal.tool === "change_rule" || proposal.tool === "delete_rule";
 
@@ -162,7 +162,8 @@ export async function proposeRule(db: D1Database, settings: Settings, tool: Rule
 		if (args.position !== undefined && !(Number.isInteger(args.position) && (args.position as number) >= 1 && (args.position as number) <= rules.length)) return { error: `position must be from 1 to ${rules.length}.` };
 		const to = (args.position as number | undefined) ?? at + 1;
 		if (same(before, after) && to === at + 1) return { error: "The rule is like that already." };
-		return { proposal: { tool: "change_rule", id: rules[at]!.id, before, after, ...(to === at + 1 ? {} : { place: { from: at + 1, to } }) } };
+		const place = { from: at + 1, to };
+		return { proposal: { tool: "change_rule", id: rules[at]!.id, before, after, ...(to === at + 1 ? {} : { place: { ...place, ...(freesOthers(rules, after, place) ? { frees: true as const } : {}) } }) } };
 	} catch (error) {
 		if (!(error instanceof RuleError)) throw error;
 		const { key, params } = ruleNotice(error);
@@ -199,6 +200,10 @@ export const ruleName = (proposal: RuleProposal): string => (proposal.tool === "
 const sendsOut = (rule: RuleInput) => rule.actions.some((action) => action.type === "forwardTo" || action.type === "webhook" || (action.type === "encryption" && action.value === "false"));
 const forcesEncryption = (rule: RuleInput) => rule.actions.some((action) => action.type === "encryption" && action.value === "true");
 
+/** Whether a block rule moves down past an active rule that sends something out, which it then no longer stops. */
+const freesOthers = (rules: Rule[], rule: RuleInput, { from, to }: { from: number; to: number }) =>
+	rule.active && rule.actions.some((action) => action.type === "block") && rules.slice(from, to).some((passed) => !!passed.active && sendsOut(contents(passed)));
+
 /** Whether mail, or word of it, could reach someone it does not reach now, or go there unencrypted. */
 export function ruleNeedsPasskey(proposal: RuleProposal): boolean {
 	if (proposal.tool === "delete_rule") return proposal.before.active && forcesEncryption(proposal.before);
@@ -209,7 +214,7 @@ export function ruleNeedsPasskey(proposal: RuleProposal): boolean {
 	const weakensEncryption = before.active && forcesEncryption(before) && (!same({ ...before, name: "" }, { ...after, name: "" }) || !!place);
 	// Another name, and turning it off (without weakening encryption), let nothing more out.
 	const sendsMore = sendsOut(after) && (!same({ ...before, name: "", active: after.active && before.active }, { ...after, name: "" }) || (after.active && !!place));
-	return weakensEncryption || sendsMore;
+	return weakensEncryption || sendsMore || !!place?.frees;
 }
 
 /** Saves an approved rule, unless it changed since it was proposed. */
@@ -225,8 +230,11 @@ export async function runRule(db: D1Database, settings: Settings, proposal: Rule
 		if (!rule || !same(contents(rule), before)) return { stale: true };
 		if (proposal.tool === "delete_rule") return (await deleteRule(db, id)) ? { done: { deleted: { id, name: rule.name } } } : { stale: true };
 		const { after, place } = proposal;
-		const ids = place ? (await listRules(db)).map((item) => item.id) : [];
+		const rules = place ? await listRules(db) : [];
+		const ids = rules.map((item) => item.id);
 		if (place && (ids[place.from - 1] !== id || place.to > ids.length)) return { stale: true };
+		// The passkey was not asked for then, and would be now.
+		if (place && !place.frees && freesOthers(rules, after, place)) return { stale: true };
 		if (!same(before, after)) {
 			if (!same(before.actions, after.actions) || after.active) await checkForwardTo(db, settings, after);
 			await updateRule(db, id, after);

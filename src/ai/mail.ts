@@ -80,7 +80,8 @@ export function plain(text: string): string {
 		.replace(/\r\n?|[\u2028\u2029]/g, "\n")
 		.replace(/[\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}]/gu, (char) => (/[\n\t\u200c\u200d\ufe0e\ufe0f]/.test(char) ? char : ""))
 		.replace(/[\u200c\u200d]{2,}|[\ufe0e\ufe0f]{2,}/g, "")
-		.replace(/[ \t\u00a0\u2007]{3,}/g, " ")
+		// Newsletters pad their preview with spaces and joiners in turn.
+		.replace(/[ \t\u00a0\u2007\u200c\u200d]{3,}/g, " ")
 		.replace(/[ \t]+\n/g, "\n")
 		.replace(/\n{3,}/g, "\n\n")
 		.trim();
@@ -91,7 +92,7 @@ export function plainLine(text: string): string {
 	return text
 		.replace(/[\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}]/gu, (char) => (/[\n\r\t\u200c\u200d\ufe0e\ufe0f]/.test(char) ? char : ""))
 		.replace(/[\u200c\u200d]{2,}|[\ufe0e\ufe0f]{2,}/g, "")
-		.replace(/\s+/g, " ")
+		.replace(/[\s\u200c\u200d]{3,}|\s+/g, " ")
 		.trim();
 }
 
