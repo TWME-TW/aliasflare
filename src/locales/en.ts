@@ -137,6 +137,9 @@ export const en = {
 	"pk.name": "Name",
 	"pk.defaultName": "Another device",
 	"pk.addHelp": "Register a second device so losing one does not lock you out.",
+	"pk.onlyOne": "You have only one passkey. If you lose it, you cannot sign in: add another one, on a different device or a security key.",
+	"pk.hostHelp": "A passkey works only on the address it was added on. This dashboard is open on {host}.",
+	"pk.confirmRemove": "Remove the passkey {name}? Every device signed in with it is signed out.",
 
 	"bl.title": "Blocklist",
 	"bl.help": "Mail from these senders is never forwarded, to any alias. A domain also covers its subdomains.",
@@ -202,6 +205,8 @@ export const en = {
 	"notice.passkeyAdded": "Passkey added.",
 	"notice.passkeyRemoved": "Passkey removed.",
 	"notice.lastPasskey": "The last passkey cannot be removed.",
+	"notice.passkeyRenamed": "Passkey renamed.",
+	"notice.passkeyMissing": "That passkey no longer exists.",
 	"notice.badMode": "Unknown forwarding mode.",
 	"notice.modeSaved": "{alias}: forwarding mode saved.",
 	"notice.aliasDestinationSaved": "Forwarding address for {alias} saved.",

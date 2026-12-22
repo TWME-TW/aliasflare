@@ -135,6 +135,9 @@ const dictionary: Dictionary = {
 	"pk.name": "Jina",
 	"pk.defaultName": "Kifaa kingine",
 	"pk.addHelp": "Sajili kifaa cha pili ili kupoteza kimoja kusikufungie nje.",
+	"pk.onlyOne": "Una passkey moja tu. Ukiipoteza, hutaweza kuingia: ongeza nyingine, kwenye kifaa tofauti au kifaa cha usalama (security key).",
+	"pk.hostHelp": "Passkey hufanya kazi tu kwenye anwani ilipoongezwa. Dashibodi hii imefunguliwa kwenye {host}.",
+	"pk.confirmRemove": "Ondoa passkey {name}? Kila kifaa kilichoingia nayo kitatoka.",
 
 	"bl.title": "Orodha ya waliozuiwa",
 	"bl.help": "Barua kutoka kwa watumaji hawa hazitumwi kamwe, kwa lakabu yoyote. Kikoa pia hujumuisha vikoa vyake vidogo.",
@@ -200,6 +203,8 @@ const dictionary: Dictionary = {
 	"notice.passkeyAdded": "Passkey imeongezwa.",
 	"notice.passkeyRemoved": "Passkey imeondolewa.",
 	"notice.lastPasskey": "Passkey ya mwisho haiwezi kuondolewa.",
+	"notice.passkeyRenamed": "Jina la passkey limebadilishwa.",
+	"notice.passkeyMissing": "Passkey hiyo haipo tena.",
 	"notice.badMode": "Hali ya utumaji haijulikani.",
 	"notice.modeSaved": "{alias}: hali ya utumaji imehifadhiwa.",
 	"notice.aliasDestinationSaved": "Anwani ya kutuma ya {alias} imehifadhiwa.",

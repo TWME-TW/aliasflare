@@ -135,6 +135,9 @@ const dictionary: Dictionary = {
 	"pk.name": "Suna",
 	"pk.defaultName": "Wata na'ura",
 	"pk.addHelp": "Yi rajistar na'ura ta biyu don rasa ɗaya kada ya kulle ka a waje.",
+	"pk.onlyOne": "Kana da passkey guda ɗaya kawai. Idan ka rasa shi, ba za ka iya shiga ba: ƙara wani, a wata na'ura ko maɓallin tsaro.",
+	"pk.hostHelp": "Passkey yana aiki ne kawai a adireshin da aka ƙara shi. Wannan dashboard yana buɗe a {host}.",
+	"pk.confirmRemove": "Cire passkey {name}? Duk na'urar da ta shiga da shi za a fitar da ita.",
 
 	"bl.title": "Jerin da aka toshe",
 	"bl.help": "Ba a taɓa tura saƙonni daga waɗannan masu aikawa zuwa kowane laƙabi ba. Domain yana kuma ƙunshe da subdomains ɗinsa.",
@@ -200,6 +203,8 @@ const dictionary: Dictionary = {
 	"notice.passkeyAdded": "An ƙara passkey.",
 	"notice.passkeyRemoved": "An cire passkey.",
 	"notice.lastPasskey": "Ba za a iya cire passkey na ƙarshe ba.",
+	"notice.passkeyRenamed": "An sake sunan passkey.",
+	"notice.passkeyMissing": "Wannan passkey ba ya wanzuwa yanzu.",
 	"notice.badMode": "Yanayin tura saƙo da ba a sani ba.",
 	"notice.modeSaved": "{alias}: an ajiye yanayin tura saƙo.",
 	"notice.aliasDestinationSaved": "An ajiye adireshin tura saƙo na {alias}.",

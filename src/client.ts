@@ -86,8 +86,8 @@ export const PASSKEY_SCRIPT = `
     });
   }
 
-  // Adding a passkey or an API key, or changing the connection once a key is stored, asks for the
-  // passkey again, unless it was confirmed a few minutes ago.
+  // Adding or removing a passkey, adding an API key, or changing the connection once a key is stored
+  // asks for the passkey again, unless it was confirmed a few minutes ago.
   async function reauth() {
     const first = await post("/reauth/options");
     if (!first.fresh) await login("/reauth", first);
@@ -101,7 +101,8 @@ export const PASSKEY_SCRIPT = `
 
   for (const form of document.querySelectorAll("form[data-reauth]")) {
     form.addEventListener("submit", async (event) => {
-      if (!form.reportValidity()) return;
+      // The page script asked first (data-confirm) and the answer was no.
+      if (event.defaultPrevented || !form.reportValidity()) return;
       event.preventDefault();
       show(form, "");
       const button = form.querySelector("button");

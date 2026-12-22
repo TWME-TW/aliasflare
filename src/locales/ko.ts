@@ -135,6 +135,9 @@ const dictionary: Dictionary = {
 	"pk.name": "이름",
 	"pk.defaultName": "다른 기기",
 	"pk.addHelp": "기기 하나를 잃어버려도 접근할 수 있도록 두 번째 기기를 등록하세요.",
+	"pk.onlyOne": "패스키가 하나뿐입니다. 잃어버리면 로그인할 수 없으니, 다른 기기나 보안 키에 하나를 더 추가하세요.",
+	"pk.hostHelp": "패스키는 추가된 주소에서만 작동합니다. 이 대시보드는 {host}에서 열려 있습니다.",
+	"pk.confirmRemove": "패스키 {name}을(를) 삭제할까요? 이 패스키로 로그인한 모든 기기는 로그아웃됩니다.",
 
 	"bl.title": "차단 목록",
 	"bl.help": "이 발신자들의 메일은 어떤 별칭으로도 전달되지 않습니다. 도메인을 지정하면 하위 도메인도 포함됩니다.",
@@ -200,6 +203,8 @@ const dictionary: Dictionary = {
 	"notice.passkeyAdded": "패스키를 추가했습니다.",
 	"notice.passkeyRemoved": "패스키를 삭제했습니다.",
 	"notice.lastPasskey": "마지막 패스키는 삭제할 수 없습니다.",
+	"notice.passkeyRenamed": "패스키 이름을 변경했습니다.",
+	"notice.passkeyMissing": "해당 패스키는 더 이상 존재하지 않습니다.",
 	"notice.badMode": "알 수 없는 전달 모드입니다.",
 	"notice.modeSaved": "{alias}: 전달 모드를 저장했습니다.",
 	"notice.aliasDestinationSaved": "{alias}의 전달 주소를 저장했습니다.",
