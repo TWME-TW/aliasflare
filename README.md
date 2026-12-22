@@ -275,7 +275,7 @@ A chat panel beside every dashboard page: "why did nothing arrive from the shop 
 How it is kept in check:
 
 - **Every change waits for you.** The assistant only proposes. The card you approve is made by the Worker from what it stored, not from what the model says about it, and only that runs, once. A proposal lapses after 15 minutes, and is refused if the value changed in the meantime. You can untick single settings.
-- **Settings that decide where mail goes, who gets in or when stored mail is deleted** (forwarding addresses, alias domains, the app APIs, MCP, IMAP, POP3, SMTP, retention and quota) are marked on the card and also ask for your passkey.
+- **Settings that decide where mail goes, who gets in, or what is kept and deleted** are marked on the card and also ask for your passkey: forwarding addresses and method, reverse alias replacement, unsubscribe handling, the DMARC failure warning, alias domains, the app APIs, MCP, IMAP, POP3 and its folders, SMTP and who it may send as, keeping mail to unknown aliases, where stored mail is kept, retention and quota.
 - **It cannot** read the content of mail, delete aliases or messages, or touch passkeys, API keys, encryption keys, the connection to Cloudflare or its own settings. Rules, labels, the blocklist and per-domain unsubscribe choices are not available to it yet either.
 - Approved changes appear in **Activity**.
 
@@ -284,6 +284,8 @@ What leaves the Worker: your messages and whatever the assistant looks up, which
 ### Environment overrides
 
 These variables or secrets win over the dashboard: `PUBLIC_URL`, `SIGNING_SECRET`, `SETUP_CODE`, `CLOUDFLARE_API_TOKEN`, `WORKER_NAME`, `MAILFLARE_URL`, `MAILFLARE_API_KEY`, `WEBHOOK_SECRET`, `OUTBOUND_PROVIDER` (`cloudflare`, `resend`, `smtp2go`, `brevo`, `postmark`, `mailgun`, `ses`, `mailbaby`, `smtp` or `custom`), `OUTBOUND_API_KEY`, `OUTBOUND_OPTIONS` (a JSON object with the provider's other fields, such as the SMTP server or the Mailgun region), `WORKERS_PLAN` (`free` or `paid`), `AI_PROVIDER` (`cloudflare`, `openai` or `anthropic`), `AI_BASE_URL`, `AI_API_KEY`, `AI_MODEL`, `AI_GATEWAY`.
+
+A value that cannot be used stops the Worker with a clear error. A bad `AI_*` value stops only the assistant; **Settings → AI assistant** says which one.
 
 ## Security model
 

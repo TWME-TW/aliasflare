@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { decide, expiredChatStatements } from "../src/ai/agent";
 import { anthropicBody, DEFAULT_CLOUDFLARE_MODEL, effectiveBaseUrl, errorDetail, openAiBody, parseAnthropic, parseOpenAi, type AiOptions, type ChatMessage } from "../src/ai/provider";
 import { SETTING_SPECS, settingChanges, settingsProblem, type SettingKey } from "../src/ai/settings-spec";
-import { ConfigError, loadConfig, redirectsStoredKey, saveConfig } from "../src/config";
+import { loadConfig, redirectsStoredKey, saveConfig } from "../src/config";
 import { now } from "../src/db";
 import { translator } from "../src/i18n";
 import { app } from "../src/index";
@@ -462,14 +462,43 @@ describe("providers", () => {
 		expect(errorDetail("err\u202e sk-secret \u2066", "sk-secret")).toBe("err …");
 	});
 
-	it("validates AI environment overrides and blocks self-host URLs on test and models", async () => {
+	it("stops only the assistant on a bad AI environment value, says which, and sends nothing", async () => {
+		const fetched = vi.fn();
+		vi.stubGlobal("fetch", fetched);
+		const ai = fakeAi({ text: "never" });
+		const { env, cookie } = await setup(ai);
+		await saveConfig(env.DB, { aiProvider: "openai", aiApiKey: "sk-secret", aiModel: "m1" });
+		for (const [name, value] of [
+			["AI_PROVIDER", "opnai"],
+			["AI_BASE_URL", "http://llm.vendor.com/v1"],
+			["AI_BASE_URL", "https://llm.vendor.com/v1?x=1"],
+			["AI_BASE_URL", "https://llm.vendor.com/v1#frag"],
+			["AI_MODEL", "bad model\u202e"],
+			["AI_GATEWAY", "../bad"],
+		] as const) {
+			const bad = { ...env, [name]: value } as Env;
+			expect((await request(bad, "/", cookie)).status, name).toBe(200);
+			const page = await request(bad, "/settings/ai", cookie);
+			expect(page.status, name).toBe(200);
+			expect(await page.text()).toContain(`role="alert">${name} `);
+			expect((await turn(bad, cookie, "hi")).find((event) => event.type === "error")!.message).toContain(name);
+			expect(noticeOf((await postForm(bad, "/settings/ai/test", cookie, {})).headers.get("Location"))).toContain(name);
+			const found = await postForm(bad, "/settings/ai/models", cookie, { aiProvider: "openai" });
+			expect(found.status).toBe(502);
+			expect(await found.text()).toContain(name);
+		}
+		expect(fetched).not.toHaveBeenCalled();
+		expect(ai.run).not.toHaveBeenCalled();
+		// A value that is not text is ignored, like the other variables.
+		expect((await request({ ...env, AI_MODEL: 5 } as unknown as Env, "/", cookie)).status).toBe(200);
+		// It can still be turned off.
+		await postForm({ ...env, AI_MODEL: "bad model" } as Env, "/settings/ai", cookie, { aiProvider: "openai" });
+		expect((await loadSettings(env.DB)).aiAssistant).toBe(false);
+	});
+
+	it("blocks self-host URLs on test and models", async () => {
 		const db = testDb();
 		const baseEnv = { DB: db, SIGNING_SECRET: TEST_SECRET } as unknown as Env;
-		await expect(loadConfig({ ...baseEnv, AI_BASE_URL: "http://llm.vendor.com/v1" })).rejects.toThrow(ConfigError);
-		await expect(loadConfig({ ...baseEnv, AI_BASE_URL: "https://llm.vendor.com/v1?x=1" })).rejects.toThrow(ConfigError);
-		await expect(loadConfig({ ...baseEnv, AI_BASE_URL: "https://llm.vendor.com/v1#frag" })).rejects.toThrow(ConfigError);
-		await expect(loadConfig({ ...baseEnv, AI_MODEL: "bad model\u202e" })).rejects.toThrow(ConfigError);
-		await expect(loadConfig({ ...baseEnv, AI_GATEWAY: "../bad" })).rejects.toThrow(ConfigError);
 		const fetched = vi.fn();
 		vi.stubGlobal("fetch", fetched);
 		await expect(findModels(options({ baseUrl: "not-a-url" }), [])).rejects.toThrow("public https");

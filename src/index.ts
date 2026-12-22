@@ -1376,8 +1376,8 @@ app.post("/settings/ai", async (c) => {
 	const read = await readAiForm(c);
 	if ("error" in read) return redirectWithNotice(c, "/settings/ai", read.error);
 	const { form, provider, values } = read;
-	// Only Cloudflare has a default model.
-	if (provider !== "cloudflare" && !(values.aiModel ?? config.ai.model)) return redirectWithNotice(c, "/settings/ai", "notice.badAi");
+	// Only Cloudflare has a default model. With a bad environment value the assistant can still be turned off.
+	if (!config.ai.problem && provider !== "cloudflare" && !(values.aiModel ?? config.ai.model)) return redirectWithNotice(c, "/settings/ai", "notice.badAi");
 	if (redirectsStoredKey(config, values) && !(await recentlyVerified(c))) return redirectWithNotice(c, "/settings/ai", "notice.reauth");
 	await saveConfig(c.env.DB, values);
 	await saveSettingKeys(c.env.DB, { aiAssistant: form.aiAssistant === "1" });

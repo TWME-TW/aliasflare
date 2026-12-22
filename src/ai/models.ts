@@ -127,6 +127,7 @@ function sorted(models: ModelInfo[]): ModelInfo[] {
 }
 
 export async function findModels(options: AiOptions, blockedHosts: string[]): Promise<ModelInfo[]> {
+	if (options.problem) throw new AiError(options.problem);
 	if (options.provider === "cloudflare") {
 		const lists = await Promise.all([catalogModels("cloudflare-workers-ai"), catalogModels("cloudflare-ai-gateway")]);
 		return sorted([...new Map(lists.flatMap((list) => [...list])).values()].filter((model) => MODEL_PATTERN.test(model.id))).slice(0, MAX_MODELS);

@@ -1262,6 +1262,7 @@ ${settingsSubnav(t, "/settings/ai")}
 ${noticeBox(notice)}
 <section>
 <h2>${t("ai.title")}</h2>
+${noticeBox({ text: options.problem ?? "", bad: true })}
 <form method="post" action="/settings/ai"${options.apiKey ? html` data-reauth` : ""}>
 ${checkbox("aiAssistant", enabled, t("ai.enable"), t("ai.enableHelp"))}
 <p class="notice">${t("ai.privacy")}</p>
