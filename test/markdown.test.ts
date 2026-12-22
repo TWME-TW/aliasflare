@@ -59,7 +59,7 @@ describe("Markdown in answers", () => {
 
 	it("links only to the dashboard's pages, and never loads an image", () => {
 		expect(show("See [Settings](/settings) or [it](/aliases/gym@a.test).")).toBe("<p>‹See ›<a href=/settings>‹Settings›</a>‹ or ›<a href=/aliases/gym@a.test>‹it›</a>‹.›</p>");
-		for (const target of ["https://evil.test/?q=1", "//evil.test", "/\\evil.test", "javascript:alert(1)", "/export/aliases.csv", "/aliases/../logout", "/settings?x=1", "data:text/html,x"]) {
+		for (const target of ["https://evil.test/?q=1", "//evil.test", "/\\evil.test", "javascript:alert(1)", "/export/aliases.csv", "/aliases/../logout", "/aliases/.", "/aliases/..", "/aliases/%2e%2e", "/aliases/%2E.", "/aliases/a\x00b", "/settings?x=1", "data:text/html,x"]) {
 			expect(show(`[Click](${target})`), target).not.toContain("<a");
 			expect(show(`![Pic](${target})`), target).not.toMatch(/<(a|img)/);
 		}
@@ -71,10 +71,24 @@ describe("Markdown in answers", () => {
 		expect(show('<img src=x onerror="alert(1)"> **<b>x</b>**')).toBe('<p>‹<img src=x onerror="alert(1)"> ›<strong>‹<b>x</b>›</strong></p>');
 	});
 
-	it("stays quick with awkward input", () => {
+	it("stays quick with awkward input and bounds table expansion", () => {
 		const started = performance.now();
 		for (const piece of ["*a ", "**", "_a", "`", "[", "](", "> ", "- ", "| ", "~~a", "# ", "1. a\n", "  - a\n", "\\"]) markdown(piece.repeat(20_000));
 		markdown(Array.from({ length: 300 }, (_, depth) => `${" ".repeat(depth)}- a`).join("\n"));
+		markdown(`a|b\n|${"-".repeat(25_000)}x`);
+		markdown(`${"[".repeat(20_000)}${"a".repeat(20_000)}](x)`);
+		markdown(`# ${"#".repeat(25_000)}`);
 		expect(performance.now() - started).toBeLessThan(3000);
+		// Wide or tall tables cannot amplify a tiny string into huge DOM trees.
+		expect(show(`${"|".repeat(40)}\n|-|\n${"|\n".repeat(50)}`)).not.toContain("<table");
+		const tall = markdown(`${"| a ".repeat(20)}|\n${"|---".repeat(20)}|\n${"|\n".repeat(300)}`);
+		let nodes = 0;
+		const count = (node: Node | string) => {
+			if (typeof node === "string") return;
+			nodes += 1;
+			for (const child of node.childNodes) count(child);
+		};
+		for (const node of tall) count(node);
+		expect(nodes).toBeLessThan(5000);
 	});
 });

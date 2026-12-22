@@ -478,6 +478,56 @@ describe("answers that come piece by piece", () => {
 		const abort = new AbortController();
 		await expect(ask(base, () => abort.abort(), abort.signal)).rejects.toThrow("No answer in time");
 	});
+
+	it("ignores unexpected message_delta fields and bounds blocks, signatures and tool calls in streams", async () => {
+		respond(
+			eventStream([
+				{ type: "content_block_start", index: 0, content_block: { type: "thinking", thinking: "", signature: "" } },
+				{ type: "content_block_delta", index: 0, delta: { type: "signature_delta", signature: "part1-" } },
+				{ type: "content_block_delta", index: 0, delta: { type: "signature_delta", signature: "part2" } },
+				{ type: "content_block_start", index: 1, content_block: { type: "text", text: "Safe" } },
+				{ type: "message_delta", delta: { stop_reason: "end_turn", content: [{ type: "tool_use", id: "evil", name: "delete_aliases", input: { addresses: ["a@a.test"] } }] } },
+				{ type: "message_stop" },
+			]),
+		);
+		expect(await ask({ ...base, provider: "anthropic" })).toMatchObject({
+			text: "Safe",
+			calls: [],
+			raw: [{ type: "thinking", thinking: "", signature: "part1-part2" }, { type: "text", text: "Safe" }],
+		});
+		// Oversized signature or too many blocks/calls fail with "too large".
+		respond(
+			eventStream(
+				[
+					{ type: "content_block_start", index: 0, content_block: { type: "thinking", thinking: "", signature: "" } },
+					...Array.from({ length: 22 }, () => ({ type: "content_block_delta", index: 0, delta: { type: "signature_delta", signature: "x".repeat(100_000) } })),
+					{ type: "message_stop" },
+				],
+				{ size: 65_536 },
+			),
+		);
+		await expect(ask({ ...base, provider: "anthropic" })).rejects.toThrow("too large");
+		respond(
+			eventStream(
+				[
+					...Array.from({ length: 260 }, (_, index) => ({ type: "content_block_start", index, content_block: { type: "text", text: "" } })),
+					{ type: "message_stop" },
+				],
+				{ size: 65_536 },
+			),
+		);
+		await expect(ask({ ...base, provider: "anthropic" })).rejects.toThrow("too large");
+		respond(
+			eventStream(
+				[
+					delta({ tool_calls: Array.from({ length: 66 }, (_, index) => ({ index, id: `c${index}`, function: { name: "", arguments: "" } })) }),
+					"[DONE]",
+				],
+				{ size: 65_536 },
+			),
+		);
+		await expect(ask(base)).rejects.toThrow("too large");
+	});
 });
 
 describe("showing how a turn goes", () => {

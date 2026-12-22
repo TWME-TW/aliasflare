@@ -143,6 +143,30 @@ class Claim {
 		return { seq, message, at };
 	}
 
+	/** Removes messages and proposals from `seq` onwards, only while this turn still holds the conversation. */
+	async truncateFrom(seq: number): Promise<void> {
+		const at = now();
+		const [, deletedMessages] = await this.db.batch([
+			this.db.prepare(`DELETE FROM ai_actions WHERE chat_id = ?1 AND message_seq >= ?5 AND EXISTS (SELECT 1 FROM ai_chats WHERE ${CLAIMED})`).bind(this.chatId, this.until, at, at + STOP_SECONDS, seq),
+			this.db.prepare(`DELETE FROM ai_messages WHERE chat_id = ?1 AND seq >= ?5 AND EXISTS (SELECT 1 FROM ai_chats WHERE ${CLAIMED})`).bind(this.chatId, this.until, at, at + STOP_SECONDS, seq),
+		]);
+		if (!deletedMessages!.meta.changes) throw new LostClaim();
+	}
+
+	/** Records proposals and ready results, only while this turn still holds the conversation. */
+	async addActions(rows: ActionRow[]): Promise<void> {
+		if (!rows.length) return;
+		const at = now();
+		const insert = this.db.prepare(
+			`INSERT INTO ai_actions (id, chat_id, message_seq, call_id, tool, input, status, result, created_at, expires_at)
+			 SELECT ?5, ?1, ?6, ?7, ?8, ?9, ?10, ?11, ?3, ?12 WHERE EXISTS (SELECT 1 FROM ai_chats WHERE ${CLAIMED})`,
+		);
+		const results = await this.db.batch(
+			rows.map((row) => insert.bind(this.chatId, this.until, at, at + STOP_SECONDS, row.id, row.message_seq, row.call_id, row.tool, row.input, row.status, row.result, row.expires_at)),
+		);
+		if (results.some((result) => !result.meta.changes)) throw new LostClaim();
+	}
+
 	release(): Promise<unknown> {
 		return this.db.prepare(`UPDATE ai_chats SET busy_until = 0, updated_at = ?3 WHERE ${CLAIMED}`).bind(this.chatId, this.until, now(), now() + STOP_SECONDS).run();
 	}
@@ -336,10 +360,7 @@ export async function runTurn(context: AiContext, t: Translate, { chat, text, re
 		if (replace !== undefined) {
 			if (!messages.some((entry) => entry.seq === replace && entry.message.role === "user")) return fail("ai.failed");
 			// Proposals of the part that goes can no longer be approved. What was done stays done and in Activity.
-			await db.batch([
-				db.prepare("DELETE FROM ai_actions WHERE chat_id = ? AND message_seq >= ?").bind(chatId, replace),
-				db.prepare("DELETE FROM ai_messages WHERE chat_id = ? AND seq >= ?").bind(chatId, replace),
-			]);
+			await claim.truncateFrom(replace);
 			({ messages, length } = await readMessages(db, chatId));
 		}
 		const history = messages.map((entry) => entry.message);
@@ -423,8 +444,7 @@ export async function runTurn(context: AiContext, t: Translate, { chat, text, re
 			}
 			// Results that are ready wait with the proposals: they go back to the model together.
 			const ready = results.map(({ id, name, ...result }): ActionRow => ({ id: newId("act"), message_seq: seq, call_id: id, tool: name.slice(0, 100), input: "{}", status: "auto", result: JSON.stringify(result), expires_at: 0 }));
-			const insert = db.prepare("INSERT INTO ai_actions (id, chat_id, message_seq, call_id, tool, input, status, result, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
-			await db.batch([...proposals, ...ready].map((row) => insert.bind(row.id, chatId, row.message_seq, row.call_id, row.tool, row.input, row.status, row.result, now(), row.expires_at)));
+			await claim.addActions([...proposals, ...ready]);
 			for (const row of proposals) emit(rowView(t, row));
 			waiting = true;
 			return emit({ type: "stats", ...stats() });

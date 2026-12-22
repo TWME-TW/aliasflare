@@ -15,6 +15,8 @@ type Listener = (part: LivePart) => void;
 /** Every token comes in an event of a few hundred bytes. */
 const MAX_STREAM_BYTES = 64 * 1024 * 1024;
 const MAX_ANSWER_LENGTH = 2 * 1024 * 1024;
+const MAX_CALLS = 64;
+const MAX_BLOCKS = 256;
 
 const INCOMPLETE = "The answer stopped in the middle.";
 
@@ -64,14 +66,18 @@ async function readEvents(stream: ReadableStream<Uint8Array>, signal: AbortSigna
 function meter(onPart: Listener) {
 	let tokens = 0;
 	let length = 0;
+	const charge = (size: number) => {
+		length += size;
+		if (length > MAX_ANSWER_LENGTH) throw new AiError("The answer is too large.");
+	};
 	return {
+		charge,
 		exact(count: unknown) {
 			if (typeof count === "number" && count > tokens) tokens = count;
 		},
 		/** `text` counts; it is passed on unless it is a tool's arguments. */
 		add(kind: LivePart["kind"], text: string, name?: string) {
-			length += text.length;
-			if (length > MAX_ANSWER_LENGTH) throw new AiError("The answer is too large.");
+			charge(text.length);
 			tokens += estimateTokens(text);
 			onPart({ kind, text: kind === "tool" ? "" : text, ...(name ? { name } : {}), tokens: Math.ceil(tokens) });
 		},
@@ -82,6 +88,7 @@ export async function readOpenAiStream(stream: ReadableStream<Uint8Array>, signa
 	const count = meter(onPart);
 	const said: Record<string, string> = {};
 	const calls = new Map<unknown, { id: unknown; function: { name: string; arguments: string } }>();
+	let lastKey: unknown;
 	let usage: Json | undefined;
 	let finish: unknown;
 	let ended = false;
@@ -114,14 +121,17 @@ export async function readOpenAiStream(stream: ReadableStream<Uint8Array>, signa
 			const fn = isObject(part.function) ? part.function : {};
 			const args = typeof fn.arguments === "string" ? fn.arguments : isObject(fn.arguments) ? JSON.stringify(fn.arguments) : "";
 			// Without an index, an id begins a new call and anything else belongs to the last one.
-			const key = part.index ?? (part.id ? `id:${String(part.id)}` : [...calls.keys()].at(-1));
+			const key = part.index ?? (part.id ? `id:${String(part.id)}` : lastKey);
 			const known = calls.get(key);
 			if (known) {
 				known.function.arguments += args;
 				count.add("tool", args);
 			} else {
+				if (calls.size >= MAX_CALLS) throw new AiError("The answer is too large.");
 				const name = typeof fn.name === "string" ? fn.name : "";
 				calls.set(key, { id: part.id, function: { name, arguments: args } });
+				lastKey = key;
+				count.charge(64);
 				count.add("tool", name + args, name);
 			}
 		}
@@ -136,7 +146,7 @@ export async function readAnthropicStream(stream: ReadableStream<Uint8Array>, si
 	/** The input of a tool call comes as pieces of JSON text. */
 	const inputs = new Map<unknown, string>();
 	let usage: Json = {};
-	let stop: Json = {};
+	let stopReason: string | null | undefined;
 	let ended = false;
 	await readEvents(stream, signal, (event) => {
 		if (!isObject(event)) return;
@@ -144,14 +154,21 @@ export async function readAnthropicStream(stream: ReadableStream<Uint8Array>, si
 		if (event.type === "message_stop") ended = true;
 		if (event.type === "message_start" && isObject(event.message) && isObject(event.message.usage)) usage = event.message.usage;
 		if (event.type === "message_delta") {
-			if (isObject(event.delta)) stop = { ...stop, ...event.delta };
+			if (isObject(event.delta) && (typeof event.delta.stop_reason === "string" || event.delta.stop_reason === null)) {
+				stopReason = event.delta.stop_reason;
+			}
 			if (isObject(event.usage)) {
 				usage = { ...usage, ...event.usage };
 				count.exact(usage.output_tokens);
 			}
 		}
 		if (event.type === "content_block_start" && isObject(event.content_block)) {
+			if (!blocks.has(event.index) && blocks.size >= MAX_BLOCKS) throw new AiError("The answer is too large.");
 			const block = { ...event.content_block };
+			const initial =
+				(block.type === "text" && typeof block.text === "string" ? block.text.length : 0) +
+				(block.type === "thinking" && typeof block.thinking === "string" ? block.thinking.length : 0);
+			count.charge(Math.max(0, JSON.stringify(block).length - initial));
 			blocks.set(event.index, block);
 			if (block.type === "tool_use") {
 				inputs.set(event.index, "");
@@ -168,8 +185,10 @@ export async function readAnthropicStream(stream: ReadableStream<Uint8Array>, si
 		} else if (delta.type === "thinking_delta" && typeof delta.thinking === "string") {
 			block.thinking = `${typeof block.thinking === "string" ? block.thinking : ""}${delta.thinking}`;
 			count.add("thinking", delta.thinking);
-		} else if (delta.type === "signature_delta") block.signature = delta.signature;
-		else if (delta.type === "input_json_delta" && typeof delta.partial_json === "string") {
+		} else if (delta.type === "signature_delta" && typeof delta.signature === "string") {
+			block.signature = `${typeof block.signature === "string" ? block.signature : ""}${delta.signature}`;
+			count.charge(delta.signature.length);
+		} else if (delta.type === "input_json_delta" && typeof delta.partial_json === "string") {
 			inputs.set(event.index, (inputs.get(event.index) ?? "") + delta.partial_json);
 			count.add("tool", delta.partial_json);
 		}
@@ -177,5 +196,5 @@ export async function readAnthropicStream(stream: ReadableStream<Uint8Array>, si
 	if (signal.aborted || !ended) throw new AiError(INCOMPLETE);
 	// The parser reads the text as JSON, and puts an empty input where it is not complete.
 	for (const [index, input] of inputs) if (input) blocks.get(index)!.input = input;
-	return { content: [...blocks.values()], ...stop, usage };
+	return { content: [...blocks.values()], ...(stopReason !== undefined ? { stop_reason: stopReason } : {}), usage };
 }

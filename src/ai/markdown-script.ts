@@ -8,20 +8,24 @@
  * (String.raw); a backtick is written \x60.
  */
 export const MARKDOWN_SCRIPT = String.raw`
-  const PAGES = /^\/(?:(?:activity|mailbox|settings|settings\/mailbox|settings\/ai|connection|blocklist|labels|rules|encryption|api-keys|passkeys|import)?|aliases\/[^\/?#\\\s]+)$/;
+  const PAGES = /^\/(?:(?:activity|mailbox|settings|settings\/mailbox|settings\/ai|connection|blocklist|labels|rules|encryption|api-keys|passkeys|import)?|aliases\/[^\/?#\\\s\x00-\x1f\x7f]+)$/;
+  const DOT_SEGMENT = /^\/aliases\/(?:\.|%2e){1,2}$/i;
+  const safePage = (target) => PAGES.test(target) && !DOT_SEGMENT.test(target);
   const LIST = /^( *)([-*+]|\d{1,9}[.)])(?: (.*))?$/;
   const FENCE = /^ {0,3}(\x60{3,}|~{3,})/;
   const HEADING = /^ {0,3}(#{1,6}) (.*)$/;
   const RULE = /^ {0,3}([-*_])(?: *\1){2,} *$/;
-  const DIVIDER = /^[ |:-]*-[ |:-]*$/;
+  const DIVIDER = /^[ |:]*-[ |:-]*$/;
   const WORD = /[\p{L}\p{N}]/u;
   const DEEPEST = 6;
+  const MAX_TABLE_COLS = 32;
+  const MAX_TABLE_CELLS = 2000;
 
   /** Bold, italics, code and links in one paragraph. */
   function inline(source, into, depth) {
     let plain = "";
     // Marks that were looked for and not found further on, so each is looked for only once.
-    const missing = {};
+    const missing = Object.create(null);
     const flush = () => { if (plain) into.append(plain); plain = ""; };
     const find = (mark, from) => {
       if (missing[mark]) return -1;
@@ -56,13 +60,14 @@ export const MARKDOWN_SCRIPT = String.raw`
       }
       if (char === "[" || (char === "!" && source[i + 1] === "[")) {
         const start = char === "!" ? i + 2 : i + 1;
-        const middle = find("](", start);
-        const end = middle > 0 ? find(")", middle + 2) : -1;
-        const label = middle > 0 ? source.slice(start, middle) : "";
-        if (end > 0 && !/[\[\]\n]/.test(label)) {
+        let middle = start;
+        while (middle < source.length && source[middle] !== "[" && source[middle] !== "]" && source[middle] !== "\n") middle += 1;
+        const end = source[middle] === "]" && source[middle + 1] === "(" ? find(")", middle + 2) : -1;
+        if (end > 0) {
+          const label = source.slice(start, middle);
           const target = source.slice(middle + 2, end).trim().split(/\s/)[0];
           flush();
-          if (char === "[" && PAGES.test(target)) {
+          if (char === "[" && safePage(target)) {
             const link = el("a", "", label || target);
             link.href = target;
             into.append(link);
@@ -70,6 +75,7 @@ export const MARKDOWN_SCRIPT = String.raw`
           i = end + 1;
           continue;
         }
+        if (char === "!") { plain += "!["; i += 2; continue; }
       }
       plain += char;
       i += 1;
@@ -106,9 +112,10 @@ export const MARKDOWN_SCRIPT = String.raw`
         box.append(el("code", "", body.join("\n")));
         out.push(box);
       } else if ((match = HEADING.exec(line))) {
-        let title = match[2].trim();
-        while (title.endsWith("#")) title = title.slice(0, -1);
-        out.push(inline(title.trim(), el(match[1].length < 3 ? "h4" : "h5"), 0));
+        const title = match[2].trim();
+        let end = title.length;
+        while (end > 0 && title[end - 1] === "#") end -= 1;
+        out.push(inline(title.slice(0, end).trim(), el(match[1].length < 3 ? "h4" : "h5"), 0));
         i += 1;
       } else if (RULE.test(line)) {
         out.push(el("hr"));
@@ -119,8 +126,9 @@ export const MARKDOWN_SCRIPT = String.raw`
         const box = el("blockquote");
         box.append(...blocks(body, depth + 1));
         out.push(box);
-      } else if (line.includes("|") && i + 1 < lines.length && lines[i + 1].includes("|") && DIVIDER.test(lines[i + 1])) {
-        const head = cells(line);
+      } else if (line.includes("|") && i + 1 < lines.length && lines[i + 1].includes("|") && DIVIDER.test(lines[i + 1]) && (match = cells(line)).length <= MAX_TABLE_COLS) {
+        const head = match;
+        const maxRows = Math.floor(MAX_TABLE_CELLS / head.length);
         const row = (tag, values) => {
           const tr = el("tr");
           for (let n = 0; n < head.length; n += 1) tr.append(inline(values[n] || "", el(tag), 0));
@@ -130,7 +138,8 @@ export const MARKDOWN_SCRIPT = String.raw`
         const top = el("thead");
         top.append(row("th", head));
         const body = el("tbody");
-        for (i += 2; i < lines.length && lines[i].includes("|"); i += 1) body.append(row("td", cells(lines[i])));
+        let rows = 0;
+        for (i += 2; i < lines.length && lines[i].includes("|") && rows < maxRows; i += 1, rows += 1) body.append(row("td", cells(lines[i])));
         table.append(top, body);
         const box = el("div", "md-table");
         box.append(table);

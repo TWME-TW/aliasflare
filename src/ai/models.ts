@@ -59,7 +59,7 @@ async function catalogModels(provider: string): Promise<Map<string, ModelInfo>> 
 				input: numberOf(objectAt(cost, "input").price),
 				output: numberOf(objectAt(cost, "output").price),
 				tools: typeof tools === "boolean" ? tools : undefined,
-				effort: Array.isArray(effort) ? effort.filter(isAiEffort) : undefined,
+				effort: Array.isArray(effort) ? [...new Set(effort.filter(isAiEffort))] : undefined,
 				released: textOf(model.release_date, 10),
 			}),
 		);
