@@ -135,6 +135,9 @@ const dictionary: Dictionary = {
 	"pk.name": "Nombre",
 	"pk.defaultName": "Otro dispositivo",
 	"pk.addHelp": "Registra un segundo dispositivo para que perder uno no te deje sin acceso.",
+	"pk.onlyOne": "Solo tienes una clave de acceso. Si la pierdes, no podrás iniciar sesión: añade otra, en un dispositivo distinto o con una llave de seguridad.",
+	"pk.hostHelp": "Una clave de acceso solo funciona en la dirección en la que se añadió. Este panel está abierto en {host}.",
+	"pk.confirmRemove": "¿Quitar la clave de acceso {name}? Se cerrará la sesión de todos los dispositivos que la usan.",
 
 	"bl.title": "Lista de bloqueo",
 	"bl.help": "El correo de estos remitentes nunca se reenvía, a ningún alias. Un dominio también incluye sus subdominios.",
@@ -200,6 +203,8 @@ const dictionary: Dictionary = {
 	"notice.passkeyAdded": "Clave de acceso añadida.",
 	"notice.passkeyRemoved": "Clave de acceso eliminada.",
 	"notice.lastPasskey": "No se puede eliminar la última clave de acceso.",
+	"notice.passkeyRenamed": "Clave de acceso renombrada.",
+	"notice.passkeyMissing": "Esa clave de acceso ya no existe.",
 	"notice.badMode": "Modo de reenvío desconocido.",
 	"notice.modeSaved": "{alias}: modo de reenvío guardado.",
 	"notice.aliasDestinationSaved": "Dirección de reenvío de {alias} guardada.",

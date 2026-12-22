@@ -23,7 +23,7 @@ export const SESSION_COOKIE = "af_session";
 export const CHALLENGE_COOKIE = "af_challenge";
 const COOKIE_PREFIX = "host" as const;
 const SESSION_TTL_SECONDS = 60 * 60 * 24 * 7;
-/** How long a passkey confirmation lets the owner add a passkey or an API key without another one. */
+/** How long a passkey confirmation lets the owner add or remove a passkey, or add an API key, without another one. */
 export const REAUTH_WINDOW_SECONDS = 5 * 60;
 /** "Last active" is written at most this often, so browsing does not write to D1 on every page. */
 const SEEN_EVERY_SECONDS = 5 * 60;
@@ -98,7 +98,7 @@ export async function isSignedIn(c: Context<AppEnv>): Promise<boolean> {
 /**
  * True when this session confirmed its passkey within the last few minutes. Adding a passkey or an
  * API key asks for it, and so does sending a stored key to a new address, so a stolen session cookie
- * alone cannot gain access that outlives it.
+ * alone cannot gain access that outlives it. Removing a passkey asks too, so it cannot lock out the owner.
  */
 export async function recentlyVerified(c: Context<AppEnv>): Promise<boolean> {
 	if (!(await isSignedIn(c))) return false;

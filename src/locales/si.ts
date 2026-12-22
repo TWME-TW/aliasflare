@@ -135,6 +135,9 @@ const dictionary: Dictionary = {
 	"pk.name": "නම",
 	"pk.defaultName": "වෙනත් උපාංගයක්",
 	"pk.addHelp": "එකක් නැති වුවහොත් ඔබට ඇතුළුවීම අහිමි නොවන ලෙස දෙවන උපාංගයක් ලියාපදිංචි කරන්න.",
+	"pk.onlyOne": "ඔබට ඇත්තේ passkey එකක් පමණි. එය නැති වුවහොත් ඔබට පිවිසිය නොහැක: වෙනත් උපාංගයක් හෝ ආරක්ෂක යතුරක් හරහා තවත් එකක් එක් කරන්න.",
+	"pk.hostHelp": "passkey එක එය එක් කළ ලිපිනයේ පමණක් ක්‍රියා කරයි. මෙම උපකරණ පුවරුව {host} හි විවෘතයි.",
+	"pk.confirmRemove": "passkey {name} ඉවත් කරන්නද? එයින් පිවිසී ඇති සෑම උපාංගයකින්ම ලොග් අවුට් වේ.",
 
 	"bl.title": "අවහිර ලැයිස්තුව",
 	"bl.help": "මෙම යවන්නන්ගේ තැපැල් කිසිදු අන්වර්ථයකට කිසිවිටෙක යොමු නොකෙරේ. වසමක් එහි උප වසම් ද ආවරණය කරයි.",
@@ -200,6 +203,8 @@ const dictionary: Dictionary = {
 	"notice.passkeyAdded": "Passkey එක් කරන ලදී.",
 	"notice.passkeyRemoved": "Passkey ඉවත් කරන ලදී.",
 	"notice.lastPasskey": "අවසන් passkey එක ඉවත් කළ නොහැක.",
+	"notice.passkeyRenamed": "Passkey නම වෙනස් කරන ලදී.",
+	"notice.passkeyMissing": "එම passkey එක තවදුරටත් නොපවතී.",
 	"notice.badMode": "නොදන්නා යොමු කිරීමේ ප්‍රකාරයකි.",
 	"notice.modeSaved": "{alias}: යොමු කිරීමේ ප්‍රකාරය සුරකින ලදී.",
 	"notice.aliasDestinationSaved": "{alias} සඳහා යොමු කිරීමේ ලිපිනය සුරකින ලදී.",

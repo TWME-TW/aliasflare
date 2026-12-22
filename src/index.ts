@@ -84,6 +84,7 @@ import {
 	listPasskeys,
 	registrationOptions,
 	relyingParty,
+	renamePasskey,
 } from "./passkeys";
 import { deviceLabel, listSessions, sessionHandle } from "./sessions";
 import { handleReverseAliasMail } from "./reply";
@@ -2089,7 +2090,7 @@ app.get("/passkeys", async (c) => {
 	const devices = await Promise.all(
 		sessions.map(async (row) => ({ ...row, handle: await sessionHandle(row.id), current: row.id === current, label: deviceLabel(row.user_agent) })),
 	);
-	return c.html(passkeysPage(c.get("t"), { passkeys, devices, notice: noticeFrom(c) }));
+	return c.html(passkeysPage(c.get("t"), { passkeys, devices, host: new URL(c.req.url).hostname, notice: noticeFrom(c) }));
 });
 
 // Confirming the passkey again, inside a session. With a confirmation from the last few minutes
@@ -2161,7 +2162,15 @@ app.post("/passkeys/verify", async (c) => {
 	return c.json({ ok: true });
 });
 
+app.post("/passkeys/:id/rename", async (c) => {
+	const form = await c.req.parseBody();
+	const renamed = await renamePasskey(c.env.DB, c.req.param("id"), typeof form.name === "string" ? form.name : "");
+	return redirectWithNotice(c, "/passkeys", renamed ? "notice.passkeyRenamed" : "notice.passkeyMissing");
+});
+
 app.post("/passkeys/:id/delete", async (c) => {
+	// Otherwise a stolen session could remove the owner's passkeys and keep only the one it uses.
+	if (!(await recentlyVerified(c))) return redirectWithNotice(c, "/passkeys", "notice.reauth");
 	// Never remove the last passkey, or nobody could sign in again.
 	const id = c.req.param("id");
 	const result = await c.env.DB.prepare("DELETE FROM passkeys WHERE id = ? AND (SELECT COUNT(*) FROM passkeys) > 1").bind(id).run();

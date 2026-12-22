@@ -135,6 +135,9 @@ const dictionary: Dictionary = {
 	"pk.name": "Nome",
 	"pk.defaultName": "Outro dispositivo",
 	"pk.addHelp": "Registe um segundo dispositivo para que perder um não o deixe sem acesso.",
+	"pk.onlyOne": "Tem apenas uma chave de acesso. Se a perder, não conseguirá iniciar sessão: adicione outra, num dispositivo diferente ou numa chave de segurança.",
+	"pk.hostHelp": "Uma chave de acesso só funciona no endereço em que foi adicionada. Este painel está aberto em {host}.",
+	"pk.confirmRemove": "Remover a chave de acesso {name}? Todos os dispositivos com sessão iniciada com ela ficam com sessão terminada.",
 
 	"bl.title": "Lista de bloqueio",
 	"bl.help": "Os emails destes remetentes nunca são reencaminhados, para nenhum alias. Um domínio abrange também os seus subdomínios.",
@@ -200,6 +203,8 @@ const dictionary: Dictionary = {
 	"notice.passkeyAdded": "Chave de acesso adicionada.",
 	"notice.passkeyRemoved": "Chave de acesso removida.",
 	"notice.lastPasskey": "A última chave de acesso não pode ser removida.",
+	"notice.passkeyRenamed": "Chave de acesso renomeada.",
+	"notice.passkeyMissing": "Essa chave de acesso já não existe.",
 	"notice.badMode": "Modo de reencaminhamento desconhecido.",
 	"notice.modeSaved": "{alias}: modo de reencaminhamento guardado.",
 	"notice.aliasDestinationSaved": "Endereço de reencaminhamento de {alias} guardado.",

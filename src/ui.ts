@@ -1410,8 +1410,8 @@ function regionName(code: string, locale: string): string {
 	}
 }
 
-export function passkeysPage(t: Translate, input: { passkeys: PasskeyRow[]; devices: DeviceView[]; notice?: Notice }): Html {
-	const { passkeys, devices, notice } = input;
+export function passkeysPage(t: Translate, input: { passkeys: PasskeyRow[]; devices: DeviceView[]; host: string; notice?: Notice }): Html {
+	const { passkeys, devices, host, notice } = input;
 	return page(
 		t("pk.title"),
 		html`<main>
@@ -1420,12 +1420,17 @@ ${securitySubnav(t, "/passkeys")}
 ${noticeBox(notice)}
 <section>
 <h2>${t("pk.title")}</h2>
+${passkeys.length === 1 ? html`<p class="notice">${t("pk.onlyOne")} <a href="#add">${t("pk.add")} <span class="arrow" aria-hidden="true">→</span></a></p>` : ""}
+<p class="help">${t("pk.hostHelp", { host })}</p>
 <div class="table-wrap"><table class="rt"><thead><tr><th>${t("pk.colName")}</th><th>${t("pk.colAdded")}</th><th>${t("pk.colLastUsed")}</th><th></th></tr></thead><tbody>
 ${passkeys.map(
-	(passkey) => html`<tr><td data-label="${t("pk.colName")}">${passkey.name}</td><td data-label="${t("pk.colAdded")}">${timeTag(passkey.created_at, t.locale)}</td>
+	(passkey) => html`<tr><td data-label="${t("pk.colName")}"><form class="label-edit" method="post" action="/passkeys/${encodeURIComponent(passkey.id)}/rename">
+<input name="name" type="text" value="${passkey.name}" maxlength="60" required aria-label="${t("pk.colName")}: ${passkey.name}" />
+<button>${t("common.save")}</button>
+</form></td><td data-label="${t("pk.colAdded")}">${timeTag(passkey.created_at, t.locale)}</td>
 <td data-label="${t("pk.colLastUsed")}">${timeTag(passkey.last_used_at, t.locale)}</td>
 <td data-label="">${passkeys.length > 1
-		? html`<form class="inline" method="post" action="/passkeys/${encodeURIComponent(passkey.id)}/delete"><button class="danger" aria-label="${t("pk.remove")}: ${passkey.name}">${t("pk.remove")}</button></form>`
+		? html`<form class="inline" method="post" action="/passkeys/${encodeURIComponent(passkey.id)}/delete" data-reauth data-confirm="${t("pk.confirmRemove", { name: passkey.name })}"><button class="danger" aria-label="${t("pk.remove")}: ${passkey.name}">${t("pk.remove")}</button>${errorBox(t)}</form>`
 		: html`<span class="muted">${t("pk.last")}</span>`}</td></tr>`,
 )}
 </tbody></table></div>
@@ -1447,7 +1452,7 @@ ${devices.length > 1
 	? html`<form method="post" action="/sessions/others/delete" class="mt12"><button class="danger">${t("pk.signOutOthers")}</button></form>`
 	: ""}
 </section>
-<section>
+<section id="add">
 <h2>${t("pk.add")}</h2>
 <form data-passkey="add" data-next="/passkeys?notice=notice.passkeyAdded">
 <label for="name">${t("pk.name")}</label>

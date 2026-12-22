@@ -176,6 +176,7 @@ const ERROR_NOTICE_KEYS = new Set<MessageKey>([
 	"notice.badBlock",
 	"notice.bulkNoLabels",
 	"notice.lastPasskey",
+	"notice.passkeyMissing",
 	"notice.badMode",
 	"notice.loop",
 	"notice.badContact",

@@ -135,6 +135,9 @@ const dictionary: Dictionary = {
 	"pk.name": "Nome",
 	"pk.defaultName": "Outro dispositivo",
 	"pk.addHelp": "Registre um segundo dispositivo para que perder um não deixe você sem acesso.",
+	"pk.onlyOne": "Você tem apenas uma chave de acesso. Se perdê-la, não poderá entrar: adicione outra, em outro dispositivo ou em uma chave de segurança.",
+	"pk.hostHelp": "Uma chave de acesso funciona apenas no endereço em que foi adicionada. Este painel está aberto em {host}.",
+	"pk.confirmRemove": "Remover a chave de acesso {name}? Todos os dispositivos conectados com ela serão desconectados.",
 
 	"bl.title": "Lista de bloqueio",
 	"bl.help": "E-mails desses remetentes nunca são encaminhados, para nenhum alias. Um domínio também cobre seus subdomínios.",
@@ -200,6 +203,8 @@ const dictionary: Dictionary = {
 	"notice.passkeyAdded": "Chave de acesso adicionada.",
 	"notice.passkeyRemoved": "Chave de acesso removida.",
 	"notice.lastPasskey": "A última chave de acesso não pode ser removida.",
+	"notice.passkeyRenamed": "Chave de acesso renomeada.",
+	"notice.passkeyMissing": "Essa chave de acesso não existe mais.",
 	"notice.badMode": "Modo de encaminhamento desconhecido.",
 	"notice.modeSaved": "{alias}: modo de encaminhamento salvo.",
 	"notice.aliasDestinationSaved": "Endereço de encaminhamento de {alias} salvo.",

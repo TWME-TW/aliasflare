@@ -42,6 +42,17 @@ export async function hasPasskeys(db: D1Database): Promise<boolean> {
 	return (await db.prepare("SELECT 1 AS one FROM passkeys LIMIT 1").first()) !== null;
 }
 
+/** The name a passkey is stored under; an empty one becomes "Passkey". */
+function cleanPasskeyName(name: string): string {
+	return name.replace(/[\u0000-\u001f\u007f]+/g, " ").trim().slice(0, 60) || "Passkey";
+}
+
+/** Renames a passkey. False when there is none with that id. */
+export async function renamePasskey(db: D1Database, id: string, name: string): Promise<boolean> {
+	const result = await db.prepare("UPDATE passkeys SET name = ? WHERE id = ?").bind(cleanPasskeyName(name), id).run();
+	return result.meta.changes > 0;
+}
+
 const VALID_TRANSPORTS = new Set<AuthenticatorTransport>(["ble", "hybrid", "internal", "nfc", "usb"]);
 
 function normalizeTransports(value: unknown): AuthenticatorTransport[] | undefined {
@@ -195,7 +206,7 @@ export async function completeRegistration(
 		public_key: isoBase64URL.fromBuffer(credential.publicKey),
 		counter: credential.counter,
 		transports: transports ? JSON.stringify(transports) : null,
-		name: name.trim().slice(0, 60) || "Passkey",
+		name: cleanPasskeyName(name),
 		created_at: now(),
 		last_used_at: null,
 	};
@@ -209,7 +220,7 @@ export async function completeRegistration(
 	return inserted.meta.changes > 0 ? row : null;
 }
 
-/** "login" signs in; "reauth" confirms the passkey again inside a session, before adding a passkey or an API key. */
+/** "login" signs in; "reauth" confirms the passkey again inside a session, before adding or removing a passkey, say. */
 export type AuthenticationPurpose = "login" | "reauth";
 
 export async function authenticationOptions(db: D1Database, rp: RelyingParty, purpose: AuthenticationPurpose = "login") {

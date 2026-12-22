@@ -135,6 +135,9 @@ const dictionary: Dictionary = {
 	"pk.name": "Nom",
 	"pk.defaultName": "Autre appareil",
 	"pk.addHelp": "Enregistrez un deuxième appareil pour ne pas être bloqué si vous en perdez un.",
+	"pk.onlyOne": "Vous n'avez qu'une seule clé d'accès. Si vous la perdez, vous ne pourrez plus vous connecter : ajoutez-en une autre, sur un autre appareil ou une clé de sécurité.",
+	"pk.hostHelp": "Une clé d'accès ne fonctionne que sur l'adresse où elle a été ajoutée. Ce tableau de bord est ouvert sur {host}.",
+	"pk.confirmRemove": "Retirer la clé d'accès {name} ? Tous les appareils connectés avec elle seront déconnectés.",
 
 	"bl.title": "Liste de blocage",
 	"bl.help": "Les e-mails de ces expéditeurs ne sont jamais transférés, vers aucun alias. Un domaine couvre aussi ses sous-domaines.",
@@ -200,6 +203,8 @@ const dictionary: Dictionary = {
 	"notice.passkeyAdded": "Clé d'accès ajoutée.",
 	"notice.passkeyRemoved": "Clé d'accès retirée.",
 	"notice.lastPasskey": "La dernière clé d'accès ne peut pas être retirée.",
+	"notice.passkeyRenamed": "Clé d'accès renommée.",
+	"notice.passkeyMissing": "Cette clé d'accès n'existe plus.",
 	"notice.badMode": "Mode de transfert inconnu.",
 	"notice.modeSaved": "{alias} : mode de transfert enregistré.",
 	"notice.aliasDestinationSaved": "Adresse de transfert de {alias} enregistrée.",
