@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { boundedList, blocklistCandidates } from "../src/db";
 import { replaceAddresses } from "../src/format";
 import { safeLocalPath } from "../src/index";
-import { authResultClauses, dmarcPassedByCloudflare, singleSender } from "../src/reply";
+import { authResultClauses, dmarcPassedByCloudflare, singleFromHeader, singleSender } from "../src/reply";
 
 describe("Authentication-Results parsing (issue #1, items 2-3)", () => {
 	it("ignores semicolons and dmarc=pass inside quoted strings and comments", () => {
@@ -30,6 +30,21 @@ describe("singleSender (issue #1, item 2)", () => {
 		expect(singleSender("From: victim@shared.org\nFrom: attacker@shared.org", "victim@shared.org")).toBeNull();
 		expect(singleSender("From: victim@shared.org\nSender: attacker@shared.org", "victim@shared.org")).toBeNull();
 		expect(singleSender("From: victim@shared.org\nSender: Victim <victim@shared.org>", "victim@shared.org")).toBe("victim@shared.org");
+	});
+});
+
+describe("singleFromHeader (code scanning alert 10)", () => {
+	it("looks for list and group separators only outside <...> and quotes", () => {
+		expect(singleFromHeader('From: "Doe, Jane: x;" <jane@a.test>')).toBe('"Doe, Jane: x;" <jane@a.test>');
+		expect(singleFromHeader("From: Jane <mailto:jane@a.test>")).toBe("Jane <mailto:jane@a.test>");
+		expect(singleFromHeader("From: Jane <jane@a.test>, Bob")).toBeNull();
+		expect(singleFromHeader("From: Bob, Jane <jane@a.test>")).toBeNull();
+		expect(singleFromHeader("From: team: <jane@a.test>;")).toBeNull();
+	});
+	it("still sees a separator between nested or unbalanced brackets", () => {
+		expect(singleFromHeader("From: <<jane@a.test>, x>")).toBeNull();
+		expect(singleFromHeader("From: <a,<jane@a.test>")).toBeNull();
+		expect(singleFromHeader("From: <script,<b>x jane@a.test")).toBeNull();
 	});
 });
 

@@ -26,7 +26,7 @@ import { mcp } from "./mcp";
 import { setUpCloudflare, type DomainSetup } from "./cloudflare";
 import { api, apiThrottled } from "./compat/api";
 import { ClientError, cleanPrefix, createAlias, createRandomAlias, forgetStatements, listDestinations, listKnownDestinationEmails } from "./compat/aliases";
-import { ConfigError, DOMAIN_PATTERN, envOverrides, isWorkersPlan, loadConfig, mailflareReady, missingConnection, ownHosts, saveConfig, validOrigin, WORKER_NAME_PATTERN, type AppConfig } from "./config";
+import { ConfigError, DOMAIN_PATTERN, envOverrides, isWorkersPlan, loadConfig, mailflareReady, missingConnection, ownHosts, redirectsStoredKey, saveConfig, validOrigin, WORKER_NAME_PATTERN, type AppConfig } from "./config";
 import { customValues, fillTemplate, isOutboundProvider, normalizeOutboundOptions, parseHeaderLines, SES_REGION, type OutboundOptions } from "./outbound";
 import { aliasDomainOfReverse, clashingDomain, contactReverseAddress, isOwnAddress } from "./domains";
 import { verifyWebhookSignature } from "./crypto";
@@ -1472,6 +1472,9 @@ app.post("/connection", async (c) => {
 	for (const key of ["mailflareApiKey", "webhookSecret", "outboundApiKey", "mailboxS3SecretAccessKey"] as const) {
 		if (!fixed.has(key) && text(key)) values[key] = text(key);
 	}
+	// A stored key sent to a new address outlives the session, so it takes a fresh passkey
+	// confirmation (or the key typed again), not just the cookie.
+	if (redirectsStoredKey(config, values) && !(await recentlyVerified(c))) return redirectWithNotice(c, "/connection", "notice.reauth");
 	await saveConfig(c.env.DB, values);
 	return redirectWithNotice(c, "/connection", "notice.connectionSaved");
 });
