@@ -1333,7 +1333,8 @@ ${checkbox("wkdHost", false, t("cf.wkdHost"), t("cf.wkdHostHelp"))}
 </ol>
 </details>
 </section>
-<form method="post" action="/connection" class="sections">
+<form method="post" action="/connection" class="sections"${hasOutboundKey || hasApiKey ? html` data-reauth` : ""}>
+${errorBox(t)}
 <section id="sending">
 <h2>${t("conn.sendingTitle")}</h2>
 <p class="help">${t("conn.sendingHelp")}</p>
@@ -1394,7 +1395,7 @@ ${checkbox("mailboxS3PathStyle", s3.pathStyle, t("conn.s3PathStyle"), t("conn.s3
 </section>
 </form>
 </main>`,
-		{ t, nav: true, current: "/connection", path: "/connection" },
+		{ t, nav: true, script: true, current: "/connection", path: "/connection" },
 	);
 }
 

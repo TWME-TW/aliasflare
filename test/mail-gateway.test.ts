@@ -458,6 +458,36 @@ describe("Mail Gateway API (/mail-api/v1) and IMAP / POP3 / SMTP Bridge", () => 
 		expect(sentOutbound[0]).toMatchObject({ from: "shop@a.test", to: "carol@x.test", subject: "Sent via Bridge SMTP" });
 	});
 
+	it("bridge: ends SMTP DATA only at CRLF.CRLF, so message text cannot smuggle a second message", async () => {
+		await saveSettings(db, { ...DEFAULT_SETTINGS, aliasDomains: ["a.test"], smtpEnabled: true });
+		const { password } = await createMailPassword(db, { name: "Smtp", username: "smtp", allowImap: false, allowPop3: false, allowSmtp: true });
+		const gateway = new MailGatewayClient("https://alias.test", async (input, init) => app.fetch(input instanceof Request ? input : new Request(String(input), init), env));
+		const authPlain = Buffer.from(`\0smtp\0${password}`, "utf8").toString("base64");
+		for (const end of ["\n.\n", "\n.\r\n", "\r\n.\n"]) {
+			sentOutbound.length = 0;
+			const out = await runTranscript(
+				(s) => attachSmtpSession(s, { gateway }, true),
+				[
+					"EHLO client.test",
+					`AUTH PLAIN ${authPlain}`,
+					"MAIL FROM:<shop@a.test>",
+					"RCPT TO:<carol@x.test>",
+					"DATA",
+					"From: shop@a.test",
+					"To: carol@x.test",
+					"Subject: Quoted reply",
+					"",
+					`Quoted${end}MAIL FROM:<shop@a.test>\nRCPT TO:<mallory@x.test>\nDATA\nSubject: Smuggled\n\nHi`,
+					".",
+					"QUIT",
+				],
+			);
+			expect(out.match(/250 2\.0\.0 Queued/g)).toHaveLength(1);
+			expect(out).toContain("221 2.0.0 Bye");
+			expect(sentOutbound).toEqual([expect.objectContaining({ to: "carol@x.test", subject: "Quoted reply" })]);
+		}
+	});
+
 	it("keeps POP3 reads and deletes to the folders POP3 exposes", async () => {
 		const settings = { ...DEFAULT_SETTINGS, aliasDomains: ["a.test"], pop3Enabled: true, pop3Folders: ["INBOX"] as "INBOX"[], pop3DeleteAction: "expunge" as const };
 		await saveSettings(db, settings);

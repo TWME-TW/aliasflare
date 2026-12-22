@@ -112,6 +112,25 @@ export async function saveConfig(db: D1Database, values: Partial<Record<StoredKe
 	if (entries.length) await db.batch(entries.map(([key, value]) => statement.bind(key, value)));
 }
 
+/** The outbound options that decide where the provider's key goes, or what carries it. */
+const KEY_DESTINATION_OPTIONS = ["smtpHost", "smtpPort", "smtpSecurity", "customUrl", "customHeaders", "customBody"] as const;
+
+/**
+ * True when saving these values would send a stored key somewhere new: another Mailflare address or
+ * another provider, server or custom request, with the key itself left as it was. A key typed along
+ * with the change replaces the stored one, so nothing stored leaves.
+ */
+export function redirectsStoredKey(config: AppConfig, values: Partial<Record<StoredKey, string>>): boolean {
+	if (config.mailflareApiKey && !values.mailflareApiKey && values.mailflareUrl && values.mailflareUrl !== config.mailflareUrl) return true;
+	if (!config.outboundApiKey || values.outboundApiKey) return false;
+	if (values.outboundProvider && values.outboundProvider !== config.outboundProvider) return true;
+	if (!values.outboundOptions) return false;
+	const next = normalizeOutboundOptions(JSON.parse(values.outboundOptions));
+	// Browsers send line breaks as CRLF, whatever was stored.
+	const plain = (value: string | number) => String(value).replace(/\r\n?/g, "\n");
+	return KEY_DESTINATION_OPTIONS.some((key) => plain(next[key]) !== plain(config.outboundOptions[key]));
+}
+
 export { DOMAIN_PATTERN } from "./format";
 export const WORKER_NAME_PATTERN = /^[a-z0-9][a-z0-9-]{0,62}$/;
 

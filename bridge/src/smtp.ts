@@ -46,6 +46,9 @@ export function attachSmtpSession(socket: Duplex, opts: SmtpServerOptions, initi
 	let dataBytes = 0;
 	// Set when DATA exceeds the size limit: the message is refused at ".", never sent truncated.
 	let dataOverflow = false;
+	// Only <CRLF>.<CRLF> ends DATA. If a bare LF did too, text inside a message could end it early and
+	// have the rest run as commands, sending a second message (SMTP smuggling).
+	let afterCrlf = true;
 	let buffer: Buffer<ArrayBufferLike> = Buffer.alloc(0);
 	let processing = Promise.resolve();
 	let pendingLines = 0;
@@ -90,9 +93,12 @@ export function attachSmtpSession(socket: Duplex, opts: SmtpServerOptions, initi
 		}
 	};
 
-	/** Accumulates one DATA line as raw bytes (8BITMIME-safe), unstuffing the leading dot. */
-	const handleDataLine = (line: Buffer) => {
-		const unstuffed = line.length >= 2 && line[0] === 0x2e && line[1] === 0x2e ? line.subarray(1) : line;
+	/**
+	 * Accumulates one DATA line as raw bytes (8BITMIME-safe), unstuffing the leading dot. Clients
+	 * stuff dots after CRLF only, so a dot after a bare LF is part of the text.
+	 */
+	const handleDataLine = (line: Buffer, afterCrlf: boolean) => {
+		const unstuffed = afterCrlf && line.length >= 2 && line[0] === 0x2e && line[1] === 0x2e ? line.subarray(1) : line;
 		dataBytes += unstuffed.byteLength + 2;
 		if (dataOverflow) return;
 		if (dataBytes > MAX_MESSAGE_BYTES) {
@@ -265,6 +271,7 @@ export function attachSmtpSession(socket: Duplex, opts: SmtpServerOptions, initi
 			dataParts = [];
 			dataOverflow = false;
 			dataBytes = 0;
+			afterCrlf = true;
 			write("354 End data with <CR><LF>.<CR><LF>\r\n");
 			return;
 		}
@@ -281,7 +288,8 @@ export function attachSmtpSession(socket: Duplex, opts: SmtpServerOptions, initi
 			while ((nl = buffer.indexOf(0x0a)) >= 0) {
 				let line = buffer.subarray(0, nl);
 				buffer = buffer.subarray(nl + 1);
-				if (line.length && line[line.length - 1] === 0x0d) line = line.subarray(0, line.length - 1);
+				const crlf = line.length > 0 && line[line.length - 1] === 0x0d;
+				if (crlf) line = line.subarray(0, line.length - 1);
 				const gen = generation;
 				pendingLines += 1;
 				if (!paused && pendingLines >= 512 && typeof sock.pause === "function") {
@@ -292,8 +300,10 @@ export function attachSmtpSession(socket: Duplex, opts: SmtpServerOptions, initi
 					.then(() => {
 						if (gen !== generation) return;
 						if (inData) {
-							if (line.length === 1 && line[0] === 0x2e) return handleLine(".");
-							return handleDataLine(line);
+							const startsLine = afterCrlf;
+							afterCrlf = crlf;
+							if (startsLine && crlf && line.length === 1 && line[0] === 0x2e) return handleLine(".");
+							return handleDataLine(line, startsLine);
 						}
 						return handleLine(line.toString("utf8"));
 					})

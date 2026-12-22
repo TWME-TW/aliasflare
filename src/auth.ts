@@ -97,7 +97,8 @@ export async function isSignedIn(c: Context<AppEnv>): Promise<boolean> {
 
 /**
  * True when this session confirmed its passkey within the last few minutes. Adding a passkey or an
- * API key asks for it, so a stolen session cookie alone cannot add a way back in that outlives it.
+ * API key asks for it, and so does sending a stored key to a new address, so a stolen session cookie
+ * alone cannot gain access that outlives it.
  */
 export async function recentlyVerified(c: Context<AppEnv>): Promise<boolean> {
 	if (!(await isSignedIn(c))) return false;

@@ -28,6 +28,8 @@ export const PASSKEY_SCRIPT = `
   const show = (form, message) => {
     const box = form.querySelector("[data-error]");
     if (box) { box.textContent = message; box.hidden = !message; }
+    // In a long form the button may be far from the message.
+    if (box && message) box.scrollIntoView({ block: "center" });
   };
 
   async function register(form, base) {
@@ -84,7 +86,8 @@ export const PASSKEY_SCRIPT = `
     });
   }
 
-  // Adding a passkey or an API key asks for the passkey again, unless it was confirmed a few minutes ago.
+  // Adding a passkey or an API key, or changing the connection once a key is stored, asks for the
+  // passkey again, unless it was confirmed a few minutes ago.
   async function reauth() {
     const first = await post("/reauth/options");
     if (!first.fresh) await login("/reauth", first);

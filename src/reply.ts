@@ -110,7 +110,9 @@ export function singleFromHeader(rawHeaders: string): string | null {
 	if (fromHeaders.length !== 1) return null;
 	const raw = fromHeaders[0]!.replace(/^from\s*:/i, "");
 	const stripped = raw.replace(/"(?:[^"\\]|\\.)*"/g, '""');
-	return (stripped.match(/@/g) ?? []).length === 1 && !/[,;:]/.test(stripped.replace(/<[^<>]*>/g, "")) ? raw.trim() : null;
+	// A comma, semicolon or colon outside <...> means a list or a group.
+	const outsideAngles = stripped.split(/<[^<>]*>/);
+	return (stripped.match(/@/g) ?? []).length === 1 && !outsideAngles.some((part) => /[,;:]/.test(part)) ? raw.trim() : null;
 }
 
 /**
