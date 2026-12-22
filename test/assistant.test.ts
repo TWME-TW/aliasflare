@@ -1,11 +1,13 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { decide, expiredChatStatements } from "../src/ai/agent";
-import { anthropicBody, DEFAULT_CLOUDFLARE_MODEL, effectiveBaseUrl, errorDetail, openAiBody, parseAnthropic, parseOpenAi, type AiOptions, type ChatMessage } from "../src/ai/provider";
+import { cleanUp } from "../src/cleanup";
+import { decide } from "../src/ai/agent";
+import { anthropicBody, complete, DEFAULT_CLOUDFLARE_MODEL, effectiveBaseUrl, errorDetail, openAiBody, parseAnthropic, parseOpenAi, type AiOptions, type ChatMessage, type LivePart } from "../src/ai/provider";
 import { SETTING_SPECS, settingChanges, settingsProblem, type SettingKey } from "../src/ai/settings-spec";
 import { loadConfig, redirectsStoredKey, saveConfig } from "../src/config";
 import { now } from "../src/db";
 import { translator } from "../src/i18n";
 import { app } from "../src/index";
+import { ALIAS_TOOLS } from "../src/mcp";
 import { cleanPrefix } from "../src/compat/aliases";
 import { findModels } from "../src/ai/models";
 import { DEFAULT_SETTINGS, loadSettings, normalizeSettings, saveSettingKeys } from "../src/settings";
@@ -50,11 +52,21 @@ const postJson = (env: Env, path: string, cookie: string, body: unknown, headers
 const postForm = (env: Env, path: string, cookie: string, fields: Record<string, string>) =>
 	request(env, path, cookie, { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" }, body: new URLSearchParams(fields).toString() });
 
-type Event = { type: string; text?: string; id: string; message?: string; status?: string; passkey?: boolean; waiting?: boolean; fields: { key?: string; label: string; from?: string; to: string; sensitive?: true }[] };
-async function turn(env: Env, cookie: string, message?: string): Promise<Event[]> {
-	const response = await postJson(env, "/assistant/turn", cookie, message === undefined ? {} : { message });
+type Event = { type: string; seq?: number; text?: string; id: string; message?: string; status?: string; passkey?: boolean; note?: string; waiting?: boolean; fields: { key?: string; label: string; from?: string; to: string; sensitive?: true }[] };
+async function rawTurn(env: Env, cookie: string, body: { chat?: string; message?: string; replace?: number }): Promise<Event[]> {
+	const response = await postJson(env, "/assistant/turn", cookie, body);
 	expect(response.status).toBe(200);
 	return (await response.text()).trim().split("\n").map((line) => JSON.parse(line) as Event);
+}
+/** Which conversation each test is in, as the page remembers it. */
+const current = new WeakMap<object, string>();
+/** What only shows how a turn goes; its own tests look at it. */
+const PROGRESS = new Set(["live", "step", "stats"]);
+/** A turn in the current conversation, without its progress and the events that only name things. */
+async function turn(env: Env, cookie: string, message?: string): Promise<Event[]> {
+	const events = await rawTurn(env, cookie, { chat: current.get(env.DB), message });
+	for (const event of events) if (event.type === "chat") current.set(env.DB, event.id);
+	return events.filter((event) => event.type !== "chat" && event.type !== "sent" && !PROGRESS.has(event.type)).map(({ seq: _seq, ...event }) => event as Event);
 }
 const answer = (env: Env, cookie: string, id: string, body: unknown) => postJson(env, `/assistant/actions/${id}`, cookie, body);
 const sentTo = (ai: ReturnType<typeof fakeAi>, call: number) => ai.run.mock.calls[call]![1].messages;
@@ -112,7 +124,7 @@ describe("a turn", () => {
 		expect(ai.run.mock.calls[0]![2]).toMatchObject({ gateway: { id: "default", collectLog: false } });
 		expect(sentTo(ai, 1).at(-1)).toMatchObject({ role: "tool", content: expect.stringContaining("a.test") });
 		const chat = (await (await request(env, "/assistant/chat", cookie)).json()) as { items: unknown[]; busy: boolean };
-		expect(chat).toMatchObject({ busy: false, items: [{ type: "user", text: "Which domains?" }, { type: "text", text: "You have a.test." }] });
+		expect(chat).toMatchObject({ busy: false, items: [{ type: "user", text: "Which domains?" }, { type: "step", text: "Looked up: Alias domains", ok: true }, { type: "text", text: "You have a.test." }, { type: "stats", seconds: 1, exact: false }] });
 	});
 
 	it("tells the model about unknown tools, bad arguments and protected settings instead of running them", async () => {
@@ -340,12 +352,6 @@ describe("approving changes", () => {
 		expect((await answer(env, cookie, card.id, { approve: true })).status).toBe(409);
 	});
 
-	it("keeps one conversation when two first messages arrive together", async () => {
-		const { env, cookie } = await setup(fakeAi({ text: "a" }, { text: "b" }));
-		await Promise.all([turn(env, cookie, "one"), turn(env, cookie, "two")]);
-		expect((await env.DB.prepare("SELECT COUNT(*) AS n FROM ai_chats").first<{ n: number }>())!.n).toBe(1);
-	});
-
 	it("bounds the tool calls of one turn, and refuses searches D1 cannot run", async () => {
 		const many = () => ({ calls: Array.from({ length: 8 }, () => ({ name: "list_domains" })) });
 		const ai = fakeAi(many(), many(), { calls: [{ name: "list_activity", args: { search: "字".repeat(17) } }] }, { text: "ok" });
@@ -358,17 +364,454 @@ describe("approving changes", () => {
 		expect((await turn(paid.env, paid.cookie, "go"))[0]).toEqual({ type: "text", text: "ok" });
 	});
 
-	it("deletes the conversation on request and after a while", async () => {
-		const ai = fakeAi(proposeSettings({ webhooksPerMinute: 60 }), { text: "hi" });
+});
+
+/** A stream of server-sent events, cut into pieces that do not end where an event does. */
+function eventStream(events: unknown[], options: { size?: number; open?: boolean } = {}): ReadableStream<Uint8Array> {
+	const bytes = new TextEncoder().encode(events.map((event) => `event: x\ndata: ${typeof event === "string" ? event : JSON.stringify(event)}\r\n\r\n`).join(""));
+	let at = 0;
+	return new ReadableStream({
+		pull(controller) {
+			if (at < bytes.length) controller.enqueue(bytes.slice(at, (at += options.size ?? 7)));
+			else if (!options.open) controller.close();
+			// Otherwise the model is still at it.
+			else return new Promise(() => undefined);
+		},
+	});
+}
+const delta = (value: Record<string, unknown>, finish: string | null = null) => ({ choices: [{ index: 0, delta: value, finish_reason: finish }] });
+
+describe("answers that come piece by piece", () => {
+	const base: AiOptions = { provider: "openai", baseUrl: "https://api.provider.com/v1", apiKey: "sk-secret", model: "m", gateway: "" };
+	const ask = (options: AiOptions, onPart: (part: LivePart) => void = () => undefined, signal?: AbortSignal) => complete({} as Env, options, { system: "s", tools: [], messages: [{ role: "user", text: "hi", at: 0 }], from: "", blockedHosts: [], onPart, signal });
+	const respond = (...bodies: (ReadableStream<Uint8Array> | Response)[]) => {
+		const fetched = vi.fn(async (_url: unknown, _init: { body: string }) => {
+			const body = bodies.shift()!;
+			return body instanceof Response ? body : new Response(body, { headers: { "Content-Type": "text/event-stream; charset=utf-8" } });
+		});
+		vi.stubGlobal("fetch", fetched);
+		return fetched;
+	};
+
+	it("puts the OpenAI format together, with reasoning, tool calls and the count at the end", async () => {
+		const parts: LivePart[] = [];
+		const fetched = respond(
+			eventStream([
+				delta({ role: "assistant", content: "" }),
+				delta({ reasoning_content: "Let me 想" }),
+				delta({ content: "你好" }),
+				delta({ content: " there" }),
+				delta({ tool_calls: [{ index: 0, id: "a", function: { name: "list_domains", arguments: "" } }] }),
+				delta({ tool_calls: [{ index: 1, id: "b", function: { name: "list_aliases", arguments: '{"sea' } }] }),
+				delta({ tool_calls: [{ index: 1, function: { arguments: 'rch":"x"}' } }] }),
+				delta({}, "tool_calls"),
+				{ choices: [], usage: { prompt_tokens: 120, completion_tokens: 34 } },
+				"[DONE]",
+			]),
+		);
+		expect(await ask(base, (part) => parts.push(part))).toEqual({
+			text: "你好 there",
+			calls: [{ id: "a", name: "list_domains", args: {} }, { id: "b", name: "list_aliases", args: { search: "x" } }],
+			raw: { reasoning_content: "Let me 想" },
+			usage: { input: 120, output: 34 },
+		});
+		expect(JSON.parse(fetched.mock.calls[0]![1].body)).toMatchObject({ stream: true, stream_options: { include_usage: true } });
+		expect(parts.map((part) => [part.kind, part.text, part.name])).toEqual([["thinking", "Let me 想", undefined], ["text", "你好", undefined], ["text", " there", undefined], ["tool", "", "list_domains"], ["tool", "", "list_aliases"], ["tool", "", undefined]]);
+		expect(parts.map((part) => part.tokens)).toEqual([...parts.map((part) => part.tokens)].sort((a, b) => a - b));
+	});
+
+	it("puts the Anthropic format together, and gives thinking back unchanged", async () => {
+		const block = (index: number, content_block: unknown, ...deltas: unknown[]) => [{ type: "content_block_start", index, content_block }, ...deltas.map((value) => ({ type: "content_block_delta", index, delta: value })), { type: "content_block_stop", index }];
+		respond(
+			eventStream([
+				{ type: "message_start", message: { content: [], usage: { input_tokens: 10, cache_read_input_tokens: 90, output_tokens: 1 } } },
+				...block(0, { type: "thinking", thinking: "", signature: "" }, { type: "thinking_delta", thinking: "" }, { type: "signature_delta", signature: "sig" }),
+				{ type: "ping" },
+				...block(1, { type: "text", text: "" }, { type: "text_delta", text: "Let me " }, { type: "text_delta", text: "look." }),
+				...block(2, { type: "tool_use", id: "t1", name: "list_aliases", input: {} }, { type: "input_json_delta", partial_json: "" }, { type: "input_json_delta", partial_json: '{"search": "a' }, { type: "input_json_delta", partial_json: 'b"}' }),
+				...block(3, { type: "tool_use", id: "t2", name: "list_domains", input: {} }),
+				{ type: "message_delta", delta: { stop_reason: "tool_use" }, usage: { output_tokens: 50 } },
+				{ type: "message_stop" },
+			]),
+		);
+		const kinds: string[] = [];
+		expect(await ask({ ...base, provider: "anthropic" }, (part) => kinds.push(part.kind))).toEqual({
+			text: "Let me look.",
+			calls: [{ id: "t1", name: "list_aliases", args: { search: "ab" } }, { id: "t2", name: "list_domains", args: {} }],
+			raw: [{ type: "thinking", thinking: "", signature: "sig" }, { type: "text", text: "Let me look." }, { type: "tool_use", id: "t1", name: "list_aliases", input: { search: "ab" } }, { type: "tool_use", id: "t2", name: "list_domains", input: {} }],
+			usage: { input: 100, output: 50 },
+		});
+		expect([...new Set(kinds)]).toEqual(["thinking", "text", "tool"]);
+	});
+
+	it("runs no tool call that was cut off", async () => {
+		respond(eventStream([{ type: "content_block_start", index: 0, content_block: { type: "tool_use", id: "t", name: "x", input: {} } }, { type: "content_block_delta", index: 0, delta: { type: "input_json_delta", partial_json: '{"a": "b' } }, { type: "message_delta", delta: { stop_reason: "max_tokens" } }, { type: "message_stop" }]));
+		expect(await ask({ ...base, provider: "anthropic" })).toMatchObject({ calls: [{ args: null }], raw: [{ input: {} }] });
+		respond(eventStream([delta({ tool_calls: [{ index: 0, id: "a", function: { name: "x", arguments: '{"a": "b' } }] }), delta({}, "length"), "[DONE]"]));
+		expect(await ask(base)).toMatchObject({ calls: [{ args: null }] });
+	});
+
+	it("takes neither half an answer nor an error for an answer, and keeps the key out of messages", async () => {
+		respond(eventStream([delta({ content: "Half" })]));
+		await expect(ask(base)).rejects.toThrow("stopped in the middle");
+		respond(eventStream([{ type: "content_block_start", index: 0, content_block: { type: "text", text: "Half" } }]));
+		await expect(ask({ ...base, provider: "anthropic" })).rejects.toThrow("stopped in the middle");
+		respond(eventStream([delta({ content: "Half" }), { error: { message: "overloaded for sk-secret" } }]));
+		await expect(ask(base)).rejects.toThrow(/^overloaded for …$/);
+		respond(eventStream([{ type: "error", error: { type: "overloaded_error", message: "Overloaded" } }]));
+		await expect(ask({ ...base, provider: "anthropic" })).rejects.toThrow(/^Overloaded$/);
+		respond(eventStream(["{not json"]));
+		await expect(ask(base)).rejects.toThrow("not JSON");
+	});
+
+	it("asks again in one piece where streaming is refused, and takes an answer in one piece as well", async () => {
+		const whole = () => Response.json({ choices: [{ message: { content: "Hi" } }], usage: { prompt_tokens: 5, completion_tokens: 2 } });
+		const fetched = respond(Response.json({ error: { message: "stream_options is not supported" } }, { status: 400 }), whole(), whole());
+		expect(await ask(base)).toEqual({ text: "Hi", calls: [], usage: { input: 5, output: 2 } });
+		expect(JSON.parse(fetched.mock.calls[1]![1].body)).not.toHaveProperty("stream");
+		expect((await ask(base)).text).toBe("Hi");
+		expect(fetched).toHaveBeenCalledTimes(3);
+	});
+
+	it("ends at once when it is stopped", async () => {
+		respond(eventStream([delta({ content: "Half" })], { open: true, size: 1000 }));
+		const abort = new AbortController();
+		await expect(ask(base, () => abort.abort(), abort.signal)).rejects.toThrow("No answer in time");
+	});
+});
+
+describe("showing how a turn goes", () => {
+	/** The binding, streaming what each reply says. */
+	async function streaming(...replies: { events: unknown[]; open?: boolean }[]) {
+		const run = vi.fn(async (_model: string, _body: { messages: { role: string; content: string }[] }, _options: unknown) => {
+			const reply = replies.shift()!;
+			return eventStream(reply.events, { size: 1000, open: reply.open });
+		});
+		const all = await setup({ run } as unknown as ReturnType<typeof fakeAi>);
+		(all.env as unknown as Record<string, string>).WORKERS_PLAN = "paid";
+		return { ...all, run };
+	}
+	const usage = (prompt_tokens: number, completion_tokens: number) => ({ choices: [], usage: { prompt_tokens, completion_tokens } });
+
+	it("sends thinking, text, lookups and what it all took, and keeps that for later", async () => {
+		const { env, cookie } = await streaming(
+			{ events: [delta({ reasoning_content: "Hmm" }), delta({ tool_calls: [{ index: 0, id: "a", function: { name: "list_aliases", arguments: '{"search":"shop"}' } }] }), delta({}, "tool_calls"), usage(100, 20), "[DONE]"] },
+			{ events: [delta({ content: "You have " }), delta({ content: "**none**." }), delta({}, "stop"), usage(150, 30), "[DONE]"] },
+		);
+		const events = await rawTurn(env, cookie, { message: "shops?" });
+		const live = events.filter((event) => event.type === "live") as unknown as { kind: string; text: string; tokens: number; exact: boolean }[];
+		expect(live.filter((event) => event.kind === "thinking").map((event) => event.text).join("")).toBe("Hmm");
+		expect(live.find((event) => event.kind === "tool")?.text).toBe("Looking up: Aliases");
+		expect(live).toContainEqual({ type: "live", kind: "thinking", text: "", tokens: 20, exact: true });
+		expect(live.at(-1)!.tokens).toBeGreaterThan(20);
+		expect("You have **none**.".startsWith(live.filter((event) => event.kind === "text").map((event) => event.text).join(""))).toBe(true);
+		const shown = events.filter((event) => ["step", "text", "stats", "end"].includes(event.type));
+		expect(shown).toMatchObject([{ type: "step", text: "Looked up: Aliases “shop”", ok: true }, { type: "text", text: "You have **none**." }, { type: "stats", output: 50, input: 250, exact: true }, { type: "end" }]);
+		const state = (await (await request(env, "/assistant/chat", cookie)).json()) as { items: Event[] };
+		expect(state.items).toEqual([expect.objectContaining({ type: "user" }), ...shown.slice(0, 3)]);
+	});
+
+	it("does not stream on the Free plan, whose CPU time is too short for it", async () => {
+		const ai = fakeAi({ text: "hi" });
 		const { env, cookie } = await setup(ai);
-		const card = (await turn(env, cookie, "go"))[1]!;
-		expect((await postJson(env, "/assistant/new", cookie, {})).status).toBe(200);
-		expect((await answer(env, cookie, card.id, { approve: true })).status).toBe(409);
 		await turn(env, cookie, "hi");
-		await env.DB.batch(expiredChatStatements(env.DB, now()));
-		expect((await env.DB.prepare("SELECT COUNT(*) AS n FROM ai_messages").first<{ n: number }>())!.n).toBe(2);
-		await env.DB.batch(expiredChatStatements(env.DB, now() + 31 * 86400));
-		for (const table of ["ai_chats", "ai_messages", "ai_actions"]) expect((await env.DB.prepare(`SELECT COUNT(*) AS n FROM ${table}`).first<{ n: number }>())!.n).toBe(0);
+		expect(ai.run.mock.calls[0]![1]).not.toHaveProperty("stream");
+	});
+
+	it("stops when asked, keeps what was written and tells the model", async () => {
+		const { env, cookie, run } = await streaming({ events: [delta({ content: "One, two" })], open: true }, { events: [delta({ content: "Sure." }, "stop"), "[DONE]"] });
+		const response = await postJson(env, "/assistant/turn", cookie, { message: "count" });
+		const reader = response.body!.getReader();
+		let read = "";
+		while (!read.includes("One, two")) read += new TextDecoder().decode((await reader.read()).value);
+		const id = (JSON.parse(read.split("\n")[0]!) as { id: string }).id;
+		const load = async () => (await (await request(env, `/assistant/chat?id=${id}`, cookie)).json()) as { busy: boolean; failed: boolean; elapsed?: number; items: Event[] };
+		expect(await load()).toMatchObject({ busy: true, elapsed: expect.any(Number) });
+		expect((await postJson(env, `/assistant/chats/${id}/stop`, cookie, {})).status).toBe(200);
+		// Nobody else can write in between.
+		expect((await rawTurn(env, cookie, { chat: id, message: "again" }))[0]!.message).toContain("still working");
+		await reader.cancel();
+		await vi.waitFor(async () => expect((await load()).busy).toBe(false));
+		expect(await load()).toMatchObject({ failed: false, items: [{ type: "user" }, { type: "text", text: "One, two" }, { type: "stopped" }, { type: "stats", output: 2, exact: false }] });
+		await rawTurn(env, cookie, { chat: id, message: "go on" });
+		expect(run.mock.calls[1]![1].messages.map((message) => message.content)).toContainEqual("One, two\n\n[The owner stopped this answer.]");
+	});
+
+	it("goes on by itself for a while when the page is only left", async () => {
+		const { env, cookie } = await streaming({ events: [delta({ content: "Still here" }, "stop"), "[DONE]"] });
+		const response = await postJson(env, "/assistant/turn", cookie, { message: "hi" });
+		await response.body!.cancel();
+		await vi.waitFor(async () => expect(await (await request(env, "/assistant/chat", cookie)).json()).toMatchObject({ busy: false, items: [{ type: "user" }, { type: "text", text: "Still here" }, { type: "stats" }] }));
+	});
+
+	it("writes nothing into a conversation that was deleted meanwhile", async () => {
+		const { env, cookie } = await streaming({ events: [delta({ content: "x" })], open: true });
+		const response = await postJson(env, "/assistant/turn", cookie, { message: "hi" });
+		const reader = response.body!.getReader();
+		const id = (JSON.parse(new TextDecoder().decode((await reader.read()).value).split("\n")[0]!) as { id: string }).id;
+		await postJson(env, `/assistant/chats/${id}/delete`, cookie, {});
+		await reader.cancel();
+		expect(await env.DB.prepare("SELECT COUNT(*) AS n FROM ai_messages").first()).toEqual({ n: 0 });
+	});
+});
+
+describe("questions", () => {
+	const options = [{ label: "Shopping", description: "For shops" }, { label: "News" }, { label: "Bank" }];
+	const question = (args: unknown): Reply => ({ text: "One thing:", calls: [{ name: "ask_owner", args }] });
+
+	it("waits for the owner's choice and gives it to the model", async () => {
+		const ai = fakeAi(question({ question: "What for?", options }), { text: "ok" });
+		const { env, cookie } = await setup(ai);
+		const asked = (await turn(env, cookie, "make an alias")).find((event) => event.type === "question")!;
+		expect(asked).toMatchObject({ question: "What for?", status: "pending", multiple: false, options });
+		for (const choice of [undefined, [], [3], [-1], [0.5], ["0"], [0, 1], "0"]) expect((await answer(env, cookie, asked.id, { approve: true, choice })).status).toBe(409);
+		expect(await (await answer(env, cookie, asked.id, { approve: true, choice: [1] })).json()).toMatchObject({ action: { type: "question", status: "done", chosen: [1] } });
+		expect((await answer(env, cookie, asked.id, { approve: true, choice: [0] })).status).toBe(409);
+		await turn(env, cookie);
+		expect(sentTo(ai, 1).at(-1)).toMatchObject({ role: "tool", content: '{"chosen":["News"]}' });
+		expect(await env.DB.prepare("SELECT COUNT(*) AS n FROM events WHERE kind = 'ai'").first()).toEqual({ n: 0 });
+	});
+
+	it("takes several choices only where they are allowed, and an answer in the owner's own words", async () => {
+		const ai = fakeAi(question({ question: "Which?", options, multiple: true }), question({ question: "And now?", options: ["Yes", "No"] }), { text: "ok" });
+		const { env, cookie } = await setup(ai);
+		const first = (await turn(env, cookie, "hi")).find((event) => event.type === "question")!;
+		await answer(env, cookie, first.id, { approve: true, choice: [2, 0, 2] });
+		const second = (await turn(env, cookie)).find((event) => event.type === "question")!;
+		expect(sentTo(ai, 1).at(-1)!.content).toBe('{"chosen":["Shopping","Bank"]}');
+		expect(second).toMatchObject({ options: [{ label: "Yes" }, { label: "No" }] });
+		await turn(env, cookie, "Maybe later");
+		expect(sentTo(ai, 2).slice(-2).map((message) => message.content)).toEqual([expect.stringContaining("none of the options"), expect.stringContaining("Maybe later")]);
+		expect((await answer(env, cookie, second.id, { approve: true, choice: [0] })).status).toBe(409);
+	});
+
+	it("tells the model what is wrong with a question", async () => {
+		const ai = fakeAi({ calls: [{ name: "ask_owner", args: { options } }, { name: "ask_owner", args: { question: "?", options: [{ label: "a" }] } }, { name: "ask_owner", args: { question: "?", options: ["a", "a"] } }, { name: "ask_owner", args: { question: "?", options: [null, 5] } }] }, { text: "ok" });
+		const { env, cookie } = await setup(ai);
+		expect((await turn(env, cookie, "hi")).map((event) => event.type)).toEqual(["text", "end"]);
+		expect(sentTo(ai, 1).filter((message) => message.role === "tool").map((message) => message.content)).toEqual([expect.stringContaining("question must"), ...Array.from({ length: 3 }, () => expect.stringContaining("options must"))]);
+	});
+});
+
+describe("deleting aliases", () => {
+	async function withAliases(...replies: Reply[]) {
+		const ai = fakeAi(...replies);
+		const all = await setup(ai, { verified: false });
+		for (const name of ["shop", "gym", "news", "bank"]) await all.env.DB.prepare("INSERT INTO aliases (address, forward_enabled, forward_mode, note, created_at, updated_at) VALUES (?, 1, 'all', ?, 1, 1)").bind(`${name}@a.test`, name === "gym" ? "Old\u202e gym" : null).run();
+		const left = async () => (await all.env.DB.prepare("SELECT address FROM aliases WHERE deleted_at IS NULL ORDER BY address").all<{ address: string }>()).results.map((row) => row.address.split("@")[0]);
+		return { ...all, ai, left };
+	}
+	const remove = (...addresses: unknown[]): Reply => ({ calls: [{ name: "delete_aliases", args: { addresses } }] });
+
+	it("only proposes it; approving deletes the ones still ticked, restorably, and records each", async () => {
+		const { env, cookie, ai, left } = await withAliases(remove("Shop@a.test", "gym@a.test", "news@a.test", "shop@a.test"), { text: "Done." });
+		const card = (await turn(env, cookie, "tidy up"))[0]!;
+		expect(card).toMatchObject({ status: "pending", passkey: false, note: expect.stringContaining("You can restore them") });
+		expect(card.fields.map((field) => [field.key, field.to, field.label])).toEqual([["shop@a.test", "shop@a.test", "Alias"], ["gym@a.test", "gym@a.test", "Alias · Old⟨U+202E⟩ gym"], ["news@a.test", "news@a.test", "Alias"]]);
+		expect(await left()).toEqual(["bank", "gym", "news", "shop"]);
+		// Nothing that is not on the card, and not nothing.
+		for (const keys of [["bank@a.test"], ["shop@a.test", "bank@a.test"], [], "shop@a.test"]) expect((await answer(env, cookie, card.id, { approve: true, keys })).status).toBe(409);
+		expect(await left()).toHaveLength(4);
+		expect((await answer(env, cookie, card.id, { approve: true, keys: ["shop@a.test", "news@a.test"] })).status).toBe(200);
+		expect(await left()).toEqual(["bank", "gym"]);
+		expect(await env.DB.prepare("SELECT forward_enabled, forward_mode FROM aliases WHERE address = 'shop@a.test'").first()).toEqual({ forward_enabled: 0, forward_mode: "none" });
+		await turn(env, cookie);
+		expect(sentTo(ai, 1).at(-1)!.content).toMatch(/"deleted":\["shop@a.test","news@a.test"\].*declined these: gym@a.test/);
+		const events = await env.DB.prepare("SELECT alias_address FROM events WHERE kind = 'ai' AND status = 'done' ORDER BY alias_address").all<{ alias_address: string }>();
+		expect(events.results.map((row) => row.alias_address)).toEqual(["news@a.test", "shop@a.test"]);
+	});
+
+	it("does nothing when declined, and tells the model about aliases that do not exist", async () => {
+		const { env, cookie, ai, left } = await withAliases(remove("shop@a.test"), remove("shop@a.test", "nope@a.test"), remove(), remove(5), { text: "ok" });
+		const card = (await turn(env, cookie, "delete shop"))[0]!;
+		expect((await answer(env, cookie, card.id, { approve: false })).status).toBe(200);
+		await turn(env, cookie);
+		expect(await left()).toHaveLength(4);
+		const results = sentTo(ai, 4).filter((message) => message.role === "tool").map((message) => message.content);
+		expect(results).toEqual([expect.stringContaining("declined"), expect.stringMatching(/no such alias: nope@a\.test$/), expect.stringContaining("1 to 50"), expect.stringContaining("1 to 50")]);
+	});
+
+	it("is not on offer to other AI apps over MCP", () => expect(ALIAS_TOOLS.map((tool) => tool.name)).not.toContain("delete_aliases"));
+});
+
+describe("conversations", () => {
+	type State = { id: string | null; items: { type: string; text?: string; seq?: number; id?: string; status?: string }[]; waiting: boolean; busy: boolean; failed: boolean };
+	const read = async <T>(env: Env, cookie: string, path: string) => (await (await request(env, path, cookie)).json()) as T;
+	const state = async (env: Env, cookie: string, id?: string) => {
+		const chat = await read<State>(env, cookie, `/assistant/chat${id ? `?id=${id}` : ""}`);
+		return { ...chat, items: chat.items.filter((item) => !PROGRESS.has(item.type)) };
+	};
+	const list = async (env: Env, cookie: string) => (await read<{ chats: { id: string; title: string; latest: string }[] }>(env, cookie, "/assistant/chats")).chats;
+	const find = async (env: Env, cookie: string, words: string) => (await read<{ found: { chat: string; seq: number; text: string; title: string }[] }>(env, cookie, `/assistant/chats?q=${encodeURIComponent(words)}`)).found;
+	const fork = (env: Env, cookie: string, id: string, seq: unknown) => postJson(env, `/assistant/chats/${id}/fork`, cookie, { seq });
+	const count = async (env: Env, table: string) => (await env.DB.prepare(`SELECT COUNT(*) AS n FROM ${table}`).first<{ n: number }>())!.n;
+	const proposal: Reply = { text: "Shall I?", calls: [{ name: "create_alias", args: { local_part: "gym" } }] };
+
+	it("keeps each one apart, lists them, and goes on with the one that is named", async () => {
+		const ai = fakeAi({ text: "a1" }, { text: "b1" }, { text: "a2" });
+		const { env, cookie } = await setup(ai);
+		const first = await rawTurn(env, cookie, { message: "first" });
+		expect(first.map((event) => event.type)).toEqual(["chat", "sent", "text", "stats", "end"]);
+		const a = first[0]!.id;
+		await env.DB.prepare("UPDATE ai_chats SET updated_at = 1").run();
+		const b = (await rawTurn(env, cookie, { message: "second" }))[0]!.id;
+		expect((await list(env, cookie)).map((chat) => [chat.id, chat.title])).toEqual([[b, "second"], [a, "first"]]);
+		expect((await state(env, cookie)).id).toBe(b);
+		await rawTurn(env, cookie, { chat: a, message: "more" });
+		expect(sentTo(ai, 2).map((message) => message.content)).toEqual([expect.any(String), expect.stringMatching(/^first/), "a1", expect.stringMatching(/^more/)]);
+		expect((await state(env, cookie, a)).items.map((item) => item.text)).toEqual(["first", "a1", "more", "a2"]);
+		expect((await list(env, cookie)).find((chat) => chat.id === a)).toMatchObject({ title: "first", latest: "more" });
+		expect(await rawTurn(env, cookie, {})).toEqual([{ type: "end", waiting: false }]);
+		expect((await postJson(env, "/assistant/turn", cookie, { chat: 5, message: "x" })).status).toBe(400);
+	});
+
+	it("deletes one with its open proposals and leaves the others", async () => {
+		const { env, cookie } = await setup(fakeAi(proposal, { text: "hi" }));
+		const events = await rawTurn(env, cookie, { message: "go" });
+		const other = (await rawTurn(env, cookie, { message: "other" }))[0]!.id;
+		const card = events.find((event) => event.type === "action")!;
+		expect((await postJson(env, `/assistant/chats/${events[0]!.id}/delete`, cookie, {}, { Origin: "https://evil.test" })).status).toBe(403);
+		expect((await postJson(env, `/assistant/chats/${events[0]!.id}/delete`, cookie, {})).status).toBe(200);
+		expect((await answer(env, cookie, card.id, { approve: true })).status).toBe(409);
+		expect((await list(env, cookie)).map((chat) => chat.id)).toEqual([other]);
+		expect([await count(env, "ai_messages"), await count(env, "ai_actions")]).toEqual([2, 0]);
+		expect(await state(env, cookie, events[0]!.id)).toMatchObject({ id: null, items: [] });
+		expect(await rawTurn(env, cookie, { chat: events[0]!.id, message: "still there?" })).toEqual([{ type: "error", message: expect.stringContaining("was deleted") }]);
+	});
+
+	it("are deleted after the days the owner chose, or never", async () => {
+		const { env, cookie } = await setup(fakeAi({ text: "hi" }));
+		const save = (days: string) => postForm(env, "/settings/ai", cookie, { aiAssistant: "1", aiProvider: "cloudflare", aiChatRetentionDays: days });
+		await rawTurn(env, cookie, { message: "go" });
+		expect((await loadSettings(env.DB)).aiChatRetentionDays).toBe(30);
+		await save("0");
+		expect((await loadSettings(env.DB)).aiChatRetentionDays).toBe(0);
+		await save("90");
+		expect(await (await request(env, "/settings/ai", cookie)).text()).toMatch(/name="aiChatRetentionDays"[^>]*value="90"/);
+		// Neither the other settings page nor a form without the field resets it.
+		await postForm(env, "/settings", cookie, { defaultDestination: "me@home.test", aliasDomains: "a.test" });
+		await postForm(env, "/settings/ai", cookie, { aiAssistant: "1", aiProvider: "cloudflare" });
+		expect((await loadSettings(env.DB)).aiChatRetentionDays).toBe(90);
+		await cleanUp(env.DB, now() + 89 * 86400);
+		expect(await count(env, "ai_chats")).toBe(1);
+		await cleanUp(env.DB, now() + 91 * 86400);
+		for (const table of ["ai_chats", "ai_messages", "ai_actions"]) expect(await count(env, table)).toBe(0);
+		await env.DB.prepare("INSERT INTO ai_chats (id, created_at, updated_at) VALUES ('old', 1, 1)").run();
+		await saveSettingKeys(env.DB, { aiChatRetentionDays: 0 });
+		await cleanUp(env.DB, now());
+		expect(await count(env, "ai_chats")).toBe(1);
+	});
+
+	it("says that an answer failed, also after a reload, and tries again without a second copy of the message", async () => {
+		const ai = fakeAi(new Error("no credits"), { text: "here" });
+		const { env, cookie } = await setup(ai);
+		const events = await rawTurn(env, cookie, { message: "hi" });
+		const chat = events[0]!.id;
+		expect(events.map((event) => event.type)).toEqual(["chat", "sent", "error", "end"]);
+		expect(await state(env, cookie)).toMatchObject({ failed: true, items: [{ text: "hi" }] });
+		await env.DB.prepare("UPDATE ai_chats SET busy_until = ?").bind(now() + 60).run();
+		expect(await state(env, cookie)).toMatchObject({ failed: false, busy: true });
+		await env.DB.prepare("UPDATE ai_chats SET busy_until = 0").run();
+		expect((await rawTurn(env, cookie, { chat }))[0]).toMatchObject({ type: "text", text: "here" });
+		expect(sentTo(ai, 1).map((message) => message.role)).toEqual(["system", "user"]);
+		expect(await state(env, cookie)).toMatchObject({ failed: false, items: [{ text: "hi" }, { text: "here" }] });
+	});
+
+	it("knows an answer that is owed from a proposal that waits, lapsed or was copied", async () => {
+		const { env, cookie } = await setup(fakeAi(proposal));
+		const events = await rawTurn(env, cookie, { message: "go" });
+		const chat = events[0]!.id;
+		expect(await state(env, cookie)).toMatchObject({ failed: false, waiting: true });
+		const copy = (await (await fork(env, cookie, chat, events.find((event) => event.type === "text")!.seq)).json()) as { id: string };
+		expect(await state(env, cookie, copy.id)).toMatchObject({ failed: false, waiting: false });
+		await env.DB.prepare("UPDATE ai_actions SET expires_at = 1 WHERE chat_id = ?").bind(chat).run();
+		expect(await state(env, cookie, chat)).toMatchObject({ failed: false, waiting: false });
+		await env.DB.prepare("UPDATE ai_actions SET status = 'done' WHERE chat_id = ?").bind(chat).run();
+		expect(await state(env, cookie, chat)).toMatchObject({ failed: true });
+	});
+
+	it("replaces a message and all that followed, open proposals too", async () => {
+		const ai = fakeAi({ text: "a1" }, proposal, { text: "a3" });
+		const { env, cookie } = await setup(ai);
+		const chat = (await rawTurn(env, cookie, { message: "one" }))[0]!.id;
+		const second = await rawTurn(env, cookie, { chat, message: "two" });
+		const seq = second.find((event) => event.type === "sent")!.seq!;
+		const card = second.find((event) => event.type === "action")!;
+		for (const body of [{ message: "x", replace: seq }, { chat, replace: seq }, { chat, message: "x", replace: "1" }]) expect((await postJson(env, "/assistant/turn", cookie, body)).status).toBe(400);
+		// Only a message of the owner in this conversation.
+		const answered = second.find((event) => event.type === "text")!.seq!;
+		for (const replace of [answered, 9999]) expect((await rawTurn(env, cookie, { chat, message: "x", replace }))[0]!.type).toBe("error");
+		expect((await state(env, cookie, chat)).items).toHaveLength(5);
+		await rawTurn(env, cookie, { chat, message: "two, better", replace: seq });
+		expect((await state(env, cookie, chat)).items.map((item) => item.text)).toEqual(["one", "a1", "two, better", "a3"]);
+		expect(sentTo(ai, 2).map((message) => message.role)).toEqual(["system", "user", "assistant", "user"]);
+		expect((await answer(env, cookie, card.id, { approve: true })).status).toBe(409);
+		expect(await count(env, "aliases")).toBe(0);
+	});
+
+	it("finds what the owner and the assistant wrote, and only that", async () => {
+		const ai = fakeAi({ calls: [{ name: "list_domains" }] }, { text: `${"x".repeat(60)} The GYM alias is 100%_done.` }, { text: "ok" });
+		const { env, cookie } = await setup(ai);
+		const chat = (await rawTurn(env, cookie, { message: "健身房的別名" }))[0]!.id;
+		await rawTurn(env, cookie, { message: "unrelated" });
+		const [hit, ...rest] = await find(env, cookie, "gym alias");
+		expect(rest).toEqual([]);
+		expect(hit).toMatchObject({ chat, title: "健身房的別名", text: expect.stringMatching(/^…x{35} The GYM alias/) });
+		expect((await state(env, cookie, chat)).items.find((item) => item.seq === hit!.seq)?.text).toContain("GYM");
+		expect(await find(env, cookie, "%_d")).toHaveLength(1);
+		expect(await find(env, cookie, "健身房")).toHaveLength(1);
+		// Tool results and the message format are not text anyone wrote; longer than a LIKE pattern may be.
+		for (const words of ["a.test", "role", "list_domains", "字".repeat(100)]) expect(await find(env, cookie, words), words).toEqual([]);
+	});
+
+	it("starts a new one from an answer or from the owner's message, and leaves the old one alone", async () => {
+		const ai = fakeAi({ text: "a1" }, { text: "a2" }, { text: "new" });
+		const { env, cookie } = await setup(ai);
+		const chat = (await rawTurn(env, cookie, { message: "one" }))[0]!.id;
+		await rawTurn(env, cookie, { chat, message: "two" });
+		const before = await state(env, cookie, chat);
+		const seqOf = (text: string) => before.items.find((item) => item.text === text)!.seq;
+
+		const fromAnswer = (await (await fork(env, cookie, chat, seqOf("a1"))).json()) as { id: string; text: string };
+		expect(fromAnswer.text).toBe("");
+		expect((await state(env, cookie, fromAnswer.id)).items.map((item) => item.text)).toEqual(["one", "a1"]);
+		await rawTurn(env, cookie, { chat: fromAnswer.id, message: "else" });
+		// What the model is sent is the old start, byte for byte, and then the new message.
+		expect(sentTo(ai, 2).slice(0, 3)).toEqual(sentTo(ai, 1).slice(0, 3));
+		expect(sentTo(ai, 2)).toHaveLength(4);
+
+		const fromOwn = (await (await fork(env, cookie, chat, seqOf("two"))).json()) as { id: string; text: string };
+		expect(fromOwn.text).toBe("two");
+		expect((await state(env, cookie, fromOwn.id)).items.map((item) => item.text)).toEqual(["one", "a1"]);
+		expect(await (await fork(env, cookie, chat, seqOf("one"))).json()).toEqual({ id: null, text: "one" });
+		expect(await state(env, cookie, chat)).toEqual(before);
+		expect((await fork(env, cookie, chat, "1")).status).toBe(400);
+		expect((await fork(env, cookie, chat, 9999)).status).toBe(409);
+		expect((await fork(env, cookie, fromOwn.id, seqOf("a1"))).status).toBe(409);
+	});
+
+	it("never makes a proposal answerable twice, and tells the model what became of it", async () => {
+		const ai = fakeAi(proposal, { text: "Not known." }, { text: "Made." }, { text: "Yes." });
+		const { env, cookie } = await setup(ai);
+		const events = await rawTurn(env, cookie, { message: "go" });
+		const chat = events[0]!.id;
+		const seq = events.find((event) => event.type === "text")!.seq;
+		const card = events.find((event) => event.type === "action")!;
+		// While it is open: the copy shows it closed, and the model is not told it was declined.
+		const open = (await (await fork(env, cookie, chat, seq)).json()) as { id: string };
+		const copy = await state(env, cookie, open.id);
+		expect(copy).toMatchObject({ waiting: false, items: [{ type: "user" }, { type: "text" }, { type: "action", status: "expired" }] });
+		expect((await answer(env, cookie, copy.items[2]!.id!, { approve: true })).status).toBe(409);
+		await rawTurn(env, cookie, { chat: open.id, message: "and?" });
+		expect(sentTo(ai, 1).filter((message) => message.role === "tool").map((message) => message.content)).toEqual([expect.stringContaining("branched off")]);
+		// The original still works, once.
+		expect((await answer(env, cookie, card.id, { approve: true })).status).toBe(200);
+		await rawTurn(env, cookie, { chat });
+		const done = (await (await fork(env, cookie, chat, seq)).json()) as { id: string };
+		expect((await state(env, cookie, done.id)).items.at(-1)).toMatchObject({ type: "action", status: "done" });
+		await rawTurn(env, cookie, { chat: done.id, message: "done?" });
+		expect(sentTo(ai, 3).find((message) => message.role === "tool")!.content).not.toContain("branched off");
+		expect(await count(env, "aliases")).toBe(1);
 	});
 });
 
@@ -475,6 +918,8 @@ describe("providers", () => {
 			["AI_BASE_URL", "https://llm.vendor.com/v1#frag"],
 			["AI_MODEL", "bad model\u202e"],
 			["AI_GATEWAY", "../bad"],
+			["AI_EFFORT", "huge"],
+			["AI_MAX_TOKENS", "12"],
 		] as const) {
 			const bad = { ...env, [name]: value } as Env;
 			expect((await request(bad, "/", cookie)).status, name).toBe(200);
@@ -606,5 +1051,52 @@ describe("finding models", () => {
 		expect(failed.status).toBe(502);
 		expect(await failed.text()).toContain("HTTP 401: no …");
 		expect((await loadConfig(env)).ai).toMatchObject({ baseUrl: "", apiKey: "sk-secret", model: "m1" });
+	});
+});
+
+describe("model settings", () => {
+	const base: AiOptions = { provider: "openai", baseUrl: "", apiKey: "k", model: "m", gateway: "default" };
+	const ask: ChatMessage[] = [{ role: "user", text: "hi", at: 0 }];
+
+	it("shows the saved model again, also when it is the default one", async () => {
+		const { env, cookie } = await setup(null);
+		const field = async () => /<input id="aiModel"[^>]*>/.exec(await (await request(env, "/settings/ai", cookie)).text())![0];
+		expect(await field()).toContain('value=""');
+		expect(await field()).toContain(`placeholder="${DEFAULT_CLOUDFLARE_MODEL}"`);
+		await postForm(env, "/settings/ai", cookie, { aiProvider: "cloudflare", aiModel: DEFAULT_CLOUDFLARE_MODEL });
+		expect(await field()).toContain(`value="${DEFAULT_CLOUDFLARE_MODEL}"`);
+	});
+
+	it("saves the thinking effort and the longest answer, and refuses what cannot be", async () => {
+		const ai = fakeAi({ text: "ok" });
+		const { env, cookie } = await setup(ai);
+		const save = async (fields: Record<string, string>) => noticeOf((await postForm(env, "/settings/ai", cookie, { aiAssistant: "1", aiProvider: "cloudflare", ...fields })).headers.get("Location"));
+		expect(await save({ aiEffort: "max", aiMaxTokens: "20000" })).toContain("saved");
+		expect((await loadConfig(env)).ai).toMatchObject({ effort: "max", maxTokens: 20000 });
+		const page = await (await request(env, "/settings/ai", cookie)).text();
+		expect(page).toMatch(/<option value="max" selected>/);
+		expect(page).toMatch(/id="aiMaxTokens"[^>]*value="20000"/);
+		await turn(env, cookie, "hi");
+		expect(ai.run.mock.calls[0]![1]).toMatchObject({ reasoning_effort: "max", max_completion_tokens: 20000 });
+		for (const bad of [{ aiEffort: "huge" }, { aiMaxTokens: "10" }, { aiMaxTokens: "999999" }, { aiMaxTokens: "1e4" }] as Record<string, string>[]) expect(await save(bad)).not.toContain("saved");
+		expect(await save({ aiEffort: "", aiMaxTokens: "" })).toContain("saved");
+		const { ai: options } = await loadConfig(env);
+		expect([options.effort, options.maxTokens]).toEqual([undefined, undefined]);
+	});
+
+	it("sends them in each format only when chosen", () => {
+		const open = (over: Partial<AiOptions>) => openAiBody({ ...base, ...over }, "s", [], ask, "");
+		const anthropic = (over: Partial<AiOptions>) => anthropicBody({ ...base, provider: "anthropic", ...over }, "s", [], ask, "");
+		for (const key of ["reasoning_effort", "max_completion_tokens"]) expect(open({})).not.toHaveProperty(key);
+		for (const key of ["thinking", "output_config"]) expect(anthropic({})).not.toHaveProperty(key);
+		expect(open({ effort: "none", maxTokens: 500 })).toMatchObject({ reasoning_effort: "none", max_completion_tokens: 500 });
+		expect(anthropic({ effort: "xhigh", maxTokens: 500 })).toMatchObject({ thinking: { type: "adaptive" }, output_config: { effort: "xhigh" }, max_tokens: 500 });
+		expect(anthropic({ effort: "none" })).toMatchObject({ thinking: { type: "disabled" } });
+		expect(anthropic({ effort: "none" })).not.toHaveProperty("output_config");
+	});
+
+	it("says so when thinking used up the longest answer", () => {
+		expect(() => parseOpenAi({ choices: [{ finish_reason: "length", message: { content: "", reasoning_content: "hm" } }] })).toThrow("longer answers");
+		expect(() => parseAnthropic({ stop_reason: "max_tokens", content: [{ type: "thinking", thinking: "" }] })).toThrow("longer answers");
 	});
 });

@@ -218,6 +218,13 @@ export const APP_SCRIPT = `(() => {
     const fill = (message, values) => message.replace(/\\{(\\w+)\\}/g, (all, name) => values[name] ?? all);
     const say = (message) => { status.textContent = message; status.hidden = !message; };
     let models = new Map();
+    const efforts = new Map([...document.getElementById("aiEffort").options].map((option) => [option.value, option.text]));
+    // Another provider has other models; going back brings the saved one back.
+    const saved = { provider: aiProvider.value, model: model.value };
+    aiProvider.addEventListener("change", () => {
+      model.placeholder = aiProvider.value === "cloudflare" ? text.default : "";
+      if (!model.disabled) model.value = aiProvider.value === saved.provider ? saved.model : "";
+    });
     let asked = "";
     const parts = (info) => [
       info.context ? fill(text.msgContext, { count: info.context.toLocaleString(document.documentElement.lang) }) : "",
@@ -225,7 +232,7 @@ export const APP_SCRIPT = `(() => {
     ].filter(Boolean);
     const describe = () => {
       const info = models.get(model.value.trim() || (aiProvider.value === "cloudflare" ? text.default : ""));
-      const lines = info ? [info.name || info.id, ...parts(info), ...(info.tools === false ? [text.msgNoTools] : [])] : [];
+      const lines = info ? [info.name || info.id, ...parts(info), ...(info.effort && info.effort.length ? [fill(text.msgEffort, { levels: info.effort.map((level) => efforts.get(level) || level).join(", ") })] : []), ...(info.tools === false ? [text.msgNoTools] : [])] : [];
       about.textContent = lines.join(" · ");
       about.hidden = !lines.length;
     };

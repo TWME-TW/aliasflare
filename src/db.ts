@@ -233,14 +233,16 @@ export async function ensureContact(
 	throw new Error("Could not allocate a unique reverse alias");
 }
 
-export async function recordEvent(
-	db: D1Database,
-	event: { kind: string; contactId?: string | null; aliasAddress?: string | null; status: string; detail?: string | null },
-): Promise<void> {
-	await db
+type EventInput = { kind: string; contactId?: string | null; aliasAddress?: string | null; status: string; detail?: string | null };
+
+/** For recording several events in one batch. */
+export const eventStatement = (db: D1Database, event: EventInput): D1PreparedStatement =>
+	db
 		.prepare("INSERT INTO events (id, kind, contact_id, alias_address, status, detail, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)")
-		.bind(newId("ev"), event.kind, event.contactId ?? null, event.aliasAddress ?? null, event.status, event.detail?.slice(0, 1000) ?? null, now())
-		.run();
+		.bind(newId("ev"), event.kind, event.contactId ?? null, event.aliasAddress ?? null, event.status, event.detail?.slice(0, 1000) ?? null, now());
+
+export async function recordEvent(db: D1Database, event: EventInput): Promise<void> {
+	await eventStatement(db, event).run();
 }
 
 /** Maps Message-IDs the user's mail client saw (forwarded copies) back to the originals. */
@@ -284,6 +286,10 @@ export async function setForwardMode(db: D1Database, address: string, mode: Forw
 		.run();
 	return (result.meta.changes ?? 0) > 0;
 }
+
+/** Deletes an alias so that it can be restored: it stops forwarding, and mail to it does not create it again. */
+export const deleteAliasStatement = (db: D1Database, address: string, at: number): D1PreparedStatement =>
+	db.prepare("UPDATE aliases SET deleted_at = ?, forward_mode = 'none', forward_enabled = 0, pinned = 0, updated_at = ? WHERE address = ? AND deleted_at IS NULL").bind(at, at, address);
 
 export type BlocklistRow = { id: string; kind: "address" | "domain"; value: string; hits: number; last_blocked_at?: number | null; created_at: number };
 

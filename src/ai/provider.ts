@@ -5,6 +5,9 @@
  */
 import { hostnameOf, safeHttpsUrl } from "../format";
 import { readTextLimited } from "../streams";
+import { AiError, isObject, readAnthropicStream, readOpenAiStream, type Json, type LivePart } from "./stream";
+
+export { AiError, estimateTokens, type LivePart } from "./stream";
 
 export const AI_PROVIDERS = ["cloudflare", "openai", "anthropic"] as const;
 export type AiProvider = (typeof AI_PROVIDERS)[number];
@@ -17,39 +20,59 @@ export const DEFAULT_BASE_URLS = { openai: "https://api.openai.com/v1", anthropi
 export const GATEWAY_PATTERN = /^[a-z0-9][a-z0-9_-]{0,63}$/i;
 export const MODEL_PATTERN = /^[\w@][\w@.:/+-]{0,199}$/;
 
+/** All levels any provider has; a model takes some of them and refuses the others. */
+export const AI_EFFORTS = ["none", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
+export type AiEffort = (typeof AI_EFFORTS)[number];
+export const isAiEffort = (value: unknown): value is AiEffort => AI_EFFORTS.includes(value as AiEffort);
+export const AI_MAX_TOKENS_RANGE = { min: 256, max: 128_000 } as const;
+/** The number of tokens in a text field; null when it is not one that can be used. */
+export function parseMaxTokens(value: string): number | null {
+	const count = /^\d{1,6}$/.test(value) ? Number(value) : 0;
+	return count >= AI_MAX_TOKENS_RANGE.min && count <= AI_MAX_TOKENS_RANGE.max ? count : null;
+}
+
 export type AiOptions = {
 	provider: AiProvider;
 	baseUrl: string;
 	apiKey: string;
 	model: string;
 	gateway: string;
+	/** Nothing was chosen, so `model` is the default. */
+	defaultModel?: boolean;
+	/** How much the model thinks. Left out: the model's own default. */
+	effort?: AiEffort;
+	/** The longest answer in tokens, thinking included. Left out: the defaults below. */
+	maxTokens?: number;
 	/** An environment value that cannot be used. Nothing is sent anywhere until it is put right. */
 	problem?: string;
 };
 
-type Json = Record<string, unknown>;
 export type ToolSpec = { name: string; description: string; parameters: Json };
 /** args is null when the model sent something that is not a JSON object, or was cut off. */
 export type ToolCall = { id: string; name: string; args: Json | null };
 export type ToolOutput = { id: string; name: string; content: string; error?: boolean };
+/** What a turn took up to and with a message. `exact` is false when tokens had to be estimated. */
+export type TurnStats = { seconds: number; output: number; input?: number; exact: boolean };
 export type ChatMessage =
 	| { role: "user"; text: string; at: number }
 	/** `raw` is what the provider wants back unchanged (its reasoning); only for the same setup, named by `from`. */
-	| { role: "assistant"; text: string; calls: ToolCall[]; from?: string; raw?: unknown }
+	| { role: "assistant"; text: string; calls: ToolCall[]; from?: string; raw?: unknown; stats?: TurnStats; stopped?: true }
 	| { role: "tool"; results: ToolOutput[] };
-export type CompletionRequest = { system: string; tools: ToolSpec[]; messages: ChatMessage[]; from: string; blockedHosts: string[]; signal?: AbortSignal };
-export type Completion = { text: string; calls: ToolCall[]; raw?: unknown };
+export type CompletionRequest = { system: string; tools: ToolSpec[]; messages: ChatMessage[]; from: string; blockedHosts: string[]; signal?: AbortSignal; /** Asks for the answer piece by piece. */ onPart?: (part: LivePart) => void };
+export type Usage = { input: number; output: number };
+export type Completion = { text: string; calls: ToolCall[]; raw?: unknown; usage?: Usage };
 
-/** What went wrong, in the provider's words. Never contains the key. */
-export class AiError extends Error {}
 /** The model declined to answer. */
 export class AiRefusal extends Error {}
 
-const TIMEOUT_MS = 120_000;
+/** Long enough for a model that thinks hard. */
+const TIMEOUT_MS = 240_000;
 const MAX_RESPONSE_BYTES = 2 * 1024 * 1024;
 const MAX_OUTPUT_TOKENS = 16_000;
 /** Workers AI models otherwise stop after a small default. */
 const MAX_CLOUDFLARE_TOKENS = 8192;
+
+const CUT_OFF = "The model used up the longest answer before it said anything. Allow longer answers or lower the thinking effort.";
 
 type Format = "openai" | "anthropic";
 /** Claude models on AI Gateway take Anthropic's format; everything else there takes OpenAI's. */
@@ -91,7 +114,14 @@ export async function setupFingerprint(options: AiOptions, system: string, tools
 	return [...digest.subarray(0, 8)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
-const isObject = (value: unknown): value is Json => !!value && typeof value === "object" && !Array.isArray(value);
+/** Tokens as the provider counted them, or nothing if it did not. */
+function readUsage(usage: unknown, inputs: string[], output: string): { usage?: Usage } {
+	if (!isObject(usage) || typeof usage[output] !== "number") return {};
+	const count = (key: string) => (typeof usage[key] === "number" && usage[key] > 0 ? Math.round(usage[key]) : 0);
+	return { usage: { input: inputs.reduce((sum, key) => sum + count(key), 0), output: count(output) } };
+}
+/** An answer the owner stopped goes back to the model as such. */
+const saidText = (message: { text: string; stopped?: true }) => (message.stopped ? `${message.text}\n\n[The owner stopped this answer.]`.trim() : message.text);
 const userText = (message: { text: string; at: number }) => `${message.text}\n\n[Sent ${new Date(message.at * 1000).toISOString()}]`;
 
 function parseArgs(value: unknown): Json | null {
@@ -122,7 +152,7 @@ export function openAiBody(options: AiOptions, system: string, tools: ToolSpec[]
 			const calls = message.calls.map((call) => ({ id: call.id, type: "function", function: { name: call.name, arguments: JSON.stringify(call.args ?? {}) } }));
 			out.push({
 				role: "assistant",
-				content: message.text || (calls.length ? null : ""),
+				content: saidText(message) || (calls.length ? null : ""),
 				...(calls.length ? { tool_calls: calls } : {}),
 				// DeepSeek and others want their reasoning back while a tool loop goes on.
 				...(message.from === from && isObject(message.raw) ? message.raw : {}),
@@ -130,7 +160,8 @@ export function openAiBody(options: AiOptions, system: string, tools: ToolSpec[]
 		}
 	}
 	return {
-		...(options.provider === "cloudflare" ? { max_completion_tokens: MAX_CLOUDFLARE_TOKENS } : { model: options.model }),
+		...(options.provider === "cloudflare" ? { max_completion_tokens: options.maxTokens ?? MAX_CLOUDFLARE_TOKENS } : { model: options.model, ...(options.maxTokens ? { max_completion_tokens: options.maxTokens } : {}) }),
+		...(options.effort ? { reasoning_effort: options.effort } : {}),
 		messages: out,
 		...(tools.length ? { tools: tools.map(({ name, description, parameters }) => ({ type: "function", function: { name, description, parameters } })) } : {}),
 	};
@@ -150,8 +181,9 @@ export function parseOpenAi(body: unknown): Completion {
 	});
 	const text = typeof content === "string" ? content.trim() : "";
 	if (!text && !calls.length && typeof message.refusal === "string" && message.refusal) throw new AiRefusal(message.refusal);
+	if (!text && !calls.length && isObject(choice) && choice.finish_reason === "length") throw new AiError(CUT_OFF);
 	const reasoning = (["reasoning_content", "reasoning"] as const).find((key) => typeof message[key] === "string" && message[key]);
-	return { text, calls, ...(reasoning ? { raw: { [reasoning]: message[reasoning] } } : {}) };
+	return { text, calls, ...(reasoning ? { raw: { [reasoning]: message[reasoning] } } : {}), ...readUsage((body as Json).usage, ["prompt_tokens"], "completion_tokens") };
 }
 
 export function anthropicBody(options: AiOptions, system: string, tools: ToolSpec[], messages: ChatMessage[], from: string): Json {
@@ -165,12 +197,19 @@ export function anthropicBody(options: AiOptions, system: string, tools: ToolSpe
 		}
 		if (message.from === from && Array.isArray(message.raw) && message.raw.length) return { role: "assistant", content: message.raw };
 		const blocks: Json[] = message.calls.map((call) => ({ type: "tool_use", id: call.id, name: call.name, input: call.args ?? {} }));
-		if (message.text || !blocks.length) blocks.unshift({ type: "text", text: message.text || "(no answer)" });
+		const text = saidText(message);
+		if (text || !blocks.length) blocks.unshift({ type: "text", text: text || "(no answer)" });
 		return { role: "assistant", content: blocks };
 	});
 	return {
 		...(options.provider === "cloudflare" ? {} : { model: options.model }),
-		max_tokens: MAX_OUTPUT_TOKENS,
+		max_tokens: options.maxTokens ?? MAX_OUTPUT_TOKENS,
+		// Only when chosen: older models refuse these fields. "minimal" does not exist here.
+		...(options.effort === "none"
+			? { thinking: { type: "disabled" } }
+			: options.effort
+				? { thinking: { type: "adaptive" }, output_config: { effort: options.effort === "minimal" ? "low" : options.effort } }
+				: {}),
 		system,
 		messages: out,
 		...(tools.length ? { tools: tools.map(({ name, description, parameters }) => ({ name, description, input_schema: parameters })) } : {}),
@@ -190,10 +229,14 @@ export function parseAnthropic(body: unknown): Completion {
 		if (block.type !== "tool_use" || typeof block.name !== "string") continue;
 		block.id = callId(block.id, seen);
 		// Cut off (max_tokens): the input may be incomplete, so the call must not run.
-		calls.push({ id: block.id as string, name: block.name, args: body.stop_reason === "tool_use" ? parseArgs(block.input) : null });
+		const args = parseArgs(block.input);
+		calls.push({ id: block.id as string, name: block.name, args: body.stop_reason === "tool_use" ? args : null });
+		// It goes back to the provider, which takes only an object.
+		block.input = args ?? {};
 	}
 	const text = blocks.map((block) => (block.type === "text" && typeof block.text === "string" ? block.text : "")).join("").trim();
-	return { text, calls, raw: blocks };
+	if (!text && !calls.length && body.stop_reason === "max_tokens") throw new AiError(CUT_OFF);
+	return { text, calls, raw: blocks, ...readUsage(body.usage, ["input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"], "output_tokens") };
 }
 
 /** A provider's error text: short, on one line, and without the key should the provider repeat it. */
@@ -220,43 +263,59 @@ export async function complete(env: Env, options: AiOptions, request: Completion
 	return answer;
 }
 
-async function send(
-	env: Env,
-	options: AiOptions,
-	request: CompletionRequest,
-): Promise<Completion> {
+/** A service that cannot stream says so; it is then asked for the answer in one piece. */
+const refusesStream = (detail: string) => /stream/i.test(detail);
+
+async function send(env: Env, options: AiOptions, request: CompletionRequest): Promise<Completion> {
 	const format = formatOf(options);
 	const parse = format === "openai" ? parseOpenAi : parseAnthropic;
+	const { onPart } = request;
+	const body = {
+		...(format === "openai" ? openAiBody : anthropicBody)(options, request.system, request.tools, request.messages, request.from),
+		...(onPart ? { stream: true, ...(format === "openai" ? { stream_options: { include_usage: true } } : {}) } : {}),
+	};
+	const inOnePiece = () => send(env, options, { ...request, onPart: undefined });
+	const failure = (error: unknown) => new AiError(signal.aborted ? "No answer in time." : errorDetail(error instanceof Error ? error.message : String(error), options.apiKey));
+	const readStream = async (stream: ReadableStream<Uint8Array>) => {
+		const answer = await (format === "openai" ? readOpenAiStream : readAnthropicStream)(stream, signal, onPart ?? (() => undefined)).catch((error) => {
+			throw failure(error);
+		});
+		return parse(answer);
+	};
 	const signal = AbortSignal.any([AbortSignal.timeout(TIMEOUT_MS), ...(request.signal ? [request.signal] : [])]);
 	if (signal.aborted) throw new AiError("Stopped.");
 	if (options.provider === "cloudflare") {
 		if (!env.AI) throw new AiError('This Worker has no AI binding. Add "ai": { "binding": "AI" } to its Wrangler configuration and deploy again.');
-		const body = (format === "openai" ? openAiBody : anthropicBody)(options, request.system, request.tools, request.messages, request.from);
 		let answer: unknown;
 		try {
 			// collectLog: the gateway would otherwise keep the whole conversation in its logs.
 			answer = await env.AI.run(options.model as string, body, { gateway: { id: options.gateway || DEFAULT_GATEWAY, collectLog: false }, signal });
 		} catch (error) {
-			throw new AiError(signal.aborted ? "No answer in time." : errorDetail(error instanceof Error ? error.message : String(error), ""));
+			const failed = failure(error);
+			if (onPart && !signal.aborted && refusesStream(failed.message)) return inOnePiece();
+			throw failed;
 		}
-		return parse(answer);
+		return answer instanceof ReadableStream ? readStream(answer as ReadableStream<Uint8Array>) : parse(answer);
 	}
 	const base = safeHttpsUrl(effectiveBaseUrl(options), request.blockedHosts);
 	if (!base || base.search || base.hash) throw new AiError("The base URL must be a public https address.");
 	const url = safeHttpsUrl(endpoint(options), request.blockedHosts);
 	if (!url || url.search || url.hash) throw new AiError("The base URL must be a public https address.");
-	const body = (format === "openai" ? openAiBody : anthropicBody)(options, request.system, request.tools, request.messages, request.from);
 	const headers = { ...providerHeaders(options), "Content-Type": "application/json" };
 	let status: number;
 	let text: string | null;
+	let stream: ReadableStream<Uint8Array> | null = null;
 	try {
 		// Redirects are not followed: the key and the conversation go only where the owner said.
 		const response = await fetch(url, { method: "POST", redirect: "manual", headers, body: JSON.stringify(body), signal });
 		status = response.status;
-		text = await readTextLimited(response, MAX_RESPONSE_BYTES);
+		if (response.ok && /^text\/event-stream\b/i.test(response.headers.get("Content-Type") ?? "")) stream = response.body;
+		text = stream ? null : await readTextLimited(response, MAX_RESPONSE_BYTES);
 	} catch (error) {
-		throw new AiError(signal.aborted ? "No answer in time." : errorDetail(error instanceof Error ? error.message : String(error), options.apiKey));
+		throw failure(error);
 	}
+	if (stream) return readStream(stream);
+	if (onPart && (status === 400 || status === 422) && refusesStream(text ?? "")) return inOnePiece();
 	if (status < 200 || status > 299) throw new AiError(`HTTP ${status}${text ? `: ${errorDetail(text, options.apiKey)}` : ""}`);
 	if (text === null) throw new AiError("The answer is too large.");
 	let answer: unknown;
