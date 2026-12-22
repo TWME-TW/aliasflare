@@ -139,6 +139,8 @@ export type Settings = {
 	mcpServer: boolean;
 	/** Show the dashboard's AI assistant. Which provider it uses is part of the connection (config.ts). */
 	aiAssistant: boolean;
+	/** Days after its last message that a conversation with the assistant is deleted. 0: never. */
+	aiChatRetentionDays: number;
 	/** Domains new aliases can be created on. Every address there must reach this Worker: Email Routing's catch-all, or Mailflare's. */
 	aliasDomains: string[];
 	randomAliasFormat: RandomAliasFormat;
@@ -224,6 +226,7 @@ export const DEFAULT_SETTINGS: Settings = {
 	addyApi: false,
 	mcpServer: false,
 	aiAssistant: false,
+	aiChatRetentionDays: 30,
 	aliasDomains: [],
 	randomAliasFormat: "random_words",
 	appSettings: true,
@@ -360,6 +363,7 @@ export function normalizeSettings(raw: Record<string, unknown>): Settings {
 		addyApi: raw.addyApi === true,
 		mcpServer: raw.mcpServer === true,
 		aiAssistant: raw.aiAssistant === true,
+		aiChatRetentionDays: clampInt(raw.aiChatRetentionDays, DEFAULT_SETTINGS.aiChatRetentionDays, 0, 3650),
 		aliasDomains,
 		randomAliasFormat: isRandomAliasFormat(raw.randomAliasFormat) ? raw.randomAliasFormat : DEFAULT_SETTINGS.randomAliasFormat,
 		appSettings: typeof raw.appSettings === "boolean" ? raw.appSettings : DEFAULT_SETTINGS.appSettings,

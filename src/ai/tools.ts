@@ -4,22 +4,28 @@
  */
 import { activityPageStmt } from "../activity";
 import { cleanPrefix, ClientError, getAliasView } from "../compat/aliases";
-import { isForwardMode, type ForwardMode } from "../db";
+import { deleteAliasStatement, isForwardMode, now, type ForwardMode } from "../db";
 import { MAX_NOTE_LENGTH, normalizeEmail } from "../format";
 import { translator, type MessageKey, type Translate } from "../i18n";
 import { ALIAS_TOOLS, callAliasTool } from "../mcp";
 import { saveSettingKeys, type Settings } from "../settings";
 import type { ToolSpec } from "./provider";
-import { applyChanges, describeSettings, isSettingKey, SETTING_SPECS, settingChanges, showSetting, type SettingChange } from "./settings-spec";
+import { applyChanges, describeSettings, SETTING_SPECS, settingChanges, showSetting, type SettingChange } from "./settings-spec";
 
 type Json = Record<string, unknown>;
 
-const LOOKUPS = new Set(["list_domains", "list_aliases", "list_activity", "get_settings"]);
-const CHANGES = ["create_alias", "set_alias_mode", "set_alias_note", "change_settings"] as const;
+/** The lookups, and what the owner sees they look at. */
+const LOOKUPS = new Map<string, MessageKey>([["list_domains", "set.aliasDomains"], ["list_aliases", "nav.aliases"], ["list_activity", "nav.activity"], ["get_settings", "nav.settings"]]);
+const CHANGES = ["create_alias", "set_alias_mode", "set_alias_note", "delete_aliases", "change_settings"] as const;
 export type ChangeTool = (typeof CHANGES)[number];
 export const isChangeTool = (name: string): name is ChangeTool => (CHANGES as readonly string[]).includes(name);
 
+/** Asks the owner something. Like a change it waits for them, but it changes nothing. */
+export const ASK_TOOL = "ask_owner";
+const OPTIONS = { min: 2, max: 8 } as const;
+
 const ACTIVITY_LIMIT = 50;
+const MAX_DELETE = 50;
 const MAX_SEARCH_BYTES = 48;
 /** What one lookup may add to the conversation. */
 const MAX_RESULT_LENGTH = 24_000;
@@ -30,6 +36,16 @@ export const AI_TOOLS: ToolSpec[] = [
 		description: `${tool.description}${isChangeTool(tool.name) ? " The owner is asked to approve it first." : ""}`,
 		parameters: tool.inputSchema as Json,
 	})),
+	{
+		name: "delete_aliases",
+		description: `Proposes deleting aliases, at most ${MAX_DELETE} per call. They stop forwarding; the owner can restore them on the dashboard. The owner sees the list, can take aliases off it and has to approve it. To only stop mail, set_alias_mode "none" is enough.`,
+		parameters: {
+			type: "object",
+			properties: { addresses: { type: "array", items: { type: "string" }, minItems: 1, maxItems: MAX_DELETE, description: "Full addresses of the aliases, all in one call." } },
+			required: ["addresses"],
+			additionalProperties: false,
+		},
+	},
 	{
 		name: "list_activity",
 		description: `Recent activity, newest first: mail forwarded, skipped or failed, replies and security events. At most ${ACTIVITY_LIMIT} per call. Details include mail subjects, which strangers wrote.`,
@@ -48,6 +64,30 @@ export const AI_TOOLS: ToolSpec[] = [
 		parameters: { type: "object", properties: {}, additionalProperties: false },
 	},
 	{
+		name: ASK_TOOL,
+		description: "Asks the owner a question with options to click. Use it when a request is unclear, when there are a few sensible ways to go on, or to offer next steps. They can also answer in their own words, so add no option such as \"Other\". Their answer is the result.",
+		parameters: {
+			type: "object",
+			properties: {
+				question: { type: "string", description: "One short question." },
+				options: {
+					type: "array",
+					minItems: OPTIONS.min,
+					maxItems: OPTIONS.max,
+					items: {
+						type: "object",
+						properties: { label: { type: "string", description: "A few words." }, description: { type: "string", description: "What it means, if the label does not say it." } },
+						required: ["label"],
+						additionalProperties: false,
+					},
+				},
+				multiple: { type: "boolean", description: "Whether several options can be chosen (default false)." },
+			},
+			required: ["question", "options"],
+			additionalProperties: false,
+		},
+	},
+	{
 		name: "change_settings",
 		description:
 			"Proposes new values for one or more settings. The owner sees each as current value → new value and picks which to approve. Call get_settings first, use its keys, and put related changes in one call. A list replaces the whole list.",
@@ -64,6 +104,14 @@ const failure = (error: unknown): { error: string } => {
 	if (error instanceof ClientError) return { error: error.message };
 	throw error;
 };
+
+/** What a lookup looks at, in the owner's words; null for anything else the model calls. */
+export function lookupLabel(t: Translate, name: string, args: Json): string | null {
+	const key = LOOKUPS.get(name);
+	if (!key) return null;
+	const search = typeof args.search === "string" ? visible(args.search.trim()).slice(0, 60) : "";
+	return search ? `${t(key)} “${search}”` : t(key);
+}
 
 /** Runs a lookup. Its text goes to the model only. */
 export async function runLookup(db: D1Database, settings: Settings, name: string, args: Json): Promise<{ content: string; error?: boolean }> {
@@ -86,11 +134,37 @@ export async function runLookup(db: D1Database, settings: Settings, name: string
 	return content.length <= MAX_RESULT_LENGTH ? { content } : { content: "Too much to show at once. Narrow the search or ask for fewer.", error: true };
 }
 
+export type Question = { question: string; options: { label: string; description?: string }[]; multiple: boolean; /** What the owner chose. */ chosen?: number[] };
+
+/** Checks a question the model wants to ask. */
+export function readQuestion(args: Json): { question: Question } | { error: string } {
+	const text = (value: unknown, max: number) => (typeof value === "string" ? visible(value.trim()).slice(0, max) : "");
+	const question = text(args.question, 1000);
+	if (!question) return { error: "question must be a text." };
+	const options = (Array.isArray(args.options) ? args.options : []).map((option: unknown) => {
+		// Some models send plain texts.
+		const { label, description } = typeof option === "string" ? { label: option, description: "" } : ((option ?? {}) as Json);
+		return { label: text(label, 200), ...(text(description, 400) ? { description: text(description, 400) } : {}) };
+	});
+	const labels = new Set(options.map((option) => option.label));
+	if (labels.size !== options.length || labels.has("") || options.length < OPTIONS.min || options.length > OPTIONS.max) return { error: `options must be ${OPTIONS.min} to ${OPTIONS.max} objects with different labels.` };
+	return { question: { question, options, multiple: args.multiple === true } };
+}
+
+/** The owner's answer to a question: the numbers of the options they chose. Null when it does not fit the question. */
+export function answerQuestion(question: Question, choice: unknown): { question: Question; content: string } | null {
+	if (!Array.isArray(choice) || !choice.length || (choice.length > 1 && !question.multiple)) return null;
+	const chosen = [...new Set(choice as unknown[])].sort() as number[];
+	if (!chosen.every((index) => Number.isInteger(index) && index >= 0 && index < question.options.length)) return null;
+	return { question: { ...question, chosen }, content: JSON.stringify({ chosen: chosen.map((index) => question.options[index]!.label) }) };
+}
+
 /** Exactly what an approval runs, with the values the owner saw. */
 export type Proposal =
 	| { tool: "create_alias"; localPart: string | null; domain: string; note: string }
 	| { tool: "set_alias_mode"; address: string; before: ForwardMode; after: ForwardMode }
 	| { tool: "set_alias_note"; address: string; before: string; after: string }
+	| { tool: "delete_aliases"; aliases: { address: string; note: string }[] }
 	| { tool: "change_settings"; changes: SettingChange[] };
 
 /** Checks a change the model asks for and turns it into a proposal, or says what is wrong with it. */
@@ -100,6 +174,16 @@ export async function propose(db: D1Database, settings: Settings, tool: ChangeTo
 		if (!values || typeof values !== "object" || Array.isArray(values)) return { error: "changes must be an object of setting keys and values." };
 		const outcome = settingChanges(settings, values as Json);
 		return "error" in outcome ? outcome : { proposal: { tool, changes: outcome.changes } };
+	}
+	if (tool === "delete_aliases") {
+		const given = args.addresses;
+		if (!Array.isArray(given) || !given.length || given.length > MAX_DELETE || !given.every((address) => typeof address === "string" && address.length <= 320)) return { error: `addresses must be a list of 1 to ${MAX_DELETE} addresses.` };
+		const addresses = [...new Set((given as string[]).map(normalizeEmail))];
+		const { results } = await db.prepare("SELECT address, COALESCE(note, '') AS note FROM aliases WHERE deleted_at IS NULL AND address IN (SELECT value FROM json_each(?))").bind(JSON.stringify(addresses)).all<{ address: string; note: string }>();
+		const found = new Map(results.map((alias) => [alias.address, alias]));
+		const missing = addresses.filter((address) => !found.has(address));
+		if (missing.length) return { error: `There is no such alias: ${missing.join(", ").slice(0, 1000)}` };
+		return { proposal: { tool, aliases: addresses.map((address) => found.get(address)!) } };
 	}
 	if (args.note !== undefined && typeof args.note !== "string") return { error: "note must be a string." };
 	const note = ((args.note as string | undefined) ?? "").trim().slice(0, MAX_NOTE_LENGTH);
@@ -133,7 +217,7 @@ const visible = (value: string) => value.replace(/[\p{Cc}\p{Cf}]/gu, (char) => (
 
 /** What the owner sees on the approval card. Made from the stored proposal, never from the model's words. */
 export function proposalFields(t: Translate, proposal: Proposal): ProposalField[] {
-	return rawFields(t, proposal).map((field) => ({ ...field, to: visible(field.to), ...(field.from === undefined ? {} : { from: visible(field.from) }) }));
+	return rawFields(t, proposal).map((field) => ({ ...field, label: visible(field.label), to: visible(field.to), ...(field.from === undefined ? {} : { from: visible(field.from) }) }));
 }
 
 function rawFields(t: Translate, proposal: Proposal): ProposalField[] {
@@ -147,6 +231,8 @@ function rawFields(t: Translate, proposal: Proposal): ProposalField[] {
 			];
 		case "set_alias_note":
 			return [{ label: t("dash.colAlias"), to: proposal.address }, { label: t("dash.colNote"), from: proposal.before || "—", to: proposal.after || "—" }];
+		case "delete_aliases":
+			return proposal.aliases.map(({ address, note }) => ({ key: address, label: note ? `${t("dash.colAlias")} · ${note.slice(0, 100)}` : t("dash.colAlias"), to: address }));
 		case "change_settings":
 			return proposal.changes.map(({ key, before, after }) => ({ key, label: t(SETTING_SPECS[key].label), from: showSetting(t, key, before), to: showSetting(t, key, after), ...(SETTING_SPECS[key].sensitive ? { sensitive: true } : {}) }));
 	}
@@ -155,12 +241,21 @@ function rawFields(t: Translate, proposal: Proposal): ProposalField[] {
 /** Whether approving needs a fresh passkey confirmation, not just the session. */
 export const needsPasskey = (proposal: Proposal) => proposal.tool === "change_settings" && proposal.changes.some((change) => SETTING_SPECS[change.key].sensitive);
 
-/** Keeps only the settings the owner ticked. Other proposals are approved as a whole. */
+/** What approving means beyond the values on the card, if they do not say it. */
+export const proposalNote = (t: Translate, proposal: Proposal): string | undefined => (proposal.tool === "delete_aliases" ? t("bulk.confirmDelete") : undefined);
+
+/** The parts of a proposal that the owner can leave out: settings, or aliases to delete. */
+export const proposalKeys = (proposal: Proposal): string[] =>
+	proposal.tool === "change_settings" ? proposal.changes.map((change) => change.key) : proposal.tool === "delete_aliases" ? proposal.aliases.map((alias) => alias.address) : [];
+
+/** Keeps only the parts the owner ticked. Other proposals are approved as a whole. */
 export function selectChanges(proposal: Proposal, keys: unknown): Proposal | null {
-	if (proposal.tool !== "change_settings" || keys === undefined) return proposal;
-	if (!Array.isArray(keys) || !keys.every((key) => typeof key === "string" && isSettingKey(key))) return null;
-	const changes = proposal.changes.filter((change) => keys.includes(change.key));
-	return changes.length ? { ...proposal, changes } : null;
+	const all = proposalKeys(proposal);
+	if (!all.length || keys === undefined) return proposal;
+	// Anything not on the card means the answer belongs to something else.
+	if (!Array.isArray(keys) || !keys.length || !keys.every((key) => all.includes(key as string))) return null;
+	if (proposal.tool === "delete_aliases") return { ...proposal, aliases: proposal.aliases.filter((alias) => keys.includes(alias.address)) };
+	return proposal.tool === "change_settings" ? { ...proposal, changes: proposal.changes.filter((change) => keys.includes(change.key)) } : proposal;
 }
 
 /** Runs an approved proposal. `message` is for the owner, `content` for the model. */
@@ -172,6 +267,12 @@ export async function runProposal(db: D1Database, settings: Settings, proposal: 
 		if ("problem" in outcome) return { ok: false, content: `Not done: ${translator("en")(outcome.problem.key, outcome.problem.params)}`, message: outcome.problem };
 		await saveSettingKeys(db, outcome.values);
 		return { ok: true, content: JSON.stringify({ changed: outcome.values }) };
+	}
+	if (proposal.tool === "delete_aliases") {
+		const at = now();
+		const results = await db.batch(proposal.aliases.map(({ address }) => deleteAliasStatement(db, address, at)));
+		const deleted = proposal.aliases.filter((_, index) => results[index]!.meta.changes > 0).map((alias) => alias.address);
+		return deleted.length ? { ok: true, content: JSON.stringify({ deleted, restorable: true }) } : stale;
 	}
 	let args: Json;
 	if (proposal.tool === "create_alias") {
@@ -185,9 +286,10 @@ export async function runProposal(db: D1Database, settings: Settings, proposal: 
 	return "error" in outcome ? { ok: false, content: `Not done: ${outcome.error}` } : { ok: true, content: JSON.stringify(outcome.data) };
 }
 
-/** One line for the activity log. */
-export function describeProposal(proposal: Proposal): { alias: string | null; detail: string } {
+/** Lines for the activity log: one per alias that is deleted, otherwise one. */
+export function describeProposal(proposal: Proposal): { alias: string | null; detail: string }[] {
 	const t = translator("en");
+	if (proposal.tool === "delete_aliases") return proposal.aliases.map(({ address }) => ({ alias: address, detail: t("ai.act.delete_aliases") }));
 	const fields = proposalFields(t, proposal).map((field) => `${field.label}: ${field.from === undefined ? "" : `${field.from} → `}${field.to}`);
-	return { alias: "address" in proposal ? proposal.address : null, detail: `${t(`ai.act.${proposal.tool}`)}. ${fields.join("; ")}` };
+	return [{ alias: "address" in proposal ? proposal.address : null, detail: `${t(`ai.act.${proposal.tool}`)}. ${fields.join("; ")}` }];
 }

@@ -6,10 +6,10 @@
  */
 import { safeHttpsUrl } from "../format";
 import { readTextLimited } from "../streams";
-import { AiError, effectiveBaseUrl, errorDetail, MODEL_PATTERN, providerHeaders, type AiOptions } from "./provider";
+import { AiError, effectiveBaseUrl, errorDetail, isAiEffort, MODEL_PATTERN, providerHeaders, type AiEffort, type AiOptions } from "./provider";
 
 /** Prices are US dollars per million tokens. tools is missing when nobody says. */
-export type ModelInfo = { id: string; name?: string; context?: number; input?: number; output?: number; tools?: boolean; released?: string };
+export type ModelInfo = { id: string; name?: string; context?: number; input?: number; output?: number; tools?: boolean; effort?: AiEffort[]; released?: string };
 
 // One small file per provider; the single file with everything takes too much CPU for the Free plan.
 const CATALOG = "https://models.dev/experimental/v2.0";
@@ -49,6 +49,7 @@ async function catalogModels(provider: string): Promise<Map<string, ModelInfo>> 
 		if (!isObject(model) || (model.type !== undefined && model.type !== "chat")) continue;
 		const cost = objectAt(objectAt(model, "cost"), "text");
 		const tools = objectAt(objectAt(model, "capabilities"), "tools").supported;
+		const { effort } = objectAt(objectAt(model, "capabilities"), "reasoning");
 		found.set(
 			id,
 			known({
@@ -58,6 +59,7 @@ async function catalogModels(provider: string): Promise<Map<string, ModelInfo>> 
 				input: numberOf(objectAt(cost, "input").price),
 				output: numberOf(objectAt(cost, "output").price),
 				tools: typeof tools === "boolean" ? tools : undefined,
+				effort: Array.isArray(effort) ? [...new Set(effort.filter(isAiEffort))] : undefined,
 				released: textOf(model.release_date, 10),
 			}),
 		);

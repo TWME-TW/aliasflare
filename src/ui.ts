@@ -32,8 +32,8 @@ import {
 } from "./settings";
 import { STORAGE_BACKENDS, type S3Options } from "./storage";
 import { ASSISTANT_SCRIPT } from "./ai/client-script";
-import { MAX_MESSAGE_LENGTH } from "./ai/agent";
-import { AI_PROVIDERS, DEFAULT_CLOUDFLARE_MODEL, DEFAULT_GATEWAY, type AiOptions } from "./ai/provider";
+import { MAX_CHAT_SEARCH_LENGTH, MAX_MESSAGE_LENGTH } from "./ai/agent";
+import { AI_EFFORTS, AI_MAX_TOKENS_RANGE, AI_PROVIDERS, DEFAULT_CLOUDFLARE_MODEL, DEFAULT_GATEWAY, type AiOptions } from "./ai/provider";
 import { APP_SCRIPT, OPENPGP_BROWSER, PASSKEY_SCRIPT } from "./client";
 import { OUTBOUND_PROVIDERS, type OutboundOptions, type OutboundProvider } from "./outbound";
 import { WORKERS_PLANS, type WorkersPlan } from "./config";
@@ -419,9 +419,35 @@ fieldset.plain { border:0; margin:0; padding:0; min-width:0; }
 .assistant-head h2 { flex:1; margin:0; } .assistant-head button { padding:0 12px; }
 .assistant-log { flex:1; overflow-y:auto; overscroll-behavior:contain; padding:16px; display:flex; flex-direction:column; gap:10px; }
 .assistant-log .msg { margin:0; padding:10px 14px; border-radius:16px; max-width:92%; white-space:pre-wrap; overflow-wrap:anywhere; }
+.assistant-log .said { display:flex; align-items:center; gap:2px; max-width:100%; white-space:normal; } .assistant-log .said .msg { max-width:none; min-width:0; }
+.assistant-log .said.mine-row { align-self:flex-end; flex-direction:row-reverse; } .assistant-log .said.theirs-row { align-self:flex-start; }
+.msg-fork { flex:none; padding:0 8px; min-width:36px; } .msg-fork .i { width:16px; height:16px; }
+@media (hover: hover) { .msg-fork, .msg-fork:disabled { opacity:0; } .said:hover .msg-fork, .msg-fork:focus-visible { opacity:1; } }
+.assistant-log .said.hit .msg { outline:2px solid var(--primary); outline-offset:2px; }
+.assistant-history { flex:1; overflow-y:auto; overscroll-behavior:contain; padding:16px; } .assistant-history h3 { margin:0 0 10px; } .assistant-history input { width:100%; }
+.assistant-history ul { list-style:none; margin:12px 0 0; padding:0; } .assistant-history li { display:flex; align-items:center; gap:4px; border-top:1px solid var(--line); }
+.assistant-history li > button { flex:none; padding:0 10px; } .assistant-history li > .chat-open { flex:1; min-width:0; display:block; height:auto; padding:10px 8px; border:0; border-radius:8px; background:none; color:var(--text); text-align:start; white-space:normal; font-weight:400; }
+.assistant-history li > .chat-open:hover { background:var(--hover); } .chat-open[aria-current] b { color:var(--primary); }
+.chat-open > * { display:block; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; unicode-bidi:plaintext; } .chat-open .found { white-space:normal; overflow-wrap:anywhere; } .chat-open .help { margin:2px 0 0; }
 .assistant-log .mine { align-self:flex-end; background:var(--nav-active); color:var(--nav-active-text); }
 .assistant-log .theirs { align-self:flex-start; background:var(--soft); }
 .assistant-log .error { align-self:flex-start; background:var(--danger-soft); color:var(--danger); }
+.assistant-log .failed { align-self:stretch; max-width:none; display:grid; gap:4px; background:var(--danger-soft); border:1px solid var(--danger); border-inline-start-width:4px; } .assistant-log .failed b { color:var(--danger); }
+.assistant-log .step, .assistant-log .stats, .assistant-log .stopped { margin:0; overflow-wrap:anywhere; } .assistant-log .step.bad { color:var(--danger); } .assistant-log .stopped { font-weight:600; }
+.assistant-log .again { height:auto; min-height:0; padding:2px 8px; font-size:inherit; }
+.assistant-log .thought { align-self:stretch; max-width:none; max-height:6.5em; overflow:hidden; padding:0 0 0 12px; border-inline-start:3px solid var(--line); border-radius:0; color:var(--muted); font-size:13px; }
+.assistant-status { display:flex; align-items:baseline; gap:8px; padding:8px 16px; border-top:1px solid var(--line); } .assistant-status:not([hidden]) + form { border-top:0; padding-top:0; } .assistant-status .help { margin:0; font-variant-numeric:tabular-nums; } .assistant-status b { min-width:0; overflow-wrap:anywhere; }
+.pulse { flex:none; width:10px; height:10px; border-radius:50%; background:var(--primary); }
+@media (prefers-reduced-motion: no-preference) { .pulse { animation:pulse 1.2s ease-in-out infinite; } @keyframes pulse { 50% { opacity:.25; transform:scale(.7); } } }
+.assistant-log .options { display:grid; gap:6px; } [data-intro] .options { margin-top:10px; } .assistant-log .question { margin:0 0 8px; font-weight:600; white-space:pre-wrap; }
+.assistant-log .option { display:flex; justify-content:flex-start; align-items:flex-start; gap:10px; width:100%; height:auto; min-height:44px; margin:0; padding:10px 12px; border:1px solid var(--line); border-radius:10px; background:none; color:var(--text); font-weight:400; text-align:start; white-space:normal; overflow-wrap:anywhere; }
+.assistant-log button.option:not(:disabled):hover, .assistant-log label.option:hover { background:var(--hover); } .assistant-log .option > span { flex:1; min-width:0; } .assistant-log .option .help { display:block; margin:2px 0 0; } .assistant-log .option input { flex:none; margin:3px 0 0; }
+.assistant-log .option.chosen { border-color:var(--primary); } .assistant-log [data-status="done"] .option:not(.chosen), .assistant-log [data-status="expired"] .option { opacity:.6; }
+.assistant-log .md { white-space:normal; } .md > * { margin:0 0 8px; } .md > :last-child { margin-bottom:0; }
+.md h4, .md h5 { font-size:1em; font-weight:700; } .md h4 { font-size:1.1em; } .md ul, .md ol { padding-inline-start:22px; } .md li { margin:2px 0; } .md li > ul, .md li > ol { margin:2px 0; }
+.md hr { border:0; border-top:1px solid var(--line); } .md blockquote { margin-inline:0; padding-inline-start:10px; border-inline-start:3px solid var(--line); color:var(--muted); }
+.md code { background:var(--card); } .md pre { position:relative; padding:10px 12px; border-radius:10px; background:var(--card); overflow-x:auto; } .md pre code { padding:0; background:none; white-space:pre; word-break:normal; } .md pre .msg-fork { position:absolute; inset-block-start:2px; inset-inline-end:2px; }
+.md-table { overflow-x:auto; padding-bottom:1px; } .md-table table { width:auto; min-width:100%; font-size:13px; } .md-table th, .md-table td { padding:6px 8px; border:1px solid var(--line); text-align:start; vertical-align:top; } .md-table code { word-break:normal; }
 .assistant-log .action { align-self:stretch; max-width:none; border:1px solid var(--line); white-space:normal; }
 .action-head { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:6px; margin:0 0 8px; }
 .action-field { display:flex; gap:10px; align-items:flex-start; margin:0; padding:8px 0; border-top:1px solid var(--line); font-weight:400; }
@@ -429,7 +455,8 @@ fieldset.plain { border:0; margin:0; padding:0; min-width:0; }
 .action-value { min-width:0; } .action-label { display:block; color:var(--muted); font-size:13px; }
 .action-change { overflow-wrap:anywhere; } .action-change > * { unicode-bidi:isolate; white-space:pre-wrap; } .action-change del { color:var(--muted); } .action-change ins { text-decoration:none; font-weight:600; }
 .action-buttons { display:flex; gap:8px; margin:8px 0 0; }
-.assistant form { display:flex; gap:8px; align-items:flex-end; padding:12px 16px; border-top:1px solid var(--line); }
+.assistant-editing { display:flex; align-items:center; justify-content:space-between; gap:8px; flex:1 0 100%; margin:0; } .assistant-editing button { flex:none; }
+.assistant form { display:flex; flex-wrap:wrap; gap:8px; align-items:flex-end; padding:12px 16px; border-top:1px solid var(--line); }
 .assistant textarea { flex:1; min-width:0; max-height:40vh; resize:none; field-sizing:content; }
 @media (min-width: 1200px) { body.assistant-open { padding-inline-end:400px; } .assistant { box-shadow:none; } }
 @media (max-width: 600px) { .topbar .assistant-text, [data-assistant-open] ~ form span { display:none; } }
@@ -462,6 +489,11 @@ const ICONS = {
 	settings: `<path d="M21 4h-7M10 4H3M21 12h-9M8 12H3M21 20h-5M12 20H3M14 2v4M8 10v4M16 18v4"/>`,
 	connection: `<path d="M12 22v-5M9 8V2M15 8V2M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z"/>`,
 	passkeys: `<path d="M2.586 17.414A2 2 0 0 0 2 18.828V21a1 1 0 0 0 1 1h3a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1h1a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1h.172a2 2 0 0 0 1.414-.586l.814-.814a6.5 6.5 0 1 0-4-4z"/><circle cx="16.5" cy="7.5" r=".5"/>`,
+	history: `<path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5M12 7v5l4 2"/>`,
+	fork: `<path d="M6 3v12"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M18 9a9 9 0 0 1-9 9"/>`,
+	edit: `<path d="M17 3a2.85 2.85 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/><path d="m15 5 4 4"/>`,
+	copy: `<rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1"/>`,
+	trash: `<path d="M3 6h18M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2M10 11v6M14 11v6"/>`,
 	assistant: `<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/><path d="M8 9h8M8 13h5"/>`,
 	apiKeys: `<rect width="14" height="20" x="5" y="2" rx="2" ry="2"/><path d="M12 18h.01"/>`,
 	activity: `<path d="M22 12h-2.48a2 2 0 0 0-1.93 1.46l-2.35 8.36a.25.25 0 0 1-.48 0L9.24 2.18a.25.25 0 0 0-.48 0l-2.35 8.36A2 2 0 0 1 4.49 12H2"/>`,
@@ -547,10 +579,18 @@ function securitySubnav(t: Translate, current: "/encryption" | "/passkeys"): Htm
 
 /** The chat panel. Hidden until opened; the button that opens it needs script too. */
 function assistantPanel(t: Translate): Html {
-	return html`<aside class="assistant" id="assistant" aria-label="${t("ai.title")}" hidden data-msg-approve="${t("ai.approve")}" data-msg-decline="${t("ai.decline")}" data-msg-passkey="${t("ai.needsPasskey")}" data-msg-expired="${t("ai.status.expired")}" data-msg-sensitive="${t("ai.sensitive")}" data-msg-failed="${t("ai.failed")}" data-msg-cancelled="${t("passkey.cancelled")}" data-msg-confirm-new="${t("ai.confirmNew")}">
-<div class="assistant-head"><h2>${t("ai.title")}</h2><button type="button" class="ghost" data-assistant-new>${t("ai.new")}</button><button type="button" class="ghost" data-assistant-close aria-label="${t("ai.close")}" title="${t("ai.close")}">✕</button></div>
-<div class="assistant-log" data-log role="log" aria-live="polite"><p class="help" data-intro>${t("ai.intro")}</p><p class="help" role="status" data-working hidden>${t("ai.working")}</p></div>
-<form data-chat><textarea rows="1" maxlength="${String(MAX_MESSAGE_LENGTH)}" aria-label="${t("ai.message")}" placeholder="${t("ai.message")}" required></textarea><button class="primary">${t("ai.send")}</button></form>
+	return html`<aside class="assistant" id="assistant" aria-label="${t("ai.title")}" hidden data-msg-approve="${t("ai.approve")}" data-msg-decline="${t("ai.decline")}" data-msg-passkey="${t("ai.needsPasskey")}" data-msg-expired="${t("ai.status.expired")}" data-msg-sensitive="${t("ai.sensitive")}" data-msg-failed="${t("ai.failed")}" data-msg-cancelled="${t("passkey.cancelled")}" data-msg-reply-failed="${t("ai.replyFailed")}" data-msg-retry="${t("ai.retry")}" data-msg-edit="${t("ai.edit")}" data-msg-confirm-delete="${t("ai.confirmDeleteChat")}" data-msg-working="${t("ai.working")}" data-msg-thinking="${t("ai.thinking")}" data-msg-writing="${t("ai.writing")}" data-msg-tokens-out="${t("ai.tokensOut")}" data-msg-tokens-in="${t("ai.tokensIn")}" data-msg-stopped="${t("ai.stopped")}">
+<div class="assistant-head"><h2>${t("ai.title")}</h2><button type="button" class="ghost" data-assistant-history aria-expanded="false" aria-controls="assistant-history" aria-label="${t("ai.history")}" title="${t("ai.history")}">${icon("history")}</button><button type="button" class="ghost" data-assistant-new>${t("ai.new")}</button><button type="button" class="ghost" data-assistant-close aria-label="${t("ai.close")}" title="${t("ai.close")}">✕</button></div>
+<div class="assistant-history" id="assistant-history" data-history hidden><h3>${t("ai.history")}</h3>
+<input type="search" maxlength="${String(MAX_CHAT_SEARCH_LENGTH)}" aria-label="${t("ai.search")}" placeholder="${t("ai.search")}" />
+<p class="help" role="status" data-none data-msg-none="${t("ai.historyNone")}" data-msg-not-found="${t("ai.searchNone")}"></p><ul></ul></div>
+<template data-fork><button type="button" class="ghost msg-fork" aria-label="${t("ai.fork")}" title="${t("ai.fork")}">${icon("fork")}</button></template>
+<template data-edit><button type="button" class="ghost msg-fork" aria-label="${t("ai.edit")}" title="${t("ai.edit")}">${icon("edit")}</button></template>
+<template data-copying><button type="button" class="ghost msg-fork" aria-label="${t("common.copy")}" title="${t("common.copy")}">${icon("copy")}</button></template>
+<template data-delete><button type="button" class="ghost" aria-label="${t("ai.deleteChat")}" title="${t("ai.deleteChat")}">${icon("trash")}</button></template>
+<div class="assistant-log" data-log role="log" aria-live="polite"><div data-intro><p class="help">${t("ai.intro")}</p><div class="options">${(["ai.starterUnused", "ai.starterActivity", "ai.starterCreate"] as const).map((key) => html`<button type="button" class="option">${t(key)}</button>`)}</div></div></div>
+<div class="assistant-status" data-working hidden><span class="pulse" aria-hidden="true"></span><b role="status" data-stage></b><span class="help" data-meter></span></div>
+<form data-chat><p class="help assistant-editing" role="status" data-editing hidden><span>${t("ai.editing")}</span> <button type="button" class="ghost">${t("ai.cancelEdit")}</button></p><textarea rows="1" maxlength="${String(MAX_MESSAGE_LENGTH)}" aria-label="${t("ai.message")}" placeholder="${t("ai.message")}" required></textarea><button class="primary">${t("ai.send")}</button><button type="button" data-stop hidden>${t("ai.stop")}</button></form>
 </aside>`;
 }
 
@@ -1250,8 +1290,8 @@ ${SMTP_FROM_POLICIES.map((p) => html`<option value="${p}" ${settings.smtpFromPol
 }
 
 /** What the Cloudflare token needs, as the token form names it, with the scope each one is granted on. */
-export function aiSettingsPage(t: Translate, input: { enabled: boolean; options: AiOptions; fixed: Set<string>; notice?: Notice }): Html {
-	const { enabled, options, fixed, notice } = input;
+export function aiSettingsPage(t: Translate, input: { enabled: boolean; keepDays: number; options: AiOptions; fixed: Set<string>; notice?: Notice }): Html {
+	const { enabled, keepDays, options, fixed, notice } = input;
 	const off = (key: string) => (fixed.has(key) ? "disabled" : "");
 	const fixedNote = (key: string) => (fixed.has(key) ? html`<p class="help">${t("conn.fixed")}</p>` : "");
 	const group = (providers: string, body: Html) => html`<fieldset class="plain" data-ai-for="${providers}"${providers.split(" ").includes(options.provider) ? "" : html` hidden disabled`}>${body}</fieldset>`;
@@ -1280,12 +1320,24 @@ ${group("openai anthropic", html`<label for="aiBaseUrl">${t("ai.baseUrl")}</labe
 <input id="aiApiKey" name="aiApiKey" type="password" autocomplete="off"${options.apiKey ? html` data-stored="1"` : ""} placeholder="${options.apiKey ? t("conn.keepCurrent") : ""}" ${off("aiApiKey")} />
 <p class="help">${t("ai.apiKeyHelp")}</p>${fixedNote("aiApiKey")}`)}
 <label for="aiModel">${t("ai.model")}</label>
-<div class="row"><input id="aiModel" name="aiModel" type="text" value="${options.model === DEFAULT_CLOUDFLARE_MODEL ? "" : options.model}" maxlength="200" list="aiModels" autocomplete="off" autocapitalize="none" spellcheck="false" ${off("aiModel")} />
+<div class="row"><input id="aiModel" name="aiModel" type="text" value="${options.defaultModel ? "" : options.model}" placeholder="${options.provider === "cloudflare" ? DEFAULT_CLOUDFLARE_MODEL : ""}" maxlength="200" list="aiModels" autocomplete="off" autocapitalize="none" spellcheck="false" ${off("aiModel")} />
 <button type="button" data-find-models hidden ${off("aiModel")}>${t("ai.find")}</button></div>
 <datalist id="aiModels"></datalist>
-<p class="help" role="status" data-models data-default="${DEFAULT_CLOUDFLARE_MODEL}" data-msg-busy="${t("ai.working")}" data-msg-found="${t("ai.found")}" data-msg-none="${t("ai.foundNone")}" data-msg-failed="${t("ai.foundNone")}" data-msg-context="${t("ai.infoContext")}" data-msg-price="${t("ai.infoPrice")}" data-msg-no-tools="${t("ai.infoNoTools")}" hidden></p>
+<p class="help" role="status" data-models data-default="${DEFAULT_CLOUDFLARE_MODEL}" data-msg-busy="${t("ai.working")}" data-msg-found="${t("ai.found")}" data-msg-none="${t("ai.foundNone")}" data-msg-failed="${t("ai.foundNone")}" data-msg-context="${t("ai.infoContext")}" data-msg-price="${t("ai.infoPrice")}" data-msg-effort="${t("ai.infoEffort")}" data-msg-no-tools="${t("ai.infoNoTools")}" hidden></p>
 <p class="help" data-model-info hidden></p>
 <p class="help">${t("ai.modelHelp", { model: DEFAULT_CLOUDFLARE_MODEL })}</p>${fixedNote("aiModel")}
+<label for="aiEffort">${t("ai.effort")}</label>
+<select id="aiEffort" name="aiEffort" ${off("aiEffort")}>
+<option value="">${t("ai.effort.default")}</option>
+${AI_EFFORTS.map((effort) => html`<option value="${effort}" ${options.effort === effort ? "selected" : ""}>${t(`ai.effort.${effort}`)}</option>`)}
+</select>
+<p class="help">${t("ai.effortHelp")}</p>${fixedNote("aiEffort")}
+<label for="aiMaxTokens">${t("ai.maxTokens")}</label>
+<input id="aiMaxTokens" name="aiMaxTokens" type="number" min="${String(AI_MAX_TOKENS_RANGE.min)}" max="${String(AI_MAX_TOKENS_RANGE.max)}" value="${String(options.maxTokens ?? "")}" ${off("aiMaxTokens")} />
+<p class="help">${t("ai.maxTokensHelp")}</p>${fixedNote("aiMaxTokens")}
+<label for="aiChatRetentionDays">${t("ai.keepDays")}</label>
+<input id="aiChatRetentionDays" name="aiChatRetentionDays" type="number" min="0" max="3650" value="${String(keepDays)}" required />
+<p class="help">${t("ai.keepDaysHelp")}</p>
 <p><button class="primary">${t("settings.saveButton")}</button></p>
 ${errorBox(t)}
 </form>

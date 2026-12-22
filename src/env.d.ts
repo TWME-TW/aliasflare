@@ -41,4 +41,6 @@ interface Env {
 	AI_MODEL?: string;
 	/** AI Gateway ID, "default" unless set. */
 	AI_GATEWAY?: string;
+	AI_EFFORT?: string;
+	AI_MAX_TOKENS?: string;
 }
