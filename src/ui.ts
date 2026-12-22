@@ -1,4 +1,5 @@
 import { LABEL_COLOURS, MAX_LABEL_NAME, nearestColour, type LabelRow, type LabelWithCount } from "./labels";
+import { actionText, conditionText } from "./rule-text";
 import { ACTION_TYPES, CONDITION_TYPES, hasUnusableRegex, MATCHES, MAX_CONDITIONS, MAX_RULE_NAME, MAX_VALUE_LENGTH, MAX_VALUES, type Action, type Condition, type Rule } from "./rules";
 import { html, raw } from "hono/html";
 import type { HtmlEscapedString } from "hono/utils/html";
@@ -2124,17 +2125,7 @@ ${swatches(t, label.colour, label.id)}
 
 // ---------- rules ----------
 
-function conditionText(t: Translate, condition: Condition): string {
-	return `${t(`rules.type.${condition.type}`)} ${t(`rules.match.${condition.match}`)} “${condition.values.join("”, “")}”`;
-}
 
-function actionText(t: Translate, action: Action): string {
-	if (action.type === "block" || action.type === "removeAttachments" || action.type === "store" || action.type === "quarantine") return t(`rules.action.${action.type}`);
-	if (action.type === "banner") return `${t("rules.action.banner")} (${action.value})`;
-	// Only the host: a webhook address often carries a token of its own.
-	if (action.type === "webhook") return `${t("rules.action.webhook")} (${URL.canParse(action.value) ? new URL(action.value).host : "?"})`;
-	return `${t(`rules.action.${action.type}`)} “${action.value}”`;
-}
 
 export function rulesPage(t: Translate, input: { rules: Rule[]; notice?: Notice; webhookKey?: string }): Html {
 	const { rules, notice, webhookKey } = input;

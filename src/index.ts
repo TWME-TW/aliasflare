@@ -99,6 +99,7 @@ import { deviceLabel, listSessions, sessionHandle } from "./sessions";
 import { handleReverseAliasMail } from "./reply";
 import { blockStatement, parseBlockEntries } from "./blocklist";
 import { createLabel, deleteLabel, LabelError, labelsOf, listLabels, MAX_LABELS, setAliasLabels, toggleAliasLabels, updateLabel } from "./labels";
+import { ruleNotice } from "./rule-text";
 import { cleanRule, createRule, deleteRule, getRule, listRules, MAX_CONDITIONS, MAX_RULES, MAX_VALUE_LENGTH, MAX_VALUES, moveRule, RuleError, setRuleActive, unusableRules, updateRule, webhookKey, type Rule } from "./rules";
 import { isRandomAliasFormat, loadSettings, MAX_ALIAS_DOMAINS, normalizeSettings, saveSettingKeys, settingsFromRows, type Settings } from "./settings";
 import {
@@ -1868,14 +1869,6 @@ function ruleFromForm(form: Record<string, unknown>, existing: Rule | null) {
 	return { name: form.name, operator: form.operator, conditions, actions, forwards: form.forwards === "1", replies, sends, active: form.active === "1" };
 }
 
-const RULE_NOTICES: Record<RuleError["reason"], MessageKey> = {
-	invalid: "notice.ruleInvalid",
-	limit: "notice.ruleLimit",
-	missing: "notice.ruleMissing",
-	forwardTo: "notice.ruleForwardTo",
-	webhook: "notice.ruleWebhook",
-	unsupported: "notice.ruleUnsupported",
-};
 
 async function saveRule(c: C, id: string | null): Promise<Response> {
 	const back = id ? `/rules/${encodeURIComponent(id)}` : "/rules/new";
@@ -1895,12 +1888,8 @@ async function saveRule(c: C, id: string | null): Promise<Response> {
 		else await createRule(c.env.DB, input);
 	} catch (error) {
 		if (error instanceof RuleError) {
-			return redirectWithNotice(c, back, RULE_NOTICES[error.reason], {
-				max: String(MAX_RULES),
-				conditions: String(MAX_CONDITIONS),
-				values: String(MAX_VALUES),
-				length: String(MAX_VALUE_LENGTH),
-			});
+			const { key, params } = ruleNotice(error);
+			return redirectWithNotice(c, back, key, params);
 		}
 		throw error;
 	}

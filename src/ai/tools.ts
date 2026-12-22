@@ -14,7 +14,8 @@ import { MAILBOX_FOLDERS } from "../mailbox";
 import { ALIAS_TOOLS, callAliasTool } from "../mcp";
 import { saveSettingKeys, type Settings } from "../settings";
 import { deleteMail, listMail, mailRefs, MAX_MAIL_MOVE, MAX_MAIL_READ, readMail, restoreMail, trashMail, type MailRef } from "./mail";
-import { blockedSenders, overview, rulesOverview } from "./overview";
+import { blockedSenders, overview } from "./overview";
+import { isRuleProposal, proposeRule, RULE_TOOLS, ruleFields, ruleName, ruleNeedsPasskey, rulesForModel, runRule, type RuleProposal } from "./rules";
 import type { ToolSpec } from "./provider";
 import { applyChanges, describeSettings, SETTING_SPECS, settingChanges, showSetting, type SettingChange } from "./settings-spec";
 
@@ -33,7 +34,7 @@ const LOOKUPS = new Map<string, MessageKey[]>([
 	["get_settings", ["nav.settings"]],
 ]);
 /** What waits for the owner. Reading mail changes nothing, but its text leaves for the AI provider. */
-const CHANGES = ["create_alias", "set_alias_mode", "set_alias_note", "label_aliases", "delete_aliases", "restore_aliases", "forget_aliases", "read_mail", "trash_mail", "restore_mail", "delete_mail", "block_senders", "unblock_senders", "change_settings"] as const;
+const CHANGES = ["create_alias", "set_alias_mode", "set_alias_note", "label_aliases", "delete_aliases", "restore_aliases", "forget_aliases", "read_mail", "trash_mail", "restore_mail", "delete_mail", "block_senders", "unblock_senders", "create_rule", "change_rule", "delete_rule", "change_settings"] as const;
 export type ChangeTool = (typeof CHANGES)[number];
 export const isChangeTool = (name: string): name is ChangeTool => (CHANGES as readonly string[]).includes(name);
 
@@ -154,11 +155,7 @@ export const AI_TOOLS: ToolSpec[] = [
 		description: "Numbers at a glance: aliases by mode, labels, mail of the last days by result, mailbox folders with unread messages and space used, rules, blocked senders. A good start for questions about how things are.",
 		parameters: { type: "object", properties: {}, additionalProperties: false },
 	},
-	{
-		name: "list_rules",
-		description: "The owner's rules for mail, in the order they run: conditions, actions, how often each applied. You cannot change them; the owner does that on /rules.",
-		parameters: { type: "object", properties: {}, additionalProperties: false },
-	},
+	...RULE_TOOLS,
 	{
 		name: "list_blocklist",
 		description: "Senders whose mail to every alias is blocked: addresses and whole domains, newest first, with how many messages each stopped.",
@@ -237,7 +234,7 @@ export async function runLookup(db: D1Database, settings: Settings, name: string
 	if (typeof args.search === "string" && new TextEncoder().encode(args.search.trim().toLowerCase().replace(/[!%_\\]/g, "!$&")).length > MAX_SEARCH_BYTES) return { content: `search may have at most ${MAX_SEARCH_BYTES} bytes.`, error: true };
 	if (!LOOKUPS.has(name)) return { content: `Unknown tool: ${name.slice(0, 60)}`, error: true };
 	if (name === "get_overview") data = await overview(db, settings);
-	else if (name === "list_rules") data = await rulesOverview(db);
+	else if (name === "list_rules") data = await rulesForModel(db);
 	else if (name === "list_blocklist") data = await blockedSenders(db, args);
 	else if (name === "get_settings") data = { settings: describeSettings(translator("en"), settings) };
 	else if (name === "list_activity") {
@@ -292,16 +289,18 @@ export type Proposal =
 	| { tool: "label_aliases"; label: string; add: boolean; aliases: { address: string; note: string }[] }
 	| { tool: "read_mail" | "trash_mail" | "restore_mail" | "delete_mail"; messages: MailRef[] }
 	| { tool: "block_senders" | "unblock_senders"; senders: BlockEntry[] }
+	| RuleProposal
 	| { tool: "change_settings"; changes: SettingChange[] };
 
-/** Checks a change the model asks for and turns it into a proposal, or says what is wrong with it. */
-export async function propose(db: D1Database, settings: Settings, tool: ChangeTool, args: Json): Promise<{ proposal: Proposal } | { error: string }> {
+/** Checks a change the model asks for and turns it into a proposal, or says what is wrong with it. `hosts` are this deployment's own. */
+export async function propose(db: D1Database, settings: Settings, tool: ChangeTool, args: Json, hosts: string[] = []): Promise<{ proposal: Proposal } | { error: string }> {
 	if (tool === "change_settings") {
 		const values = args.changes;
 		if (!values || typeof values !== "object" || Array.isArray(values)) return { error: "changes must be an object of setting keys and values." };
 		const outcome = settingChanges(settings, values as Json);
 		return "error" in outcome ? outcome : { proposal: { tool, changes: outcome.changes } };
 	}
+	if (tool === "create_rule" || tool === "change_rule" || tool === "delete_rule") return proposeRule(db, settings, tool, args, hosts);
 	if (tool === "block_senders" || tool === "unblock_senders") return proposeSenders(db, tool, args.senders);
 	if (tool === "read_mail" || tool === "trash_mail" || tool === "restore_mail" || tool === "delete_mail") {
 		const outcome = await mailRefs(db, args.ids, tool === "read_mail" ? MAX_MAIL_READ : MAX_MAIL_MOVE, tool === "read_mail");
@@ -387,6 +386,7 @@ export function proposalFields(t: Translate, proposal: Proposal): ProposalField[
 }
 
 function rawFields(t: Translate, proposal: Proposal): ProposalField[] {
+	if (isRuleProposal(proposal)) return ruleFields(t, proposal);
 	switch (proposal.tool) {
 		case "create_alias":
 			return [{ label: t("dash.colAlias"), to: `${proposal.localPart ?? "*"}@${proposal.domain}` }, ...(proposal.note ? [{ label: t("dash.colNote"), to: proposal.note }] : [])];
@@ -426,7 +426,7 @@ function rawFields(t: Translate, proposal: Proposal): ProposalField[] {
 export const isFinal = (proposal: Proposal) => proposal.tool === "delete_mail" || proposal.tool === "forget_aliases";
 
 /** Whether approving needs a fresh passkey confirmation, not just the session. */
-export const needsPasskey = (proposal: Proposal) => isFinal(proposal) || (proposal.tool === "change_settings" && proposal.changes.some((change) => SETTING_SPECS[change.key].sensitive));
+export const needsPasskey = (proposal: Proposal) => isFinal(proposal) || (isRuleProposal(proposal) && ruleNeedsPasskey(proposal)) || (proposal.tool === "change_settings" && proposal.changes.some((change) => SETTING_SPECS[change.key].sensitive));
 
 /** What approving means beyond the values on the card, if they do not say it. */
 const NOTES: { [tool in ChangeTool]?: MessageKey } = { delete_aliases: "bulk.confirmDelete", restore_aliases: "ai.restoreNote", block_senders: "ai.blockNote", forget_aliases: "bulk.confirmForget", read_mail: "ai.mail.readNote", trash_mail: "ai.mail.trashNote", delete_mail: "ai.mail.deleteNote" };
@@ -505,6 +505,12 @@ export async function runProposal({ env, config, settings }: { env: Env; config:
 		await saveSettingKeys(db, outcome.values);
 		return { ok: true, content: JSON.stringify({ changed: outcome.values }) };
 	}
+	if (isRuleProposal(proposal)) {
+		const outcome = await runRule(db, settings, proposal);
+		if ("stale" in outcome) return stale;
+		if ("problem" in outcome) return { ok: false, content: `Not done: ${translator("en")(outcome.problem.key, outcome.problem.params)}`, message: outcome.problem };
+		return { ok: true, content: JSON.stringify(outcome.done) };
+	}
 	const partly = (done: number, count: number): { message?: Note } => (done < count ? { message: { key: "ai.err.partly", params: { done: String(done), count: String(count) } } } : {});
 	if ("aliases" in proposal) {
 		const all = proposal.aliases.map((alias) => alias.address);
@@ -569,6 +575,8 @@ export function describeProposal(proposal: Proposal): { alias: string | null; de
 	const t = translator("en");
 	if (proposal.tool === "forget_aliases" || proposal.tool === "delete_mail") return [{ alias: null, detail: `${t(`ai.act.${proposal.tool}`)}: ${proposalKeys(proposal).length}` }];
 	if ("messages" in proposal) return proposal.messages.map(({ alias, from, to, folder, subject }) => ({ alias, detail: visible(`${t(`ai.act.${proposal.tool}`)}. ${folder === "Sent" ? `To: ${to}` : `From: ${from}`}; ${subject.slice(0, 200)}`) }));
+	// Only its name: the assistant can read Activity, and a webhook's address is not for it.
+	if (isRuleProposal(proposal)) return [{ alias: null, detail: visible(`${t(`ai.act.${proposal.tool}`)}: ${ruleName(proposal)}`) }];
 	if ("aliases" in proposal) return proposal.aliases.map(({ address }) => ({ alias: address, detail: `${t(`ai.act.${proposal.tool}`)}${proposal.tool === "label_aliases" ? `. ${proposal.add ? "+" : "−"} ${visible(proposal.label)}` : ""}` }));
 	if ("senders" in proposal) return proposal.senders.map(({ value }) => ({ alias: null, detail: `${t(`ai.act.${proposal.tool}`)}: ${value}` }));
 	const fields = proposalFields(t, proposal).map((field) => `${field.label}: ${field.from === undefined ? "" : `${field.from} → `}${field.to}`);

@@ -1,8 +1,7 @@
-/** Lookups for the assistant about the account as a whole: numbers, rules and blocked senders. */
+/** Lookups for the assistant about the account as a whole: numbers and blocked senders. */
 import { now } from "../db";
 import { listLabels } from "../labels";
 import { folderStats } from "../mailbox";
-import { hasUnusableRegex, listRules, type Action } from "../rules";
 import type { Settings } from "../settings";
 
 type Json = Record<string, unknown>;
@@ -35,29 +34,6 @@ export async function overview(db: D1Database, settings: Settings): Promise<Json
 		mailbox: { folders, bytes_used: Number(storage!.results[0]?.bytes ?? 0), limit_megabytes: settings.mailboxQuotaMb || null },
 		rules: { total: Number(rules!.results[0]?.count ?? 0), turned_on: Number(rules!.results[0]?.active ?? 0) },
 		blocked_senders: Number(blocked!.results[0]?.count ?? 0),
-	};
-}
-
-/** A webhook's address can hold a key, so only its host is told. */
-function actionOf({ type, value }: Action): Json {
-	if (type !== "webhook") return value ? { type, value } : { type };
-	return { type, host: URL.canParse(value) ? new URL(value).host : "" };
-}
-
-export async function rulesOverview(db: D1Database): Promise<Json> {
-	const rules = await listRules(db);
-	return {
-		rules: rules.map((rule) => ({
-			name: rule.name,
-			turned_on: !!rule.active,
-			applies_to: [rule.forwards ? "forwarded mail" : "", rule.replies ? "replies" : "", rule.sends ? "new messages" : ""].filter(Boolean),
-			needs: rule.operator === "OR" ? "any condition" : "all conditions",
-			conditions: rule.conditions,
-			actions: rule.actions.map(actionOf),
-			times_applied: rule.applied,
-			last_applied: iso(rule.last_applied),
-			...(hasUnusableRegex(rule) ? { problem: "A regular expression in it cannot be used, so the rule never applies." } : {}),
-		})),
 	};
 }
 

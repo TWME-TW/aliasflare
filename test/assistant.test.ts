@@ -3,7 +3,7 @@ import { cleanUp } from "../src/cleanup";
 import { decide, whereabouts } from "../src/ai/agent";
 import { anthropicBody, complete, DEFAULT_CLOUDFLARE_MODEL, effectiveBaseUrl, errorDetail, openAiBody, parseAnthropic, parseOpenAi, type AiOptions, type ChatMessage, type LivePart } from "../src/ai/provider";
 import { SETTING_SPECS, settingChanges, settingsProblem, type SettingKey } from "../src/ai/settings-spec";
-import { proposalFields, proposalNote, propose, runProposal } from "../src/ai/tools";
+import { needsPasskey, proposalFields, proposalNote, propose, runProposal, type ChangeTool } from "../src/ai/tools";
 import { blockStatement, parseBlockEntries } from "../src/blocklist";
 import { loadConfig, redirectsStoredKey, saveConfig } from "../src/config";
 import { now } from "../src/db";
@@ -11,7 +11,7 @@ import { translator } from "../src/i18n";
 import { app } from "../src/index";
 import { labelsOf, listLabels } from "../src/labels";
 import { ALIAS_TOOLS } from "../src/mcp";
-import { cleanRule, createRule } from "../src/rules";
+import { cleanRule, createRule, listRules, setRuleActive } from "../src/rules";
 import { cleanPrefix } from "../src/compat/aliases";
 import { findModels } from "../src/ai/models";
 import { DEFAULT_SETTINGS, loadSettings, normalizeSettings, saveSettingKeys } from "../src/settings";
@@ -1342,6 +1342,108 @@ describe("overview, rules and blocklist", () => {
 		const settings = await loadSettings(env.DB);
 		for (const senders of [[], "junk.test", ["a.test b.test"], ["localhost"], ["junk.test"], [7]]) expect("error" in (await propose(env.DB, settings, "block_senders", { senders })), JSON.stringify(senders)).toBe(true);
 		expect(await propose(env.DB, settings, "unblock_senders", { senders: ["else.test"] })).toEqual({ error: "Not on the blocklist: else.test" });
+	});
+});
+
+describe("rules", () => {
+	const HOOK = "https://hooks.vendor.com/T0/secret-key";
+	const from = (value: string) => [{ type: "sender", match: "contains", values: [value] }];
+	async function withRules(...rules: Record<string, unknown>[]) {
+		const all = await setup(fakeAi());
+		const { env } = all;
+		for (const rule of rules) await createRule(env.DB, cleanRule({ conditions: from("shop"), actions: [{ type: "block" }], ...rule }));
+		const settings = await loadSettings(env.DB);
+		const context = { env, config: await loadConfig(env), settings };
+		const ids = (await listRules(env.DB)).map((rule) => rule.id);
+		const plan = async (tool: ChangeTool, args: Record<string, unknown>) => {
+			const outcome = await propose(env.DB, settings, tool, args, ["alias.test"]);
+			if ("error" in outcome) throw new Error(outcome.error);
+			return { ...outcome, card: proposalFields(translator("en"), outcome.proposal), passkey: needsPasskey(outcome.proposal), run: () => runProposal(context, outcome.proposal) };
+		};
+		return { ...all, ids, plan, names: async () => (await listRules(env.DB)).map((rule) => `${rule.name}${rule.active ? "" : " (off)"}`) };
+	}
+
+	it("are made only on approval, with every part on the card", async () => {
+		const { plan, names, env } = await withRules();
+		const made = await plan("create_rule", { name: "No ads", match: "any", conditions: [...from("ads"), { type: "subject", match: "starts with", values: ["Sale", "Offer"] }], actions: [{ type: "quarantine" }, { type: "addLabel", value: "Ads" }], replies: true });
+		expect(made.card).toEqual([
+			{ label: "Name", to: "No ads" },
+			{ label: "Conditions", to: "Sender contains “ads” or Subject starts with “sale”, “offer”" },
+			{ label: "Actions", to: "Quarantine in Skipped folder · Add label “Ads”" },
+			{ label: "Apply to", to: "Forwarded mail · Replies and new messages" },
+			{ label: "Status", to: "On" },
+		]);
+		expect([made.passkey, await names()]).toEqual([false, []]);
+		expect((await made.run()).ok).toBe(true);
+		expect((await listRules(env.DB))[0]).toMatchObject({ name: "No ads", operator: "OR", forwards: 1, replies: 1, sends: 1, active: 1 });
+	});
+
+	it("show only what changes, and are refused if they changed in the meantime", async () => {
+		const { plan, names, ids, env } = await withRules({ name: "One" }, { name: "Two" }, { name: "Three" });
+		const change = await plan("change_rule", { id: ids[2], turned_on: false, position: 1 });
+		expect(change.card).toEqual([{ label: "Name", to: "Three" }, { label: "Status", from: "On", to: "off" }, { label: "Position in the order", from: "3", to: "1" }]);
+		const late = await plan("change_rule", { id: ids[2], name: "Late" });
+		const gone = await plan("delete_rule", { id: ids[2] });
+		expect((await change.run()).ok).toBe(true);
+		expect(await names()).toEqual(["Three (off)", "One", "Two"]);
+		expect([(await late.run()).ok, (await gone.run()).ok, (await change.run()).ok]).toEqual([false, false, false]);
+		expect((await (await plan("delete_rule", { id: ids[0] })).run()).ok).toBe(true);
+		expect(await names()).toEqual(["Three (off)", "Two"]);
+		await expect(plan("change_rule", { id: ids[1], turned_on: true })).rejects.toThrow("like that already");
+		// Moved by the owner after the card was made.
+		const move = await plan("change_rule", { id: ids[1], position: 1 });
+		await env.DB.prepare("UPDATE rules SET position = -1 WHERE id = ?").bind(ids[1]).run();
+		expect((await move.run()).ok).toBe(false);
+	});
+
+	it("ask for the passkey when mail, or word of it, could get out", async () => {
+		const { plan, ids, env } = await withRules({ name: "Hook", actions: [{ type: "webhook", value: HOOK }] }, { name: "Plain" });
+		const make = (action: unknown) => plan("create_rule", { name: "R", conditions: from("x"), actions: [action] });
+		expect((await make({ type: "block" })).passkey).toBe(false);
+		for (const action of [{ type: "webhook", value: "https://new.vendor.com/a" }, { type: "forwardTo", value: "me@home.test" }, { type: "encryption", value: "false" }]) expect((await make(action)).passkey, action.type).toBe(true);
+		expect((await plan("change_rule", { id: ids[1], actions: [{ type: "webhook", value: HOOK }] })).passkey).toBe(true);
+		expect((await plan("change_rule", { id: ids[0], conditions: from("a") })).passkey).toBe(true);
+		for (const args of [{ name: "Other name" }, { turned_on: false }, { position: 2 }, { actions: [{ type: "block" }] }]) expect((await plan("change_rule", { id: ids[0], ...args })).passkey, JSON.stringify(args)).toBe(false);
+		await setRuleActive(env.DB, ids[0]!, false);
+		expect((await plan("change_rule", { id: ids[0], turned_on: true })).passkey).toBe(true);
+	});
+
+	it("keep the address of a webhook from the model, but show the owner a new one in full", async () => {
+		const ai = fakeAi();
+		const { env, cookie } = await setup(ai, { verified: true });
+		const { id } = await createRule(env.DB, cleanRule({ name: "Hook", conditions: from("x"), actions: [{ type: "webhook", value: HOOK }] }));
+		for (const reply of [{ calls: [{ name: "list_rules" }] }, { calls: [{ name: "change_rule", args: { id, actions: [{ type: "webhook", host: "hooks.vendor.com" }, { type: "webhook", value: "https://new.vendor.com/path" }] } }] }, { calls: [{ name: "list_activity" }] }, { text: "ok" }]) ai.run.mockImplementationOnce(fakeAi(reply).run);
+		const card = (await turn(env, cookie, "add my new hook")).find((event) => event.type === "action")!;
+		expect(card.passkey).toBe(true);
+		expect(card.fields[1]).toEqual({ label: "Actions", from: "Send a webhook (hooks.vendor.com)", to: "Send a webhook (hooks.vendor.com) · Send a webhook “https://new.vendor.com/path”" });
+		expect((await answer(env, cookie, card.id, { approve: true })).status).toBe(200);
+		expect((await listRules(env.DB))[0]!.actions.map((action) => action.value)).toEqual([HOOK, "https://new.vendor.com/path"]);
+		await turn(env, cookie);
+		expect(sentTo(ai, 3).at(-1)!.content).toContain("Change a rule: Hook");
+		expect(JSON.stringify(ai.run.mock.calls)).not.toContain("secret-key");
+	});
+
+	it("forward only to the owner's own addresses, also if that changed since", async () => {
+		const { plan, env } = await withRules();
+		const make = (value: string) => plan("create_rule", { name: "R", conditions: from("x"), actions: [{ type: "forwardTo", value }] });
+		await expect(make("thief@evil.test")).rejects.toThrow("one of your forwarding addresses");
+		const fine = await make("me@home.test");
+		await saveSettingKeys(env.DB, { defaultDestination: "new@home.test" });
+		const outcome = await runProposal({ env, config: await loadConfig(env), settings: await loadSettings(env.DB) }, fine.proposal);
+		expect(outcome).toMatchObject({ ok: false, message: { key: "notice.ruleForwardTo" } });
+		expect(await listRules(env.DB)).toEqual([]);
+	});
+
+	it("are refused when a part is missing, unknown or unsafe", async () => {
+		const { plan, ids } = await withRules({ name: "One" });
+		const good = { name: "R", conditions: from("x"), actions: [{ type: "block" }] };
+		for (const bad of [
+			{ name: "" }, { conditions: [] }, { conditions: [...from("x"), { type: "subject", match: "contains", values: [] }] }, { conditions: [{ type: "body", match: "contains", values: ["x"] }] },
+			{ conditions: [{ type: "subject", match: "matches regex", values: ["(a+)+$"] }] }, { actions: [] }, { actions: [{ type: "subject" }] }, { actions: [{ type: "block" }, { type: "encryption", value: "maybe" }] }, { actions: "block" },
+			{ actions: [{ type: "webhook", value: "http://a.vendor.com/" }] }, { actions: [{ type: "webhook", value: "https://alias.test/x" }] }, { actions: [{ type: "webhook", host: "hooks.vendor.com" }] },
+			{ match: "some" }, { turned_on: "yes" }, { forwarded_mail: false },
+		]) await expect(plan("create_rule", { ...good, ...bad }), JSON.stringify(bad)).rejects.toThrow();
+		for (const bad of [{ id: "rl_none", name: "x" }, { id: ids[0] }, { id: ids[0], position: 2 }, { id: ids[0], position: 0 }]) await expect(plan("change_rule", bad), JSON.stringify(bad)).rejects.toThrow();
 	});
 });
 
