@@ -191,18 +191,30 @@ function checkEnv(env: Env): void {
 		}
 		if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new ConfigError("OUTBOUND_OPTIONS must be a JSON object");
 	}
-	if (value("AI_PROVIDER") && !isAiProvider(value("AI_PROVIDER").toLowerCase())) throw new ConfigError("AI_PROVIDER must be cloudflare, openai or anthropic");
-	if (value("AI_BASE_URL")) {
-		const url = safeHttpsUrl(value("AI_BASE_URL"));
-		if (!url || url.search || url.hash) throw new ConfigError("AI_BASE_URL must be a public https:// URL without a query or fragment");
-	}
-	if (value("AI_MODEL") && !MODEL_PATTERN.test(value("AI_MODEL"))) throw new ConfigError("AI_MODEL is not a valid model name");
-	if (value("AI_GATEWAY") && !GATEWAY_PATTERN.test(value("AI_GATEWAY"))) throw new ConfigError("AI_GATEWAY is not a valid AI Gateway name");
 	if (value("WORKERS_PLAN") && !isWorkersPlan(value("WORKERS_PLAN").toLowerCase())) throw new ConfigError("WORKERS_PLAN must be free or paid");
 	// The setup code is all that stands between anyone and the first passkey.
 	if (value("SETUP_CODE") && value("SETUP_CODE").length < 10) throw new ConfigError("SETUP_CODE must be at least 10 characters long");
 	const worker = value("WORKER_NAME").toLowerCase();
 	if (worker && !WORKER_NAME_PATTERN.test(worker)) throw new ConfigError("WORKER_NAME is not a valid Worker name");
+}
+
+/**
+ * What is wrong with the AI_* environment values, if anything. The assistant is optional, so a bad one
+ * stops only the assistant, not mail. It must not fall back to a default: the key could go to the wrong service.
+ */
+function aiEnvProblem(env: Env): string | undefined {
+	const value = (name: "AI_PROVIDER" | "AI_BASE_URL" | "AI_MODEL" | "AI_GATEWAY") => {
+		const raw: unknown = env[name];
+		return typeof raw === "string" ? raw.trim() : "";
+	};
+	if (value("AI_PROVIDER") && !isAiProvider(value("AI_PROVIDER").toLowerCase())) return "AI_PROVIDER must be cloudflare, openai or anthropic";
+	if (value("AI_BASE_URL")) {
+		const url = safeHttpsUrl(value("AI_BASE_URL"));
+		if (!url || url.search || url.hash) return "AI_BASE_URL must be a public https:// URL without a query or fragment";
+	}
+	if (value("AI_MODEL") && !MODEL_PATTERN.test(value("AI_MODEL"))) return "AI_MODEL is not a valid model name";
+	if (value("AI_GATEWAY") && !GATEWAY_PATTERN.test(value("AI_GATEWAY"))) return "AI_GATEWAY is not a valid AI Gateway name";
+	return undefined;
 }
 
 function parseJson(text: string): unknown {
@@ -248,12 +260,14 @@ export async function loadConfig(env: Env, rows?: { key: string; value: string }
 		prefix: pick("mailboxS3Prefix") ? normalizeS3Prefix(pick("mailboxS3Prefix")) : DEFAULT_S3_OPTIONS.prefix,
 	};
 	const aiProvider = ((provider) => (isAiProvider(provider) ? provider : "cloudflare"))(pick("aiProvider").toLowerCase());
+	const aiProblem = aiEnvProblem(env);
 	const ai: AiOptions = {
 		provider: aiProvider,
 		baseUrl: pick("aiBaseUrl"),
 		apiKey: pick("aiApiKey"),
 		model: MODEL_PATTERN.test(pick("aiModel")) ? pick("aiModel") : aiProvider === "cloudflare" ? DEFAULT_CLOUDFLARE_MODEL : "",
 		gateway: GATEWAY_PATTERN.test(pick("aiGateway")) ? pick("aiGateway") : DEFAULT_GATEWAY,
+		...(aiProblem ? { problem: aiProblem } : {}),
 	};
 	return {
 		mailflareUrl,

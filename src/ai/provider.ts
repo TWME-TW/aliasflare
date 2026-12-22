@@ -17,7 +17,15 @@ export const DEFAULT_BASE_URLS = { openai: "https://api.openai.com/v1", anthropi
 export const GATEWAY_PATTERN = /^[a-z0-9][a-z0-9_-]{0,63}$/i;
 export const MODEL_PATTERN = /^[\w@][\w@.:/+-]{0,199}$/;
 
-export type AiOptions = { provider: AiProvider; baseUrl: string; apiKey: string; model: string; gateway: string };
+export type AiOptions = {
+	provider: AiProvider;
+	baseUrl: string;
+	apiKey: string;
+	model: string;
+	gateway: string;
+	/** An environment value that cannot be used. Nothing is sent anywhere until it is put right. */
+	problem?: string;
+};
 
 type Json = Record<string, unknown>;
 export type ToolSpec = { name: string; description: string; parameters: Json };
@@ -205,6 +213,7 @@ export function errorDetail(text: string, apiKey: string): string {
 
 /** Asks the model once. An answer has text, tool calls or both. */
 export async function complete(env: Env, options: AiOptions, request: CompletionRequest): Promise<Completion> {
+	if (options.problem) throw new AiError(options.problem);
 	if (!options.model) throw new AiError("No model is set.");
 	const answer = await send(env, options, request);
 	if (!answer.text && !answer.calls.length) throw new AiError("The answer is empty.");
