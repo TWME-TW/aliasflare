@@ -587,7 +587,8 @@ export async function folderStats(db: D1Database): Promise<MailboxFolderStats> {
 
 export async function listMailboxMessages(
 	db: D1Database,
-	query: { folder?: MailboxFolder | "all"; search?: string; unreadOnly?: boolean; limit: number; offset: number },
+	/** `withoutSnippet` keeps the search out of the messages' text. */
+	query: { folder?: MailboxFolder | "all"; search?: string; unreadOnly?: boolean; withoutSnippet?: boolean; limit: number; offset: number },
 ): Promise<{ messages: MailboxMessage[]; total: number }> {
 	const where: string[] = [];
 	const params: unknown[] = [];
@@ -639,9 +640,10 @@ export async function listMailboxMessages(
 			}
 			const like = `%${lower.replace(/[!%_]/g, "!$&")}%`;
 			where.push(
-				"(lower(subject) LIKE ? ESCAPE '!' OR lower(from_address) LIKE ? ESCAPE '!' OR lower(COALESCE(alias_address, '')) LIKE ? ESCAPE '!' OR lower(COALESCE(reason_detail, '')) LIKE ? ESCAPE '!' OR lower(snippet) LIKE ? ESCAPE '!')",
+				`(lower(subject) LIKE ? ESCAPE '!' OR lower(from_address) LIKE ? ESCAPE '!' OR lower(COALESCE(alias_address, '')) LIKE ? ESCAPE '!' OR lower(COALESCE(reason_detail, '')) LIKE ? ESCAPE '!'${query.withoutSnippet ? "" : " OR lower(snippet) LIKE ? ESCAPE '!'"})`,
 			);
-			params.push(like, like, like, like, like);
+			params.push(like, like, like, like);
+			if (!query.withoutSnippet) params.push(like);
 		}
 	}
 	const clause = where.length ? `WHERE ${where.join(" AND ")}` : "";
@@ -698,6 +700,19 @@ export async function moveMailboxMessage(db: D1Database, id: string, targetFolde
 	const ts = now();
 	await db.prepare("UPDATE mailbox_messages SET folder = ?, uid = ?, updated_at = ? WHERE id = ?").bind(targetFolder, uid, ts, id).run();
 	return { ...existing, folder: targetFolder, uid, updated_at: ts };
+}
+
+/** Moves several messages at once, each only if it is still in the folder given with it. Returns those that moved. */
+export async function moveMailboxMessages<T extends { id: string; folder: MailboxFolder }>(db: D1Database, messages: T[], targetFolder: MailboxFolder): Promise<T[]> {
+	const moving = messages.filter((message) => message.folder !== targetFolder);
+	if (!moving.length) return [];
+	// Makes the folder's counter on first use. UIDs left over by messages that did not move stay unused.
+	await folderUidState(db, targetFolder);
+	const first = await db.prepare("UPDATE mailbox_uid_state SET uidnext = uidnext + ?1 WHERE folder = ?2 RETURNING uidnext - ?1 AS uid").bind(moving.length, targetFolder).first<{ uid: number }>();
+	if (!first) throw new Error("The folder has no UID state.");
+	const ts = now();
+	const results = await db.batch(moving.map((message, index) => db.prepare("UPDATE mailbox_messages SET folder = ?, uid = ?, updated_at = ? WHERE id = ? AND folder = ?").bind(targetFolder, Number(first.uid) + index, ts, message.id, message.folder)));
+	return moving.filter((_, index) => results[index]!.meta.changes > 0);
 }
 
 export async function deleteMailboxMessage(env: Env, config: AppConfig, id: string): Promise<boolean> {

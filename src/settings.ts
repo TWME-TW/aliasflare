@@ -75,6 +75,9 @@ const DOMAIN = DOMAIN_PATTERN;
 /** Alias domains one installation can have. */
 export const MAX_ALIAS_DOMAINS = 20;
 
+/** Characters of the owner's instructions for the assistant: they go along with every request. */
+export const MAX_AI_INSTRUCTIONS = 4000;
+
 /**
  * How mail reaches the owner: rewritten (from a reverse alias, so replies go through the alias,
  * with trackers removed and the banner) or passed on unchanged by Email Routing (receive only:
@@ -141,6 +144,8 @@ export type Settings = {
 	aiAssistant: boolean;
 	/** Days after its last message that a conversation with the assistant is deleted. 0: never. */
 	aiChatRetentionDays: number;
+	/** The owner's own instructions for the assistant, added to its built-in ones. */
+	aiInstructions: string;
 	/** Domains new aliases can be created on. Every address there must reach this Worker: Email Routing's catch-all, or Mailflare's. */
 	aliasDomains: string[];
 	randomAliasFormat: RandomAliasFormat;
@@ -227,6 +232,7 @@ export const DEFAULT_SETTINGS: Settings = {
 	mcpServer: false,
 	aiAssistant: false,
 	aiChatRetentionDays: 30,
+	aiInstructions: "",
 	aliasDomains: [],
 	randomAliasFormat: "random_words",
 	appSettings: true,
@@ -364,6 +370,7 @@ export function normalizeSettings(raw: Record<string, unknown>): Settings {
 		mcpServer: raw.mcpServer === true,
 		aiAssistant: raw.aiAssistant === true,
 		aiChatRetentionDays: clampInt(raw.aiChatRetentionDays, DEFAULT_SETTINGS.aiChatRetentionDays, 0, 3650),
+		aiInstructions: typeof raw.aiInstructions === "string" ? raw.aiInstructions.replace(/\r\n?/g, "\n").trim().slice(0, MAX_AI_INSTRUCTIONS) : "",
 		aliasDomains,
 		randomAliasFormat: isRandomAliasFormat(raw.randomAliasFormat) ? raw.randomAliasFormat : DEFAULT_SETTINGS.randomAliasFormat,
 		appSettings: typeof raw.appSettings === "boolean" ? raw.appSettings : DEFAULT_SETTINGS.appSettings,

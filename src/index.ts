@@ -20,9 +20,10 @@ import {
 } from "./auth";
 import { activityPageStmt, activityTotalStmt } from "./activity";
 import { chatState, decide, deleteChat, forkChat, listChats, MAX_CHAT_SEARCH_LENGTH, MAX_MESSAGE_LENGTH, runTurn, searchChats, stopChat, stopRequested, type TurnEvent } from "./ai/agent";
+import { readMail } from "./ai/mail";
 import { findModels } from "./ai/models";
 import { ASSISTANT_SCRIPT } from "./ai/client-script";
-import { AiError, AiRefusal, complete, GATEWAY_PATTERN, isAiProvider, MODEL_PATTERN, trimSlashes, type AiProvider, isAiEffort, parseMaxTokens } from "./ai/provider";
+import { AiError, AiRefusal, complete, GATEWAY_PATTERN, isAiProvider, MODEL_PATTERN, trimSlashes, type AiProvider, isAiEffort, parseWithin, AI_MAX_TOKENS_RANGE, AI_TIMEOUT_RANGE } from "./ai/provider";
 import { APP_SCRIPT, PASSKEY_SCRIPT } from "./client";
 import { createApiKey, deleteApiKey, listApiKeys } from "./apikeys";
 import { mailGateway } from "./mail-gateway";
@@ -35,7 +36,7 @@ import { ConfigError, DOMAIN_PATTERN, envOverrides, isWorkersPlan, loadConfig, m
 import { customValues, fillTemplate, isOutboundProvider, normalizeOutboundOptions, parseHeaderLines, SES_REGION, type OutboundOptions } from "./outbound";
 import { aliasDomainOfReverse, clashingDomain, contactReverseAddress, isOwnAddress } from "./domains";
 import { verifyWebhookSignature } from "./crypto";
-import { deleteAliasStatement, ensureAlias, ensureContact, getAlias, isForwardMode, newId, now, setForwardMode, type AliasRow, type BlocklistRow, type ContactRow } from "./db";
+import { deleteAliasStatement, restoreAliasStatement, ensureAlias, ensureContact, getAlias, isForwardMode, newId, now, setForwardMode, type AliasRow, type BlocklistRow, type ContactRow } from "./db";
 import { getDomainRow } from "./domain-settings";
 import { parseInlineSend, cleanAttachment, cleanDisplayName, cleanSubjectLine, domainOf, extractEmail, hostnameOf, isPublicHost, MAX_NOTE_LENGTH, normalizeEmail, pageParam } from "./format";
 import { dmarcVerifiedSender, handleDirectInbound, handleInbound, resendMailboxMessage, type InboundEvent } from "./forward";
@@ -96,6 +97,7 @@ import {
 import { checkRecoveryCode, endRecoveryCode, mailRecoveryNotice, makeRecoveryCode, recordSecurityEvent, recoveryState, turnOffRecovery } from "./recovery";
 import { deviceLabel, listSessions, sessionHandle } from "./sessions";
 import { handleReverseAliasMail } from "./reply";
+import { blockStatement, parseBlockEntries } from "./blocklist";
 import { createLabel, deleteLabel, LabelError, labelsOf, listLabels, MAX_LABELS, setAliasLabels, toggleAliasLabels, updateLabel } from "./labels";
 import { cleanRule, createRule, deleteRule, getRule, listRules, MAX_CONDITIONS, MAX_RULES, MAX_VALUE_LENGTH, MAX_VALUES, moveRule, RuleError, setRuleActive, unusableRules, updateRule, webhookKey, type Rule } from "./rules";
 import { isRandomAliasFormat, loadSettings, MAX_ALIAS_DOMAINS, normalizeSettings, saveSettingKeys, settingsFromRows, type Settings } from "./settings";
@@ -1256,6 +1258,7 @@ app.post("/settings", async (c) => {
 		// Set on its own page.
 		aiAssistant: currentSettings.aiAssistant,
 		aiChatRetentionDays: currentSettings.aiChatRetentionDays,
+		aiInstructions: currentSettings.aiInstructions,
 		forwardMethod: form.forwardMethod,
 		aliasDomains,
 		randomAliasFormat: form.randomAliasFormat,
@@ -1337,10 +1340,10 @@ app.post("/settings/mailbox", async (c) => {
 
 app.get("/settings/ai", async (c) => {
 	const settings = await pageSettings(c);
-	return c.html(aiSettingsPage(c.get("t"), { enabled: settings.aiAssistant, keepDays: settings.aiChatRetentionDays, options: c.get("config").ai, fixed: envOverrides(c.env), notice: noticeFrom(c) }));
+	return c.html(aiSettingsPage(c.get("t"), { enabled: settings.aiAssistant, keepDays: settings.aiChatRetentionDays, instructions: settings.aiInstructions, options: c.get("config").ai, fixed: envOverrides(c.env), notice: noticeFrom(c) }));
 });
 
-type AiValues = Partial<Record<"aiProvider" | "aiBaseUrl" | "aiApiKey" | "aiModel" | "aiGateway" | "aiEffort" | "aiMaxTokens", string>>;
+type AiValues = Partial<Record<"aiProvider" | "aiBaseUrl" | "aiApiKey" | "aiModel" | "aiGateway" | "aiEffort" | "aiMaxTokens" | "aiTimeout", string>>;
 
 const aiBlockedHosts = (c: C, config: AppConfig) => [hostnameOf(c.req.url), ...ownHosts(config)].filter((host): host is string => !!host);
 
@@ -1363,8 +1366,12 @@ async function readAiForm(c: C): Promise<{ form: Record<string, unknown>; provid
 		values.aiEffort = text("aiEffort");
 	}
 	if (!fixed.has("aiMaxTokens")) {
-		if (text("aiMaxTokens") && !parseMaxTokens(text("aiMaxTokens"))) return { error: "notice.badAi" };
+		if (text("aiMaxTokens") && !parseWithin(text("aiMaxTokens"), AI_MAX_TOKENS_RANGE)) return { error: "notice.badAi" };
 		values.aiMaxTokens = text("aiMaxTokens");
+	}
+	if (!fixed.has("aiTimeout")) {
+		if (text("aiTimeout") && !parseWithin(text("aiTimeout"), AI_TIMEOUT_RANGE)) return { error: "notice.badAi" };
+		values.aiTimeout = text("aiTimeout");
 	}
 	if (provider === "cloudflare") {
 		if (text("aiGateway") && !GATEWAY_PATTERN.test(text("aiGateway"))) return { error: "notice.badAi" };
@@ -1391,8 +1398,8 @@ app.post("/settings/ai", async (c) => {
 	if (redirectsStoredKey(config, values) && !(await recentlyVerified(c))) return redirectWithNotice(c, "/settings/ai", "notice.reauth");
 	await saveConfig(c.env.DB, values);
 	const current = await loadSettings(c.env.DB);
-	const { aiChatRetentionDays } = normalizeSettings({ ...current, aiChatRetentionDays: form.aiChatRetentionDays ?? current.aiChatRetentionDays });
-	await saveSettingKeys(c.env.DB, { aiAssistant: form.aiAssistant === "1", aiChatRetentionDays });
+	const { aiChatRetentionDays, aiInstructions } = normalizeSettings({ ...current, aiChatRetentionDays: form.aiChatRetentionDays ?? current.aiChatRetentionDays, aiInstructions: form.aiInstructions ?? current.aiInstructions });
+	await saveSettingKeys(c.env.DB, { aiAssistant: form.aiAssistant === "1", aiChatRetentionDays, aiInstructions });
 	return redirectWithNotice(c, "/settings/ai", "notice.settingsSaved");
 });
 
@@ -1474,7 +1481,7 @@ app.post("/assistant/chats/:id/fork", async (c) => {
 // owner answered the proposals; without a conversation the message starts a new one.
 app.post("/assistant/turn", async (c) => {
 	if (await rateLimited(c, "ai")) return jsonError(c, "err.rateLimited", 429);
-	const body = await readJson<{ chat?: unknown; message?: unknown; replace?: unknown }>(c);
+	const body = await readJson<{ chat?: unknown; message?: unknown; replace?: unknown; zone?: unknown; page?: unknown }>(c);
 	if (!body || typeof body !== "object" || Array.isArray(body)) return jsonError(c, "ai.failed", 400);
 	if (body.chat !== undefined && typeof body.chat !== "string") return jsonError(c, "ai.failed", 400);
 	const chat = body.chat || null;
@@ -1500,7 +1507,7 @@ app.post("/assistant/turn", async (c) => {
 					// Closed by the browser.
 				}
 			};
-			turn = runTurn(context, t, { chat, text: message, replace }, emit, abort)
+			turn = runTurn(context, t, { chat, text: message, replace, zone: body.zone, page: body.page }, emit, abort)
 				.catch((error) => {
 					console.error("Assistant turn failed:", error instanceof Error ? error.message : error);
 					emit({ type: "error", message: t("ai.failed") });
@@ -1527,6 +1534,13 @@ app.post("/assistant/turn", async (c) => {
 		// No execution context (tests).
 	}
 	return c.body(stream, 200, { "Content-Type": "application/x-ndjson; charset=utf-8" });
+});
+
+// What the assistant would get of a message, for the owner to look at before deciding on a proposal.
+app.get("/assistant/mail/:id", async (c) => {
+	const mail = await readMail(c.env, c.get("config"), c.req.param("id"));
+	c.header("Cache-Control", "no-store");
+	return mail ? c.json(mail) : c.json({ error: c.get("t")("ai.mail.gone") }, 404);
 });
 
 app.post("/assistant/actions/:id", async (c) => {
@@ -1715,20 +1729,6 @@ app.get("/blocklist", async (c) => {
 	return c.html(blocklistPage(c.get("t"), { entries: results, notice: noticeFrom(c) }));
 });
 
-/** Senders to block from what was typed: addresses and domains, separated by commas, spaces, semicolons or lines. */
-export function parseBlockEntries(input: string): { entries: { kind: "address" | "domain"; value: string }[]; bad: string[] } {
-	const entries = new Map<string, "address" | "domain">();
-	const bad: string[] = [];
-	for (const piece of input.slice(0, 50_000).split(/[\s,;，、；،]+/).filter(Boolean).slice(0, 500)) {
-		const raw = piece.trim().toLowerCase().replace(/^@/, "").replace(/^<(.*)>$/, "$1");
-		const email = raw.includes("@") ? extractEmail(raw) : null;
-		const domain = !raw.includes("@") && DOMAIN_PATTERN.test(raw) ? raw : null;
-		if (email === raw || domain) entries.set(raw, domain ? "domain" : "address");
-		else bad.push(piece.slice(0, 100));
-	}
-	return { entries: [...entries].map(([value, kind]) => ({ kind, value })), bad };
-}
-
 function joinNoticeValues(values: string[], maxItems = 10, maxChars = 200): string {
 	let out = "";
 	for (const value of values.slice(0, maxItems)) {
@@ -1744,9 +1744,7 @@ app.post("/blocklist", async (c) => {
 	const { entries, bad } = parseBlockEntries(typeof form.value === "string" ? form.value : "");
 	if (!entries.length) return redirectWithNotice(c, "/blocklist", "notice.badBlock");
 	const timestamp = now();
-	const statements = entries.map((entry) =>
-		c.env.DB.prepare("INSERT INTO blocklist (id, kind, value, created_at) VALUES (?, ?, ?, ?) ON CONFLICT (value) DO NOTHING").bind(newId("bl"), entry.kind, entry.value, timestamp),
-	);
+	const statements = entries.map((entry) => blockStatement(c.env.DB, entry, timestamp));
 	for (let i = 0; i < statements.length; i += 100) await c.env.DB.batch(statements.slice(i, i + 100));
 	if (bad.length) return redirectWithNotice(c, "/blocklist", "notice.blockedSome", { count: String(entries.length), values: joinNoticeValues(bad) });
 	return entries.length === 1
@@ -2483,11 +2481,7 @@ app.post("/aliases/bulk", async (c) => {
 						: action === "delete"
 							? ids.map((id) => deleteAliasStatement(db, id, timestamp))
 							: action === "restore"
-								? // Deleting turned forwarding off; restoring turns it back on, as the API's restore does.
-									statement(
-										"UPDATE aliases SET deleted_at = NULL, forward_mode = CASE WHEN forward_mode = 'none' THEN 'all' ELSE forward_mode END, forward_enabled = 1, updated_at = ? WHERE address = ? AND deleted_at IS NOT NULL",
-										timestamp,
-									)
+								? ids.map((id) => restoreAliasStatement(db, id, timestamp))
 								: // Permanently deleting is only offered for deleted aliases, and only removes those,
 									// with everything recorded about them: contacts, forwards and other activity.
 									ids.flatMap((id) => forgetStatements(db, id));

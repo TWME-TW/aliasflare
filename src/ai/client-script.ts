@@ -115,6 +115,36 @@ ${MARKDOWN_SCRIPT}
     body: JSON.stringify(body || {}),
   });
 
+  /** Shows a message's text on request, as the assistant would get it. */
+  function peek(id) {
+    const box = el("div", "mail-peek");
+    const button = el("button", "ghost", text.msgMailShow);
+    const body = el("div", "mail-text");
+    button.type = "button";
+    button.setAttribute("aria-expanded", "false");
+    body.hidden = true;
+    let there = false;
+    button.addEventListener("click", async () => {
+      body.hidden = !body.hidden;
+      button.textContent = body.hidden ? text.msgMailShow : text.msgMailHide;
+      button.setAttribute("aria-expanded", String(!body.hidden));
+      if (body.hidden || there) return;
+      there = true;
+      body.replaceChildren(el("p", "help", text.msgWorking));
+      try {
+        const mail = await get("/assistant/mail/" + encodeURIComponent(id));
+        body.replaceChildren(mail.text ? el("pre", "", mail.text) : el("p", "help", text.msgMailGone));
+        if (mail.cut) body.append(el("p", "help", text.msgMailCut));
+        if (mail.attachments.length) body.append(el("p", "help", fill(text.msgMailAttachments, mail.attachments.join(", "))));
+      } catch {
+        there = false;
+        body.replaceChildren(el("p", "help", text.msgMailGone));
+      }
+    });
+    box.append(button, body);
+    return box;
+  }
+
   function card(item) {
     const box = el("div", "msg action");
     box.dataset.action = item.id;
@@ -135,7 +165,7 @@ ${MARKDOWN_SCRIPT}
         row.append(tick);
       }
       const value = el("span", "action-value");
-      const label = el("span", "action-label", field.label);
+      const label = el("span", "action-label", field.label + (field.at ? " · " + when(field.at) : ""));
       if (field.sensitive) label.append(" ", el("span", "pill bad", text.msgSensitive));
       value.append(label);
       const change = el("span", "action-change");
@@ -144,13 +174,14 @@ ${MARKDOWN_SCRIPT}
       value.append(change);
       row.append(value);
       list.append(row);
+      if (pending && field.mail) list.append(peek(field.mail));
     }
     box.append(list);
     if (pending) {
       if (item.note) box.append(el("p", "help", item.note));
       if (item.passkey) box.append(el("p", "help", text.msgPasskey));
       const buttons = el("p", "action-buttons");
-      const approve = el("button", "primary", text.msgApprove);
+      const approve = el("button", item.final ? "danger" : "primary", text.msgApprove);
       const decline = el("button", "", text.msgDecline);
       for (const button of [approve, decline]) { button.type = "button"; button.dataset.answer = ""; buttons.append(button); }
       const ticks = [...box.querySelectorAll("input[type=checkbox]")];
@@ -384,7 +415,7 @@ ${MARKDOWN_SCRIPT}
     let failed = "";
     let ended = false;
     try {
-      const response = await post("/assistant/turn", { ...body, chat: chat || undefined }, connection.signal);
+      const response = await post("/assistant/turn", { ...body, chat: chat || undefined, zone: Intl.DateTimeFormat().resolvedOptions().timeZone, page: location.pathname }, connection.signal);
       if (!response.ok || !response.body) {
         const data = await response.json().catch(() => ({}));
         ended = true;
@@ -412,9 +443,9 @@ ${MARKDOWN_SCRIPT}
     }
     connection = null;
     endLive();
-    setBusy(false);
-    // The connection broke: the server knows how far it got, and may still be at it.
-    if (!ended && chat && (await load(chat))) {
+    // The connection broke: the server knows how far it got, and may still be at it. Until it says so, this is not over.
+    if (ended || !chat) setBusy(false);
+    else if (await load(chat)) {
       const row = lastOwn();
       if (body.message && !(row && row.querySelector(".msg").textContent === body.message)) { input.value = body.message; showError(text.msgFailed); }
       return;
@@ -596,6 +627,52 @@ ${MARKDOWN_SCRIPT}
     return item;
   }
 
+  // The panel's width is dragged at its edge. It is kept in this browser, since it depends on the
+  // screen; the style sheet keeps it within what fits.
+  const WIDTH = "af-assistant-width";
+  const grip = panel.querySelector("[data-resize]");
+  const root = document.documentElement;
+  const rtl = getComputedStyle(root).direction === "rtl";
+  const measured = () => Math.round(panel.getBoundingClientRect().width);
+  // Beside a wide panel the page takes the layout it has in a small window.
+  const fitPage = () => document.body.classList.toggle("page-narrow", !panel.hidden && innerWidth >= 1200 && innerWidth - measured() < 780);
+  addEventListener("resize", fitPage, { passive: true });
+  const setWidth = (width) => {
+    if (width) root.style.setProperty("--assistant-width", Math.round(width) + "px");
+    else root.style.removeProperty("--assistant-width");
+    fitPage();
+    if (panel.hidden) return;
+    grip.setAttribute("aria-valuenow", String(measured()));
+    grip.setAttribute("aria-valuemax", String(innerWidth));
+  };
+  const keepWidth = (width) => { try { if (width) localStorage.setItem(WIDTH, String(width)); else localStorage.removeItem(WIDTH); } catch {} };
+  try { setWidth(Number(localStorage.getItem(WIDTH)) || 0); } catch {}
+  grip.addEventListener("pointerdown", (event) => {
+    if (event.button !== 0) return;
+    event.preventDefault();
+    grip.setPointerCapture(event.pointerId);
+    document.body.classList.add("assistant-resizing");
+  });
+  grip.addEventListener("pointermove", (event) => {
+    if (!grip.hasPointerCapture(event.pointerId)) return;
+    const box = panel.getBoundingClientRect();
+    setWidth(Math.max(1, rtl ? event.clientX - box.left : box.right - event.clientX));
+  });
+  grip.addEventListener("lostpointercapture", () => {
+    document.body.classList.remove("assistant-resizing");
+    // A press without a move changes nothing.
+    if (root.style.getPropertyValue("--assistant-width")) { setWidth(measured()); keepWidth(measured()); }
+  });
+  grip.addEventListener("dblclick", () => { setWidth(0); keepWidth(0); });
+  grip.addEventListener("keydown", (event) => {
+    const step = { ArrowLeft: 32, ArrowRight: -32 }[event.key];
+    if (!step) return;
+    event.preventDefault();
+    setWidth(measured() + (rtl ? -step : step));
+    setWidth(measured());
+    keepWidth(measured());
+  });
+
   let typing;
   search.addEventListener("input", () => { clearTimeout(typing); typing = setTimeout(fillHistory, 250); });
   historyButton.addEventListener("click", () => setHistory(history.hidden));
@@ -606,6 +683,7 @@ ${MARKDOWN_SCRIPT}
     opener.setAttribute("aria-expanded", String(open));
     store(OPEN, open ? "1" : "");
     if (open && !loaded) { if (stored(CHAT) === "new") startNew(); else load(stored(CHAT)); }
+    setWidth(parseFloat(root.style.getPropertyValue("--assistant-width")) || 0);
     if (focus) (open ? input : opener).focus();
     if (open) scroll();
   };
