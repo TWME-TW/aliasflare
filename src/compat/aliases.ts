@@ -418,8 +418,10 @@ export function cleanPrefix(prefix: string): string {
 		.trim()
 		.toLowerCase()
 		.replace(/[^a-z0-9._+-]+/g, "")
-		.replace(/^[._+-]+|[._+-]+$/g, "")
-		.slice(0, 50);
+		.replace(/^[._+-]+/, "")
+		// Cut before trimming the end, so cleaning a cleaned prefix changes nothing.
+		.slice(0, 50)
+		.replace(/[._+-]+$/, "");
 }
 
 export type CreateAliasInput = {

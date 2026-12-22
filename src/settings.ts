@@ -137,6 +137,8 @@ export type Settings = {
 	addyApi: boolean;
 	/** Serve the MCP server at /mcp, so an AI assistant can list, create and switch aliases. */
 	mcpServer: boolean;
+	/** Show the dashboard's AI assistant. Which provider it uses is part of the connection (config.ts). */
+	aiAssistant: boolean;
 	/** Domains new aliases can be created on. Every address there must reach this Worker: Email Routing's catch-all, or Mailflare's. */
 	aliasDomains: string[];
 	randomAliasFormat: RandomAliasFormat;
@@ -221,6 +223,7 @@ export const DEFAULT_SETTINGS: Settings = {
 	simpleloginApi: false,
 	addyApi: false,
 	mcpServer: false,
+	aiAssistant: false,
 	aliasDomains: [],
 	randomAliasFormat: "random_words",
 	appSettings: true,
@@ -356,6 +359,7 @@ export function normalizeSettings(raw: Record<string, unknown>): Settings {
 		simpleloginApi: raw.simpleloginApi === true,
 		addyApi: raw.addyApi === true,
 		mcpServer: raw.mcpServer === true,
+		aiAssistant: raw.aiAssistant === true,
 		aliasDomains,
 		randomAliasFormat: isRandomAliasFormat(raw.randomAliasFormat) ? raw.randomAliasFormat : DEFAULT_SETTINGS.randomAliasFormat,
 		appSettings: typeof raw.appSettings === "boolean" ? raw.appSettings : DEFAULT_SETTINGS.appSettings,

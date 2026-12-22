@@ -18,6 +18,9 @@
 	"keep_vars": true,
 	// Daily cleanup of old activity (see src/cleanup.ts).
 	"triggers": { "crons": ["23 3 * * *"] },
+	// For the optional AI assistant with Cloudflare AI Gateway. Nothing is called, or billed, until it is
+	// turned on in Settings and asked something.
+	"ai": { "binding": "AI" },
 	"send_email": [{ "name": "EMAIL", "remote": true }],
 	// Optional: reach Mailflare through a service binding instead of the public internet,
 	// when both Workers are on the same account.

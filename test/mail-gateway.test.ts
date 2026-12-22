@@ -82,6 +82,7 @@ describe("Mail Gateway API (/mail-api/v1) and IMAP / POP3 / SMTP Bridge", () => 
 		cloudflareApiToken: "",
 		workerName: "aliasflare",
 		mailboxS3: { ...DEFAULT_S3_OPTIONS },
+		ai: { provider: "cloudflare" as const, baseUrl: "", apiKey: "", model: "", gateway: "default" },
 	};
 
 	const rawEml = (from: string, to: string, subject: string, body: string) =>

@@ -66,6 +66,7 @@ Give every site its own address on your domains. aliasflare forwards their mail 
 
 **Dashboard**
 - **Passkey sign-in**, with no password, and an optional recovery code (off by default).
+- **AI assistant** (off by default): a chat panel that looks up your aliases, activity and settings and proposes changes, shown as old value → new value. Nothing changes until you approve it. Uses Cloudflare AI Gateway, or any service with an OpenAI- or Anthropic-format API.
 - **Cloudflare set up from the dashboard.** With an API token, one button sets up every alias domain: catch-all, reverse-alias domain, routing rule and Email Sending.
 - **35 languages**, right to left where needed, in light and dark mode, on phones and desktops.
 - **Installs as an app** from the browser (Chrome, Edge, Safari's Add to Home Screen or Dock), with its own window and icon.
@@ -260,9 +261,29 @@ Tools: `list_domains`, `list_aliases` (search, enabled or disabled, by page), `c
 
 What it cannot do, on purpose: read mail, senders, contacts or activity (text written by strangers, which could steer an assistant), delete anything, or change any setting. If a WAF is in front of the Worker, keep `/mcp` free of challenges like `/api/`.
 
+### 11. Optional: the AI assistant in the dashboard
+
+A chat panel beside every dashboard page: "why did nothing arrive from the shop yesterday?", "keep stored mail for 60 days", "make an alias for the gym".
+
+1. Open **Settings → AI assistant** and turn it on.
+2. Choose a provider:
+   - **Cloudflare AI Gateway** needs no key. It goes through the Worker's `AI` binding (in `wrangler.jsonc`) and your gateway `default`, which Cloudflare creates on first use, or the one you name. Cloudflare bills your account. The default model, DeepSeek V4.1 Flash (`@cf/deepseek-ai/deepseek-v4.1-flash-1214`), needs Workers Paid or prepaid AI Gateway credits. Requests ask the gateway not to log their content.
+   - **OpenAI format** or **Anthropic format** needs a model name and usually an API key. Leave the base URL empty for OpenAI or Anthropic itself, or enter another service's. It must be a public https address.
+3. Pick a model. The page asks the provider for its models (`/v1/models`) and adds context size, prices and tool support from [models.dev](https://models.dev/), a public catalog that is told only which provider you use. For Cloudflare AI Gateway the catalog is the list. You can always type a name.
+4. Press **Test the saved provider**: it makes one small request and tells you whether the model can call tools, which the assistant needs.
+
+How it is kept in check:
+
+- **Every change waits for you.** The assistant only proposes. The card you approve is made by the Worker from what it stored, not from what the model says about it, and only that runs, once. A proposal lapses after 15 minutes, and is refused if the value changed in the meantime. You can untick single settings.
+- **Settings that decide where mail goes, who gets in or when stored mail is deleted** (forwarding addresses, alias domains, the app APIs, MCP, IMAP, POP3, SMTP, retention and quota) are marked on the card and also ask for your passkey.
+- **It cannot** read the content of mail, delete aliases or messages, or touch passkeys, API keys, encryption keys, the connection to Cloudflare or its own settings. Rules, labels, the blocklist and per-domain unsubscribe choices are not available to it yet either.
+- Approved changes appear in **Activity**.
+
+What leaves the Worker: your messages and whatever the assistant looks up, which includes alias addresses, notes, forwarding addresses and mail subjects from Activity, go to the provider you chose. Subjects are written by strangers, so a message could try to steer the assistant; that is why nothing happens without your approval. Read the card, not just the chat. The conversation is kept in D1 until you start a new one, or 30 days.
+
 ### Environment overrides
 
-These variables or secrets win over the dashboard: `PUBLIC_URL`, `SIGNING_SECRET`, `SETUP_CODE`, `CLOUDFLARE_API_TOKEN`, `WORKER_NAME`, `MAILFLARE_URL`, `MAILFLARE_API_KEY`, `WEBHOOK_SECRET`, `OUTBOUND_PROVIDER` (`cloudflare`, `resend`, `smtp2go`, `brevo`, `postmark`, `mailgun`, `ses`, `mailbaby`, `smtp` or `custom`), `OUTBOUND_API_KEY`, `OUTBOUND_OPTIONS` (a JSON object with the provider's other fields, such as the SMTP server or the Mailgun region), `WORKERS_PLAN` (`free` or `paid`).
+These variables or secrets win over the dashboard: `PUBLIC_URL`, `SIGNING_SECRET`, `SETUP_CODE`, `CLOUDFLARE_API_TOKEN`, `WORKER_NAME`, `MAILFLARE_URL`, `MAILFLARE_API_KEY`, `WEBHOOK_SECRET`, `OUTBOUND_PROVIDER` (`cloudflare`, `resend`, `smtp2go`, `brevo`, `postmark`, `mailgun`, `ses`, `mailbaby`, `smtp` or `custom`), `OUTBOUND_API_KEY`, `OUTBOUND_OPTIONS` (a JSON object with the provider's other fields, such as the SMTP server or the Mailgun region), `WORKERS_PLAN` (`free` or `paid`), `AI_PROVIDER` (`cloudflare`, `openai` or `anthropic`), `AI_BASE_URL`, `AI_API_KEY`, `AI_MODEL`, `AI_GATEWAY`.
 
 ## Security model
 

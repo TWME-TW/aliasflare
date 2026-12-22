@@ -161,7 +161,7 @@ export function negotiateLocale(acceptLanguage: string | null | undefined): Loca
 	return "en";
 }
 
-export type Translate = ((key: MessageKey, params?: Record<string, string | number>) => string) & { locale: Locale; theme?: Theme };
+export type Translate = ((key: MessageKey, params?: Record<string, string | number>) => string) & { locale: Locale; theme?: Theme; /** Pages show the AI assistant's panel. */ assistant?: boolean };
 
 /** True for a notice message key; notices travel in URLs as keys, never as text. */
 export function isNoticeKey(value: unknown): value is MessageKey {
@@ -222,6 +222,8 @@ const ERROR_NOTICE_KEYS = new Set<MessageKey>([
 	"notice.badS3",
 	"notice.mbResendFailed",
 	"notice.mbSendFailed",
+	"notice.aiFailed",
+	"notice.badAi",
 ]);
 
 /** True when a redirect notice reports a validation or action failure rather than success. */

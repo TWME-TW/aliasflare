@@ -18,6 +18,11 @@ import {
 	takeChallengeCookie,
 	type AppEnv,
 } from "./auth";
+import { activityPageStmt, activityTotalStmt } from "./activity";
+import { chatState, decide, deleteChat, MAX_MESSAGE_LENGTH, runTurn, type TurnEvent } from "./ai/agent";
+import { findModels } from "./ai/models";
+import { ASSISTANT_SCRIPT } from "./ai/client-script";
+import { AiError, AiRefusal, complete, GATEWAY_PATTERN, isAiProvider, MODEL_PATTERN, trimSlashes, type AiProvider } from "./ai/provider";
 import { APP_SCRIPT, PASSKEY_SCRIPT } from "./client";
 import { createApiKey, deleteApiKey, listApiKeys } from "./apikeys";
 import { mailGateway } from "./mail-gateway";
@@ -95,6 +100,7 @@ import { createLabel, deleteLabel, LabelError, labelsOf, listLabels, MAX_LABELS,
 import { cleanRule, createRule, deleteRule, getRule, listRules, MAX_CONDITIONS, MAX_RULES, MAX_VALUE_LENGTH, MAX_VALUES, moveRule, RuleError, setRuleActive, unusableRules, updateRule, webhookKey, type Rule } from "./rules";
 import { isRandomAliasFormat, loadSettings, MAX_ALIAS_DOMAINS, normalizeSettings, saveSettingKeys, settingsFromRows, type Settings } from "./settings";
 import {
+	aiSettingsPage,
 	aliasPage,
 	apiKeysPage,
 	blocklistPage,
@@ -156,7 +162,7 @@ const MAX_IMPORT_UPLOAD = 5_100_000;
 const NO_STORE = /^\/(?:unsubscribe|action|setup|login|recover)(?:\/|$)/;
 
 /** Static files: they need neither the configuration (a D1 read) nor a language. */
-const STATIC_PATHS = new Set(["/assets/passkey.js", "/assets/app.js", "/assets/app.css", "/favicon.svg"]);
+const STATIC_PATHS = new Set(["/assets/passkey.js", "/assets/assistant.js", "/assets/app.js", "/assets/app.css", "/favicon.svg"]);
 /** Paths allowed on a dedicated WKD host (openpgpkey.<aliasDomain>): advanced WKD lookups only. */
 const WKD_ADVANCED_PATH = /^\/\.well-known\/openpgpkey\/[^/]+\/(?:hu\/[^/]+|policy)$/;
 const normalizeHost = (value: string) => value.toLowerCase().replace(/\.$/, "");
@@ -223,6 +229,7 @@ app.use("*", async (c, next) => {
 		const loadedSettings = settingsFromRows(settings!.results);
 		c.set("config", loadedConfig);
 		c.set("settings", loadedSettings);
+		if (!machine) c.get("t").assistant = loadedSettings.aiAssistant;
 		const row = session?.results[0] as { seen?: number | null; verified?: number | null } | undefined;
 		if (claimed) c.set("session", { id: claimed, live: !!row, seen: row?.seen ?? null, verified: row?.verified ?? null });
 		// A WKD host (openpgpkey.<aliasDomain>) is routed here only to serve public keys: keep the
@@ -362,7 +369,7 @@ async function readJson<T>(c: C): Promise<T | null> {
 	}
 }
 
-async function rateLimited(c: C, bucket: "auth" | "ui" | "link" = "auth"): Promise<boolean> {
+async function rateLimited(c: C, bucket: "auth" | "ui" | "link" | "ai" = "auth"): Promise<boolean> {
 	const key = `${bucket}:${clientKey(c.req.header("CF-Connecting-IP"))}`;
 	return !!c.env.LOGIN_RATE_LIMIT && !(await c.env.LOGIN_RATE_LIMIT.limit({ key })).success;
 }
@@ -407,6 +414,11 @@ app.get("/.well-known/openpgpkey/policy", (c) => wkdPolicy(c, wkdDomain(c)));
 app.get("/assets/passkey.js", (c) => {
 	c.header("Cache-Control", assetCache(c));
 	return c.body(PASSKEY_SCRIPT, 200, { "Content-Type": "text/javascript; charset=utf-8" });
+});
+
+app.get("/assets/assistant.js", (c) => {
+	c.header("Cache-Control", assetCache(c));
+	return c.body(ASSISTANT_SCRIPT, 200, { "Content-Type": "text/javascript; charset=utf-8" });
 });
 
 app.get("/favicon.svg", (c) => {
@@ -729,56 +741,6 @@ app.use("*", async (c, next) => {
 /** Alias domains one Cloudflare setup run may handle on the Workers Free plan. */
 const FREE_PLAN_SETUP_DOMAINS = 2;
 const DASHBOARD_ACTIVITY = 10;
-
-/**
- * Forwards and other events, newest first. Without a search term, both halves read an index
- * in time order (forwards_updated_idx, events_created_idx), so a page never sorts the whole history.
- */
-function activityPageStmt(db: D1Database, limit: number, offset: number, query = ""): D1PreparedStatement {
-	if (!query) {
-		return db
-			.prepare(
-				`SELECT 'forward' AS kind, status, alias_address AS alias,
-					CASE WHEN error IS NOT NULL THEN error
-						WHEN trackers_removed > 0 THEN COALESCE(subject, '') || ' · ' || trackers_removed || ' tracker(s)'
-						ELSE subject END AS detail,
-					updated_at AS at FROM forwards
-				UNION ALL
-				SELECT kind, status, alias_address AS alias, detail, created_at AS at FROM events
-				ORDER BY at DESC LIMIT ? OFFSET ?`,
-			)
-			.bind(limit, offset);
-	}
-	const like = `%${query.toLowerCase().replace(/[!%_]/g, (char) => `!${char}`)}%`;
-	return db
-		.prepare(
-			`SELECT 'forward' AS kind, status, alias_address AS alias,
-				CASE WHEN error IS NOT NULL THEN error
-					WHEN trackers_removed > 0 THEN COALESCE(subject, '') || ' · ' || trackers_removed || ' tracker(s)'
-					ELSE subject END AS detail,
-				updated_at AS at FROM forwards
-				WHERE 'forward' LIKE ? ESCAPE '!' OR status LIKE ? ESCAPE '!' OR alias_address LIKE ? ESCAPE '!' OR COALESCE(subject, '') LIKE ? ESCAPE '!' OR COALESCE(error, '') LIKE ? ESCAPE '!'
-			UNION ALL
-			SELECT kind, status, alias_address AS alias, detail, created_at AS at FROM events
-				WHERE kind LIKE ? ESCAPE '!' OR status LIKE ? ESCAPE '!' OR COALESCE(alias_address, '') LIKE ? ESCAPE '!' OR COALESCE(detail, '') LIKE ? ESCAPE '!'
-			ORDER BY at DESC LIMIT ? OFFSET ?`,
-		)
-		.bind(like, like, like, like, like, like, like, like, like, limit, offset);
-}
-
-function activityTotalStmt(db: D1Database, query = ""): D1PreparedStatement {
-	if (!query) {
-		return db.prepare("SELECT (SELECT COUNT(*) FROM forwards) + (SELECT COUNT(*) FROM events) AS total");
-	}
-	const like = `%${query.toLowerCase().replace(/[!%_]/g, (char) => `!${char}`)}%`;
-	return db
-		.prepare(
-			`SELECT
-				(SELECT COUNT(*) FROM forwards WHERE 'forward' LIKE ? ESCAPE '!' OR status LIKE ? ESCAPE '!' OR alias_address LIKE ? ESCAPE '!' OR COALESCE(subject, '') LIKE ? ESCAPE '!' OR COALESCE(error, '') LIKE ? ESCAPE '!')
-				+ (SELECT COUNT(*) FROM events WHERE kind LIKE ? ESCAPE '!' OR status LIKE ? ESCAPE '!' OR COALESCE(alias_address, '') LIKE ? ESCAPE '!' OR COALESCE(detail, '') LIKE ? ESCAPE '!') AS total`,
-		)
-		.bind(like, like, like, like, like, like, like, like, like);
-}
 
 // ---------- built-in mailbox (Webmail) ----------
 
@@ -1291,6 +1253,8 @@ app.post("/settings", async (c) => {
 		simpleloginApi: form.simpleloginApi === "1",
 		addyApi: form.addyApi === "1",
 		mcpServer: form.mcpServer === "1",
+		// Set on its own page.
+		aiAssistant: currentSettings.aiAssistant,
 		forwardMethod: form.forwardMethod,
 		aliasDomains,
 		randomAliasFormat: form.randomAliasFormat,
@@ -1366,6 +1330,174 @@ app.post("/settings/mailbox", async (c) => {
 	const { pgpRecipients: _kept, ...changed } = settings;
 	await saveSettingKeys(c.env.DB, changed);
 	return savedNotice(c, "/settings/mailbox", "notice.settingsSaved", true);
+});
+
+// ---------- AI assistant ----------
+
+app.get("/settings/ai", async (c) => {
+	return c.html(aiSettingsPage(c.get("t"), { enabled: (await pageSettings(c)).aiAssistant, options: c.get("config").ai, fixed: envOverrides(c.env), notice: noticeFrom(c) }));
+});
+
+type AiValues = Partial<Record<"aiProvider" | "aiBaseUrl" | "aiApiKey" | "aiModel" | "aiGateway", string>>;
+
+const aiBlockedHosts = (c: C, config: AppConfig) => [hostnameOf(c.req.url), ...ownHosts(config)].filter((host): host is string => !!host);
+
+/** The provider fields of the form, checked. Values set in the environment and a blank key are left out. */
+async function readAiForm(c: C): Promise<{ form: Record<string, unknown>; provider: AiProvider; values: AiValues } | { error: MessageKey }> {
+	const form = await c.req.parseBody();
+	const fixed = envOverrides(c.env);
+	const config = c.get("config");
+	const text = (key: string) => (typeof form[key] === "string" ? (form[key] as string).trim() : "");
+	const values: AiValues = {};
+	const provider = fixed.has("aiProvider") ? config.ai.provider : text("aiProvider");
+	if (!isAiProvider(provider)) return { error: "notice.badProvider" };
+	if (!fixed.has("aiProvider")) values.aiProvider = provider;
+	if (!fixed.has("aiModel")) {
+		if (text("aiModel") && !MODEL_PATTERN.test(text("aiModel"))) return { error: "notice.badAi" };
+		values.aiModel = text("aiModel");
+	}
+	if (provider === "cloudflare") {
+		if (text("aiGateway") && !GATEWAY_PATTERN.test(text("aiGateway"))) return { error: "notice.badAi" };
+		if (!fixed.has("aiGateway")) values.aiGateway = text("aiGateway");
+	} else {
+		if (!fixed.has("aiBaseUrl")) {
+			// The key and the conversation go to this URL: a public https host, not this Worker.
+			const url = text("aiBaseUrl") ? safeHttpsUrl(text("aiBaseUrl"), aiBlockedHosts(c, config)) : null;
+			if (text("aiBaseUrl") && (!url || url.search || url.hash)) return { error: "notice.badAi" };
+			values.aiBaseUrl = url ? trimSlashes(url.href) : "";
+		}
+		if (!fixed.has("aiApiKey") && text("aiApiKey")) values.aiApiKey = text("aiApiKey");
+	}
+	return { form, provider, values };
+}
+
+app.post("/settings/ai", async (c) => {
+	const config = c.get("config");
+	const read = await readAiForm(c);
+	if ("error" in read) return redirectWithNotice(c, "/settings/ai", read.error);
+	const { form, provider, values } = read;
+	// Only Cloudflare has a default model.
+	if (provider !== "cloudflare" && !(values.aiModel ?? config.ai.model)) return redirectWithNotice(c, "/settings/ai", "notice.badAi");
+	if (redirectsStoredKey(config, values) && !(await recentlyVerified(c))) return redirectWithNotice(c, "/settings/ai", "notice.reauth");
+	await saveConfig(c.env.DB, values);
+	await saveSettingKeys(c.env.DB, { aiAssistant: form.aiAssistant === "1" });
+	return redirectWithNotice(c, "/settings/ai", "notice.settingsSaved");
+});
+
+// The models on offer with the form as it is, saved or not. Nothing is stored.
+app.post("/settings/ai/models", async (c) => {
+	if (await rateLimited(c, "ai")) return jsonError(c, "err.rateLimited", 429);
+	const config = c.get("config");
+	const read = await readAiForm(c);
+	if ("error" in read) return jsonError(c, read.error, 400);
+	const { provider, values } = read;
+	// Looking a list up sends the key along, so the stored one needs the same care as when saving.
+	if (redirectsStoredKey(config, values) && !(await recentlyVerified(c))) return c.json({ error: c.get("t")("err.reauth"), reauth: true }, 403);
+	try {
+		const options = { ...config.ai, provider, baseUrl: values.aiBaseUrl ?? config.ai.baseUrl, apiKey: values.aiApiKey ?? config.ai.apiKey };
+		return c.json({ models: await findModels(options, aiBlockedHosts(c, config)) });
+	} catch (error) {
+		if (!(error instanceof AiError)) throw error;
+		return c.json({ error: c.get("t")("notice.aiFailed", { detail: error.message }) }, 502);
+	}
+});
+
+// Asks the saved provider for one tool call, which the assistant depends on.
+app.post("/settings/ai/test", async (c) => {
+	if (await rateLimited(c, "ai")) return redirectWithNotice(c, "/settings/ai", "notice.aiFailed", { detail: c.get("t")("err.rateLimited") });
+	const config = c.get("config");
+	try {
+		const answer = await complete(c.env, config.ai, {
+			system: "This is a connection test.",
+			tools: [{ name: "ping", description: "Reports that tool calls work.", parameters: { type: "object", properties: {}, additionalProperties: false } }],
+			messages: [{ role: "user", text: "Call the ping tool now.", at: now() }],
+			from: "",
+			blockedHosts: aiBlockedHosts(c, config),
+		});
+		return redirectWithNotice(c, "/settings/ai", answer.calls.some((call) => call.name === "ping") ? "notice.aiWorks" : "notice.aiNoTools", { model: config.ai.model });
+	} catch (error) {
+		if (!(error instanceof AiError || error instanceof AiRefusal)) throw error;
+		return redirectWithNotice(c, "/settings/ai", "notice.aiFailed", { detail: error.message.slice(0, 200) });
+	}
+});
+
+// The panel's requests. They work only while the assistant is on.
+app.use("/assistant/*", async (c, next) => {
+	if (!c.get("t").assistant) return c.json({ error: "Not found" }, 404);
+	return next();
+});
+
+const aiContext = async (c: C) => {
+	const config = c.get("config");
+	return { env: c.env, config, settings: c.get("settings") ?? (await loadSettings(c.env.DB)), blockedHosts: aiBlockedHosts(c, config) };
+};
+
+app.get("/assistant/chat", async (c) => c.json(await chatState(c.env.DB, c.get("t"))));
+
+app.post("/assistant/new", async (c) => {
+	await deleteChat(c.env.DB);
+	return c.json({ ok: true });
+});
+
+// One turn, answered as it goes: a JSON object per line. Without a message it goes on after the
+// owner answered the proposals.
+app.post("/assistant/turn", async (c) => {
+	if (await rateLimited(c, "ai")) return jsonError(c, "err.rateLimited", 429);
+	const body = await readJson<{ message?: unknown }>(c);
+	if (!body || typeof body !== "object" || Array.isArray(body)) return jsonError(c, "ai.failed", 400);
+	if (body.message !== undefined && typeof body.message !== "string") return jsonError(c, "ai.failed", 400);
+	const message = typeof body.message === "string" ? body.message.trim() : null;
+	if (message === "" || (message && message.length > MAX_MESSAGE_LENGTH)) return jsonError(c, "ai.failed", 400);
+	const context = await aiContext(c);
+	const t = c.get("t");
+	const encoder = new TextEncoder();
+	const abort = new AbortController();
+	let cancelTimer: ReturnType<typeof setTimeout> | undefined;
+	let turn = Promise.resolve();
+	const stream = new ReadableStream<Uint8Array>({
+		start(controller) {
+			const emit = (event: TurnEvent) => {
+				try {
+					controller.enqueue(encoder.encode(`${JSON.stringify(event)}\n`));
+				} catch {
+					// Closed by the browser.
+				}
+			};
+			turn = runTurn(context, t, message, emit, abort.signal)
+				.catch((error) => {
+					console.error("Assistant turn failed:", error instanceof Error ? error.message : error);
+					emit({ type: "error", message: t("ai.failed") });
+				})
+				.finally(() => {
+					clearTimeout(cancelTimer);
+					try {
+						controller.close();
+					} catch {
+						// Already closed.
+					}
+				});
+		},
+		cancel() {
+			// The page was left. The Worker may go on for about 30 seconds: enough for most turns, and one
+			// that takes longer stops in time to free the conversation.
+			cancelTimer = setTimeout(() => abort.abort(), 20_000);
+		},
+	});
+	try {
+		c.executionCtx.waitUntil(turn);
+	} catch {
+		// No execution context (tests).
+	}
+	return c.body(stream, 200, { "Content-Type": "application/x-ndjson; charset=utf-8" });
+});
+
+app.post("/assistant/actions/:id", async (c) => {
+	const body = await readJson<{ approve?: unknown; keys?: unknown }>(c);
+	if (typeof body?.approve !== "boolean") return jsonError(c, "ai.failed", 400);
+	const decision = await decide(await aiContext(c), c.get("t"), c.req.param("id"), { approve: body.approve, keys: body.keys }, () => recentlyVerified(c));
+	if ("gone" in decision) return jsonError(c, "ai.err.gone", 409);
+	if ("reauth" in decision) return c.json({ error: c.get("t")("err.reauth"), reauth: true }, 403);
+	return c.json(decision);
 });
 
 async function renderConnection(c: C, config: AppConfig, setup?: DomainSetup[]) {
