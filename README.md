@@ -15,6 +15,10 @@ Give every site its own address on your domains. aliasflare forwards their mail 
 
 <table>
 <tr>
+<td width="50%"><img src="docs/screenshots/assistant.png" alt="The AI assistant proposes a rule and waits for approval"><br><sub>The AI assistant proposes a rule and waits for approval</sub></td>
+<td width="50%"><img src="docs/screenshots/mailbox.png" alt="The built-in mailbox"><br><sub>The built-in mailbox</sub></td>
+</tr>
+<tr>
 <td width="50%"><img src="docs/screenshots/alias.png" alt="An alias and its contacts"><br><sub>An alias and its contacts</sub></td>
 <td width="50%"><img src="docs/screenshots/activity.png" alt="Activity"><br><sub>Activity</sub></td>
 </tr>
