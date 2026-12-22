@@ -21,6 +21,7 @@ import {
 import { activityPageStmt, activityTotalStmt } from "./activity";
 import { chatState, decide, deleteChat, forkChat, listChats, MAX_CHAT_SEARCH_LENGTH, MAX_MESSAGE_LENGTH, runTurn, searchChats, stopChat, stopRequested, type TurnEvent } from "./ai/agent";
 import { readMail } from "./ai/mail";
+import { deleteAllMemories, deleteMemory, listMemories } from "./ai/memory";
 import { findModels } from "./ai/models";
 import { ASSISTANT_SCRIPT } from "./ai/client-script";
 import { AiError, AiRefusal, complete, GATEWAY_PATTERN, isAiProvider, MODEL_PATTERN, trimSlashes, type AiProvider, isAiEffort, parseWithin, AI_MAX_TOKENS_RANGE, AI_TIMEOUT_RANGE } from "./ai/provider";
@@ -1260,6 +1261,7 @@ app.post("/settings", async (c) => {
 		aiAssistant: currentSettings.aiAssistant,
 		aiChatRetentionDays: currentSettings.aiChatRetentionDays,
 		aiInstructions: currentSettings.aiInstructions,
+		aiMemory: currentSettings.aiMemory,
 		forwardMethod: form.forwardMethod,
 		aliasDomains,
 		randomAliasFormat: form.randomAliasFormat,
@@ -1341,7 +1343,7 @@ app.post("/settings/mailbox", async (c) => {
 
 app.get("/settings/ai", async (c) => {
 	const settings = await pageSettings(c);
-	return c.html(aiSettingsPage(c.get("t"), { enabled: settings.aiAssistant, keepDays: settings.aiChatRetentionDays, instructions: settings.aiInstructions, options: c.get("config").ai, fixed: envOverrides(c.env), notice: noticeFrom(c) }));
+	return c.html(aiSettingsPage(c.get("t"), { enabled: settings.aiAssistant, keepDays: settings.aiChatRetentionDays, instructions: settings.aiInstructions, memory: settings.aiMemory, memories: await listMemories(c.env.DB), options: c.get("config").ai, fixed: envOverrides(c.env), notice: noticeFrom(c) }));
 });
 
 type AiValues = Partial<Record<"aiProvider" | "aiBaseUrl" | "aiApiKey" | "aiModel" | "aiGateway" | "aiEffort" | "aiMaxTokens" | "aiTimeout", string>>;
@@ -1400,8 +1402,18 @@ app.post("/settings/ai", async (c) => {
 	await saveConfig(c.env.DB, values);
 	const current = await loadSettings(c.env.DB);
 	const { aiChatRetentionDays, aiInstructions } = normalizeSettings({ ...current, aiChatRetentionDays: form.aiChatRetentionDays ?? current.aiChatRetentionDays, aiInstructions: form.aiInstructions ?? current.aiInstructions });
-	await saveSettingKeys(c.env.DB, { aiAssistant: form.aiAssistant === "1", aiChatRetentionDays, aiInstructions });
+	await saveSettingKeys(c.env.DB, { aiAssistant: form.aiAssistant === "1", aiChatRetentionDays, aiInstructions, aiMemory: form.aiMemory === "1" });
 	return redirectWithNotice(c, "/settings/ai", "notice.settingsSaved");
+});
+
+app.post("/settings/ai/memory/clear", async (c) => {
+	await deleteAllMemories(c.env.DB);
+	return redirectWithNotice(c, "/settings/ai", "notice.aiForgotten");
+});
+
+app.post("/settings/ai/memory/:id{[0-9]{1,15}}/delete", async (c) => {
+	await deleteMemory(c.env.DB, Number(c.req.param("id")));
+	return redirectWithNotice(c, "/settings/ai", "notice.aiForgotten");
 });
 
 // The models on offer with the form as it is, saved or not. Nothing is stored.

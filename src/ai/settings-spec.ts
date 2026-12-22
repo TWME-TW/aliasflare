@@ -28,7 +28,7 @@ import { STORAGE_BACKENDS } from "../storage";
  * Not offered: the assistant's own switch, keys (encryption), a legacy copy of bannerLocation, a value
  * no page shows, and the per-domain unsubscribe table, which a from → to line cannot show well.
  */
-type Excluded = "aiAssistant" | "aiChatRetentionDays" | "aiInstructions" | "pgpRecipients" | "showBanner" | "wkdAutoEncrypt" | "unsubscribeDomains";
+type Excluded = "aiAssistant" | "aiChatRetentionDays" | "aiInstructions" | "aiMemory" | "pgpRecipients" | "showBanner" | "wkdAutoEncrypt" | "unsubscribeDomains";
 export type SettingKey = Exclude<keyof Settings, Excluded>;
 
 type Spec = {

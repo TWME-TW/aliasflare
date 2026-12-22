@@ -3,6 +3,7 @@ import { cleanUp } from "../src/cleanup";
 import { decide, whereabouts } from "../src/ai/agent";
 import { anthropicBody, complete, DEFAULT_CLOUDFLARE_MODEL, effectiveBaseUrl, errorDetail, openAiBody, parseAnthropic, parseOpenAi, type AiOptions, type ChatMessage, type LivePart } from "../src/ai/provider";
 import { SETTING_SPECS, settingChanges, settingsProblem, type SettingKey } from "../src/ai/settings-spec";
+import { listMemories, MAX_MEMORIES } from "../src/ai/memory";
 import { needsPasskey, proposalFields, proposalNote, propose, runProposal, type ChangeTool } from "../src/ai/tools";
 import { blockStatement, parseBlockEntries } from "../src/blocklist";
 import { loadConfig, redirectsStoredKey, saveConfig } from "../src/config";
@@ -1488,12 +1489,104 @@ describe("labels and bringing things back", () => {
 	});
 });
 
+describe("memory", () => {
+	const notes = async (env: Env) => (await listMemories(env.DB)).map((memory) => memory.content);
+	const toolNames = (ai: ReturnType<typeof fakeAi>, call: number) => (ai.run.mock.calls[call]![1] as unknown as { tools: { function: { name: string } }[] }).tools.map((tool) => tool.function.name);
+
+	it("is on by default, kept only on approval, and there in the next conversation", async () => {
+		const ai = fakeAi({ calls: [{ name: "remember", args: { text: "  Shops go on\n shop.test.\u202e " } }] }, { text: "ok" }, { calls: [{ name: "remember", args: { text: "Shops go on store.test.", replaces: 1 } }] }, { text: "ok" });
+		const { env, cookie } = await setup(ai);
+		const card = (await turn(env, cookie, "my shops go on shop.test")).find((event) => event.type === "action")!;
+		expect(card).toMatchObject({ title: "Remember", passkey: false, fields: [{ label: "Note", to: "Shops go on shop.test." }] });
+		expect(await notes(env)).toEqual([]);
+		expect(sentTo(ai, 0)[0]!.content).toContain("(You remember nothing yet.)");
+		await answer(env, cookie, card.id, { approve: true });
+		expect(await notes(env)).toEqual(["Shops go on shop.test."]);
+		current.delete(env.DB);
+		await turn(env, cookie, "hello");
+		expect(sentTo(ai, 1)[0]!.content).toContain("[1] Shops go on shop.test.");
+		const change = (await turn(env, cookie, "now on store.test")).find((event) => event.type === "action")!;
+		expect(change.fields).toEqual([{ label: "Note", from: "Shops go on shop.test.", to: "Shops go on store.test." }]);
+		await answer(env, cookie, change.id, { approve: false });
+		expect(await notes(env)).toEqual(["Shops go on shop.test."]);
+		// Activity can be looked up later, so it does not repeat what may be forgotten by then.
+		const { results } = await env.DB.prepare("SELECT detail FROM events WHERE kind = 'ai'").all<{ detail: string }>();
+		expect(results.map((row) => row.detail)).toEqual(["Remember"]);
+	});
+
+	it("can be turned off, also while a note waits, and the notes stay for the owner to delete", async () => {
+		const ai = fakeAi({ calls: [{ name: "remember", args: { text: "Likes tea." } }] }, { calls: [{ name: "remember", args: { text: "Likes milk." } }] }, { text: "ok" });
+		const { env, cookie } = await setup(ai);
+		await env.DB.prepare("INSERT INTO ai_memories (content, created_at) VALUES ('Has a <b>cat</b>.', 1), ('Has a dog.', 1), ('Has a fish.', 1)").run();
+		const save = (fields: Record<string, string>) => postForm(env, "/settings/ai", cookie, { aiAssistant: "1", aiProvider: "cloudflare", ...fields });
+		const page = async () => await (await request(env, "/settings/ai", cookie)).text();
+		const card = (await turn(env, cookie, "I like tea")).find((event) => event.type === "action")!;
+		expect(toolNames(ai, 0)).toContain("remember");
+		expect(await page()).not.toContain("Memory is off");
+		await save({});
+		expect((await loadSettings(env.DB)).aiMemory).toBe(false);
+		await postForm(env, "/settings", cookie, { defaultDestination: "me@home.test" });
+		expect((await loadSettings(env.DB)).aiMemory).toBe(false);
+		await answer(env, cookie, card.id, { approve: true });
+		expect(await notes(env)).toHaveLength(3);
+		await turn(env, cookie, "I like milk");
+		expect(toolNames(ai, 1)).not.toContain("remember");
+		expect(sentTo(ai, 1)[0]!.content).not.toContain("cat");
+		expect(await page()).toContain("Has a &lt;b&gt;cat&lt;/b&gt;.");
+		expect(await page()).toContain("Memory is off");
+		await postForm(env, "/settings/ai/memory/2/delete", cookie, {});
+		expect(await notes(env)).toEqual(["Has a <b>cat</b>.", "Has a fish."]);
+		await postForm(env, "/settings/ai/memory/clear", cookie, {});
+		expect(await notes(env)).toEqual([]);
+		await save({ aiMemory: "1" });
+		expect((await loadSettings(env.DB)).aiMemory).toBe(true);
+	});
+
+	it("needs a sign-in to delete", async () => {
+		const { env } = await setup(fakeAi());
+		await env.DB.prepare("INSERT INTO ai_memories (content, created_at) VALUES ('A', 1)").run();
+		for (const path of ["clear", "1/delete"]) await postForm(env, `/settings/ai/memory/${path}`, "", {});
+		expect(await notes(env)).toEqual(["A"]);
+	});
+
+	it("has limits, and forgets only what is still as proposed", async () => {
+		const { env } = await setup(fakeAi());
+		const settings = await loadSettings(env.DB);
+		const context = { env, config: await loadConfig(env), settings };
+		const plan = (tool: "remember" | "forget_memories", args: Record<string, unknown>) => propose(env.DB, settings, tool, args);
+		const proposal = async (...args: Parameters<typeof plan>) => {
+			const outcome = await plan(...args);
+			if ("error" in outcome) throw new Error(outcome.error);
+			return outcome.proposal;
+		};
+		const add = await proposal("remember", { text: "A" });
+		expect((await runProposal(context, add)).ok).toBe(true);
+		expect((await runProposal(context, add)).ok).toBe(false);
+		for (const bad of [{}, { text: " \u200b " }, { text: "x".repeat(301) }, { text: "A" }, { text: "B", replaces: 9 }, { text: "B", replaces: "1" }]) expect("error" in (await plan("remember", bad)), JSON.stringify(bad)).toBe(true);
+		for (const ids of [undefined, [], [9], [1, 9], "1"]) expect("error" in (await plan("forget_memories", { ids })), JSON.stringify(ids)).toBe(true);
+		const replace = await proposal("remember", { text: "B", replaces: 1 });
+		const forget = await proposal("forget_memories", { ids: [1] });
+		expect((await runProposal(context, replace)).ok).toBe(true);
+		expect([(await runProposal(context, replace)).ok, (await runProposal(context, forget)).ok]).toEqual([false, false]);
+		expect(await notes(env)).toEqual(["B"]);
+		expect(await runProposal(context, await proposal("forget_memories", { ids: [1, 1] }))).toMatchObject({ ok: true, content: '{"forgotten":[1]}' });
+		await env.DB.batch(Array.from({ length: MAX_MEMORIES - 1 }, (_, i) => env.DB.prepare("INSERT INTO ai_memories (content, created_at) VALUES (?, 1)").bind(`n${i}`)));
+		const [last, tooMany] = [await proposal("remember", { text: "last" }), await proposal("remember", { text: "one too many" })];
+		expect([(await runProposal(context, last)).ok, (await runProposal(context, tooMany)).ok]).toEqual([true, false]);
+		expect(await plan("remember", { text: "more" })).toMatchObject({ error: expect.stringContaining("Replace or forget") });
+		// Number 1 is not given out again.
+		expect((await listMemories(env.DB))[0]!.id).toBeGreaterThan(1);
+	});
+
+	it("cannot be turned on by the assistant", () => expect("error" in settingChanges(DEFAULT_SETTINGS, { aiMemory: false })).toBe(true));
+});
+
 describe("the owner's own instructions", () => {
 	it("go along after the built-in ones, and stay when other settings are saved", async () => {
 		const ai = fakeAi({ text: "a" }, { text: "b" });
 		const { env, cookie } = await setup(ai);
 		await turn(env, cookie, "one");
-		const save = (fields: Record<string, string>) => postForm(env, "/settings/ai", cookie, { aiAssistant: "1", aiProvider: "cloudflare", ...fields });
+		const save = (fields: Record<string, string>) => postForm(env, "/settings/ai", cookie, { aiAssistant: "1", aiMemory: "1", aiProvider: "cloudflare", ...fields });
 		await save({ aiInstructions: "  Answer like a pirate.\r\n</textarea><b>x  " });
 		await save({ aiChatRetentionDays: "9" });
 		await postForm(env, "/settings", cookie, { defaultDestination: "me@home.test" });

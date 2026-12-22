@@ -146,6 +146,8 @@ export type Settings = {
 	aiChatRetentionDays: number;
 	/** The owner's own instructions for the assistant, added to its built-in ones. */
 	aiInstructions: string;
+	/** Whether the assistant uses the notes the owner approved, and may propose new ones (ai/memory.ts). */
+	aiMemory: boolean;
 	/** Domains new aliases can be created on. Every address there must reach this Worker: Email Routing's catch-all, or Mailflare's. */
 	aliasDomains: string[];
 	randomAliasFormat: RandomAliasFormat;
@@ -233,6 +235,7 @@ export const DEFAULT_SETTINGS: Settings = {
 	aiAssistant: false,
 	aiChatRetentionDays: 30,
 	aiInstructions: "",
+	aiMemory: true,
 	aliasDomains: [],
 	randomAliasFormat: "random_words",
 	appSettings: true,
@@ -369,6 +372,7 @@ export function normalizeSettings(raw: Record<string, unknown>): Settings {
 		addyApi: raw.addyApi === true,
 		mcpServer: raw.mcpServer === true,
 		aiAssistant: raw.aiAssistant === true,
+		aiMemory: raw.aiMemory !== false,
 		aiChatRetentionDays: clampInt(raw.aiChatRetentionDays, DEFAULT_SETTINGS.aiChatRetentionDays, 0, 3650),
 		aiInstructions: typeof raw.aiInstructions === "string" ? raw.aiInstructions.replace(/\r\n?/g, "\n").trim().slice(0, MAX_AI_INSTRUCTIONS) : "",
 		aliasDomains,

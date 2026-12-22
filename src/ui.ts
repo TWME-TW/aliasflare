@@ -35,6 +35,7 @@ import {
 import { STORAGE_BACKENDS, type S3Options } from "./storage";
 import { ASSISTANT_SCRIPT } from "./ai/client-script";
 import { MAX_CHAT_SEARCH_LENGTH, MAX_MESSAGE_LENGTH } from "./ai/agent";
+import type { Memory } from "./ai/memory";
 import { AI_EFFORTS, AI_MAX_TOKENS_RANGE, AI_PROVIDERS, AI_TIMEOUT_RANGE, DEFAULT_AI_TIMEOUT, DEFAULT_CLOUDFLARE_MODEL, DEFAULT_GATEWAY, type AiOptions } from "./ai/provider";
 import { APP_SCRIPT, OPENPGP_BROWSER, PASSKEY_SCRIPT } from "./client";
 import { OUTBOUND_PROVIDERS, type OutboundOptions, type OutboundProvider } from "./outbound";
@@ -1307,8 +1308,8 @@ ${SMTP_FROM_POLICIES.map((p) => html`<option value="${p}" ${settings.smtpFromPol
 }
 
 /** What the Cloudflare token needs, as the token form names it, with the scope each one is granted on. */
-export function aiSettingsPage(t: Translate, input: { enabled: boolean; keepDays: number; instructions: string; options: AiOptions; fixed: Set<string>; notice?: Notice }): Html {
-	const { enabled, keepDays, instructions, options, fixed, notice } = input;
+export function aiSettingsPage(t: Translate, input: { enabled: boolean; keepDays: number; instructions: string; memory: boolean; memories: Memory[]; options: AiOptions; fixed: Set<string>; notice?: Notice }): Html {
+	const { enabled, keepDays, instructions, memory, memories, options, fixed, notice } = input;
 	const off = (key: string) => (fixed.has(key) ? "disabled" : "");
 	const fixedNote = (key: string) => (fixed.has(key) ? html`<p class="help">${t("conn.fixed")}</p>` : "");
 	const group = (providers: string, body: Html) => html`<fieldset class="plain" data-ai-for="${providers}"${providers.split(" ").includes(options.provider) ? "" : html` hidden disabled`}>${body}</fieldset>`;
@@ -1358,6 +1359,7 @@ ${AI_EFFORTS.map((effort) => html`<option value="${effort}" ${options.effort ===
 <label for="aiInstructions">${t("ai.instructions")}</label>
 <textarea id="aiInstructions" name="aiInstructions" rows="5" maxlength="${String(MAX_AI_INSTRUCTIONS)}" placeholder="${t("ai.instructionsExample")}">${instructions}</textarea>
 <p class="help">${t("ai.instructionsHelp")}</p>
+${checkbox("aiMemory", memory, t("ai.memory"), t("ai.memoryHelp"))}
 <label for="aiChatRetentionDays">${t("ai.keepDays")}</label>
 <input id="aiChatRetentionDays" name="aiChatRetentionDays" type="number" min="0" max="3650" value="${String(keepDays)}" required />
 <p class="help">${t("ai.keepDaysHelp")}</p>
@@ -1366,6 +1368,19 @@ ${errorBox(t)}
 </form>
 <form method="post" action="/settings/ai/test"><button>${t("ai.test")}</button></form>
 </section>
+${memory || memories.length ? html`<section>
+<h2>${t("ai.memories")}</h2>
+${memory ? "" : html`<p class="notice">${t("ai.memoriesOff")}</p>`}
+${memories.length === 0
+	? html`<p class="muted">${t("ai.memoriesEmpty")}</p>`
+	: html`<div class="table-wrap"><table class="rt"><thead><tr><th>${t("dash.colNote")}</th><th>${t("bl.colAdded")}</th><th></th></tr></thead><tbody>
+${memories.map(
+	({ id, content, created_at }) => html`<tr><td data-label="${t("dash.colNote")}" dir="auto">${content}</td><td data-label="${t("bl.colAdded")}">${timeTag(created_at, t.locale)}</td>
+<td data-label=""><form class="inline" method="post" action="/settings/ai/memory/${String(id)}/delete"><button class="danger" aria-label="${t("bulk.delete")}: ${content}">${t("bulk.delete")}</button></form></td></tr>`,
+)}
+</tbody></table></div>
+${memories.length > 1 ? html`<form method="post" action="/settings/ai/memory/clear" data-confirm="${t("ai.memoryConfirmAll")}"><button class="danger">${t("ai.memoryForgetAll")}</button></form>` : ""}`}
+</section>` : ""}
 </main>`,
 		{ t, nav: true, script: true, current: "/settings/ai", path: "/settings/ai" },
 	);

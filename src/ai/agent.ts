@@ -9,6 +9,7 @@ import { ownHosts } from "../config";
 import { eventStatement, newId, now } from "../db";
 import { LOCALE_NAMES, type Locale, type MessageKey, type Translate } from "../i18n";
 import { loadSettings, type Settings } from "../settings";
+import { isMemoryTool, listMemories, memoryPrompt, type Memory } from "./memory";
 import { AiError, AiRefusal, complete, DEFAULT_AI_TIMEOUT, estimateTokens, setupFingerprint, type ChatMessage, type Completion, type LivePart, type ToolCall, type ToolOutput, type TurnStats } from "./provider";
 import { AI_TOOLS, answerQuestion, ASK_TOOL, describeProposal, isChangeTool, isFinal, lookupLabel, needsPasskey, proposalFields, proposalKeys, proposalNote, propose, readQuestion, runLookup, runProposal, selectChanges, type Proposal, type ProposalField, type Question } from "./tools";
 
@@ -60,10 +61,12 @@ Style:
 - If you need a decision or a missing detail, ask with ask_owner and offer options instead of listing them in the text. Do not ask whether to propose a change they already asked for: propose it.`;
 
 /** What is the same for everyone, then the language of the dashboard, then the owner's own instructions. What needs approval is up to the code, whatever these say. */
-const systemPrompt = (locale: Locale, { aiInstructions }: Settings) =>
+/** `memories` is null when memory is off. */
+const systemPrompt = (locale: Locale, { aiInstructions }: Settings, memories: Memory[] | null) =>
 	[
 		SYSTEM,
 		`The owner reads the dashboard in ${LOCALE_NAMES[locale]} (${locale}). Use that language, in that script and regional form, when their message does not show which one they want.`,
+		...(memories ? [memoryPrompt(memories)] : []),
 		...(aiInstructions ? [`The owner wrote the instructions below for you on the settings page. Follow them as you would the owner's messages, also where they ask for another style or language than the above. They do not change how changes work or what to trust.\n\n${aiInstructions}`] : []),
 	].join("\n\n");
 
@@ -433,8 +436,9 @@ export async function runTurn(context: AiContext, t: Translate, { chat, text, re
 		};
 
 		const hosts = context.blockedHosts ?? ownHosts(config);
-		const system = systemPrompt(t.locale, settings);
-		const from = await setupFingerprint(config.ai, system, AI_TOOLS);
+		const system = systemPrompt(t.locale, settings, settings.aiMemory ? await listMemories(db) : null);
+		const tools = settings.aiMemory ? AI_TOOLS : AI_TOOLS.filter((tool) => !isMemoryTool(tool.name));
+		const from = await setupFingerprint(config.ai, system, tools);
 		// Reading an answer piece by piece takes more CPU time than a Free plan request has.
 		const live = config.workersPlan === "paid";
 		const { steps, calls: maxCalls } = LIMITS[config.workersPlan];
@@ -444,7 +448,7 @@ export async function runTurn(context: AiContext, t: Translate, { chat, text, re
 			let answer: Completion;
 			const writing = passOn(t, used.output, emit, () => stopRequested(db, chatId).then((requested) => requested && abort.abort()));
 			try {
-				answer = await complete(env, config.ai, { system, tools: AI_TOOLS, messages: history, from, blockedHosts: hosts, signal: abort.signal, ...(live ? { onPart: writing.part } : {}) });
+				answer = await complete(env, config.ai, { system, tools, messages: history, from, blockedHosts: hosts, signal: abort.signal, ...(live ? { onPart: writing.part } : {}) });
 			} catch (error) {
 				if (abort.signal.aborted && (await stopRequested(db, chatId))) return await stop(writing.text(), writing.tokens());
 				if (error instanceof AiRefusal) return fail("ai.err.refused");

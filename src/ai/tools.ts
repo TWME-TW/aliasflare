@@ -15,6 +15,7 @@ import { ALIAS_TOOLS, callAliasTool } from "../mcp";
 import { saveSettingKeys, type Settings } from "../settings";
 import { deleteMail, listMail, mailRefs, MAX_MAIL_MOVE, MAX_MAIL_READ, readMail, restoreMail, trashMail, type MailRef } from "./mail";
 import { blockedSenders, overview } from "./overview";
+import { isMemoryProposal, isMemoryTool, MEMORY_TOOLS, proposeMemory, runMemory, type MemoryProposal } from "./memory";
 import { isRuleProposal, proposeRule, RULE_TOOLS, ruleFields, ruleName, ruleNeedsPasskey, rulesForModel, runRule, type RuleProposal } from "./rules";
 import type { ToolSpec } from "./provider";
 import { applyChanges, describeSettings, SETTING_SPECS, settingChanges, showSetting, type SettingChange } from "./settings-spec";
@@ -34,7 +35,7 @@ const LOOKUPS = new Map<string, MessageKey[]>([
 	["get_settings", ["nav.settings"]],
 ]);
 /** What waits for the owner. Reading mail changes nothing, but its text leaves for the AI provider. */
-const CHANGES = ["create_alias", "set_alias_mode", "set_alias_note", "label_aliases", "delete_aliases", "restore_aliases", "forget_aliases", "read_mail", "trash_mail", "restore_mail", "delete_mail", "block_senders", "unblock_senders", "create_rule", "change_rule", "delete_rule", "change_settings"] as const;
+const CHANGES = ["create_alias", "set_alias_mode", "set_alias_note", "label_aliases", "delete_aliases", "restore_aliases", "forget_aliases", "read_mail", "trash_mail", "restore_mail", "delete_mail", "block_senders", "unblock_senders", "create_rule", "change_rule", "delete_rule", "remember", "forget_memories", "change_settings"] as const;
 export type ChangeTool = (typeof CHANGES)[number];
 export const isChangeTool = (name: string): name is ChangeTool => (CHANGES as readonly string[]).includes(name);
 
@@ -156,6 +157,7 @@ export const AI_TOOLS: ToolSpec[] = [
 		parameters: { type: "object", properties: {}, additionalProperties: false },
 	},
 	...RULE_TOOLS,
+	...MEMORY_TOOLS,
 	{
 		name: "list_blocklist",
 		description: "Senders whose mail to every alias is blocked: addresses and whole domains, newest first, with how many messages each stopped.",
@@ -290,6 +292,7 @@ export type Proposal =
 	| { tool: "read_mail" | "trash_mail" | "restore_mail" | "delete_mail"; messages: MailRef[] }
 	| { tool: "block_senders" | "unblock_senders"; senders: BlockEntry[] }
 	| RuleProposal
+	| MemoryProposal
 	| { tool: "change_settings"; changes: SettingChange[] };
 
 /** Checks a change the model asks for and turns it into a proposal, or says what is wrong with it. `hosts` are this deployment's own. */
@@ -300,6 +303,7 @@ export async function propose(db: D1Database, settings: Settings, tool: ChangeTo
 		const outcome = settingChanges(settings, values as Json);
 		return "error" in outcome ? outcome : { proposal: { tool, changes: outcome.changes } };
 	}
+	if (isMemoryTool(tool)) return proposeMemory(db, settings.aiMemory, tool, args);
 	if (tool === "create_rule" || tool === "change_rule" || tool === "delete_rule") return proposeRule(db, settings, tool, args, hosts);
 	if (tool === "block_senders" || tool === "unblock_senders") return proposeSenders(db, tool, args.senders);
 	if (tool === "read_mail" || tool === "trash_mail" || tool === "restore_mail" || tool === "delete_mail") {
@@ -417,6 +421,10 @@ function rawFields(t: Translate, proposal: Proposal): ProposalField[] {
 		case "restore_aliases":
 		case "forget_aliases":
 			return proposal.aliases.map(({ address, note }) => ({ key: address, label: note ? `${t("dash.colAlias")} · ${note.slice(0, 100)}` : t("dash.colAlias"), to: address }));
+		case "remember":
+			return [{ label: t("dash.colNote"), to: proposal.text, ...(proposal.replaces ? { from: proposal.replaces.text } : {}) }];
+		case "forget_memories":
+			return proposal.memories.map(({ id, text }) => ({ key: String(id), label: t("dash.colNote"), to: text }));
 		case "change_settings":
 			return proposal.changes.map(({ key, before, after }) => ({ key, label: t(SETTING_SPECS[key].label), from: showSetting(t, key, before), to: showSetting(t, key, after), ...(SETTING_SPECS[key].sensitive ? { sensitive: true } : {}) }));
 	}
@@ -437,7 +445,7 @@ export const proposalNote = (t: Translate, proposal: Proposal): string | undefin
 
 /** The parts of a proposal that the owner can leave out: settings, aliases, messages or senders. */
 export const proposalKeys = (proposal: Proposal): string[] =>
-	"changes" in proposal ? proposal.changes.map((change) => change.key) : "aliases" in proposal ? proposal.aliases.map((alias) => alias.address) : "messages" in proposal ? proposal.messages.map((message) => message.id) : "senders" in proposal ? proposal.senders.map((sender) => sender.value) : [];
+	"changes" in proposal ? proposal.changes.map((change) => change.key) : "aliases" in proposal ? proposal.aliases.map((alias) => alias.address) : "messages" in proposal ? proposal.messages.map((message) => message.id) : "senders" in proposal ? proposal.senders.map((sender) => sender.value) : "memories" in proposal ? proposal.memories.map((memory) => String(memory.id)) : [];
 
 /** Keeps only the parts the owner ticked. Other proposals are approved as a whole. */
 export function selectChanges(proposal: Proposal, keys: unknown): Proposal | null {
@@ -448,6 +456,7 @@ export function selectChanges(proposal: Proposal, keys: unknown): Proposal | nul
 	if ("aliases" in proposal) return { ...proposal, aliases: proposal.aliases.filter((alias) => keys.includes(alias.address)) };
 	if ("messages" in proposal) return { ...proposal, messages: proposal.messages.filter((message) => keys.includes(message.id)) };
 	if ("senders" in proposal) return { ...proposal, senders: proposal.senders.filter((sender) => keys.includes(sender.value)) };
+	if ("memories" in proposal) return { ...proposal, memories: proposal.memories.filter((memory) => keys.includes(String(memory.id))) };
 	return "changes" in proposal ? { ...proposal, changes: proposal.changes.filter((change) => keys.includes(change.key)) } : proposal;
 }
 
@@ -510,6 +519,10 @@ export async function runProposal({ env, config, settings }: { env: Env; config:
 		if ("stale" in outcome) return stale;
 		if ("problem" in outcome) return { ok: false, content: `Not done: ${translator("en")(outcome.problem.key, outcome.problem.params)}`, message: outcome.problem };
 		return { ok: true, content: JSON.stringify(outcome.done) };
+	}
+	if (isMemoryProposal(proposal)) {
+		const outcome = await runMemory(db, settings.aiMemory, proposal);
+		return outcome ? { ok: true, content: JSON.stringify(outcome.done), ...(outcome.did ? { did: outcome.did } : {}) } : stale;
 	}
 	const partly = (done: number, count: number): { message?: Note } => (done < count ? { message: { key: "ai.err.partly", params: { done: String(done), count: String(count) } } } : {});
 	if ("aliases" in proposal) {
@@ -575,6 +588,8 @@ export function describeProposal(proposal: Proposal): { alias: string | null; de
 	const t = translator("en");
 	if (proposal.tool === "forget_aliases" || proposal.tool === "delete_mail") return [{ alias: null, detail: `${t(`ai.act.${proposal.tool}`)}: ${proposalKeys(proposal).length}` }];
 	if ("messages" in proposal) return proposal.messages.map(({ alias, from, to, folder, subject }) => ({ alias, detail: visible(`${t(`ai.act.${proposal.tool}`)}. ${folder === "Sent" ? `To: ${to}` : `From: ${from}`}; ${subject.slice(0, 200)}`) }));
+	// Without the text: what is forgotten should not live on here.
+	if (isMemoryProposal(proposal)) return [{ alias: null, detail: proposal.tool === "remember" ? t("ai.act.remember") : `${t("ai.act.forget_memories")}: ${proposal.memories.length}` }];
 	// Only its name: the assistant can read Activity, and a webhook's address is not for it.
 	if (isRuleProposal(proposal)) return [{ alias: null, detail: visible(`${t(`ai.act.${proposal.tool}`)}: ${ruleName(proposal)}`) }];
 	if ("aliases" in proposal) return proposal.aliases.map(({ address }) => ({ alias: address, detail: `${t(`ai.act.${proposal.tool}`)}${proposal.tool === "label_aliases" ? `. ${proposal.add ? "+" : "−"} ${visible(proposal.label)}` : ""}` }));
