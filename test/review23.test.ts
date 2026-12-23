@@ -25,7 +25,7 @@ beforeEach(async () => {
 	await change({ aliasDomains: ["a.test"], defaultDestination: "me@home.test", mailboxEnabled: true, imapEnabled: true, pop3Enabled: true, pop3DeleteAction: "expunge" });
 	await db.prepare("INSERT INTO aliases (address, num_id, uid, note, forward_mode, forward_enabled, created_at, updated_at) VALUES ('shop@a.test', 1, 'u1', 'Über uns', 'all', 1, 1, 1)").run();
 });
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => (vi.useRealTimers(), vi.restoreAllMocks()));
 
 describe("a stored message that cannot be read", () => {
 	const add = (id: string, kind: string, uid: number) =>
@@ -53,14 +53,14 @@ describe("a stored message that cannot be read", () => {
 		for (const path of ["/pop3/messages/m4/raw", "/imap/messages/m4/raw"]) expect(await read(path)).toMatchObject({ status: 200, text: expect.stringContaining("first line") });
 	});
 
-	function connect(imapRaw: (id: string) => Promise<Buffer>) {
+	function connect(imapRaw: (id: string) => Promise<Buffer>, count = 3) {
 		let out = "";
-		const messages = [1, 2, 3].map((uid) => ({ id: `m${uid}`, uid, flags: [], size: 10, createdAt: 1, subject: "Hi", from: "a@x.test", to: "shop@a.test" }));
+		const messages = Array.from({ length: count }, (_, i) => i + 1).map((uid) => ({ id: `m${uid}`, uid, flags: [], size: 10, createdAt: 1, subject: "Hi", from: "a@x.test", to: "shop@a.test" }));
 		const gateway = {
 			status: async () => ({ ok: true, username: "u", mailboxEnabled: true, protocols: { imap: true, pop3: true, smtp: true } }),
-			imapFolders: async () => [{ name: "INBOX", specialUse: null, exists: 3, unseen: 0, uidvalidity: 1, uidnext: 4 }],
-			imapFolderState: async () => ({ uidnext: 4 }),
-			imapMessages: async (_: unknown, folder: string, since = 0) => ({ folder, uidvalidity: 1, uidnext: 4, messages: messages.filter((item) => item.uid > since) }),
+			imapFolders: async () => [{ name: "INBOX", specialUse: null, exists: count, unseen: 0, uidvalidity: 1, uidnext: count + 1 }],
+			imapFolderState: async () => ({ uidnext: count + 1 }),
+			imapMessages: async (_: unknown, folder: string, since = 0) => ({ folder, uidvalidity: 1, uidnext: count + 1, messages: messages.filter((item) => item.uid > since) }),
 			imapRaw: async (_: unknown, id: string) => imapRaw(id),
 		} as unknown as MailGatewayClient;
 		const socket = new Duplex({
@@ -91,7 +91,25 @@ describe("a stored message that cannot be read", () => {
 		expect(out).not.toContain("* 2 FETCH");
 		expect(out).toMatch(/c NO 1 of the messages cannot be read right now\r\n$/);
 		expect(await say("d SEARCH HEADER Message-ID <m1@x>")).toContain("* SEARCH 1\r\n");
+		// It could be the one that cannot be read.
+		expect(await say("d SEARCH HEADER Message-ID <m9@x>")).toMatch(/^d NO 1 of the messages cannot be read right now\r\n$/);
 		expect(await say("e FETCH 1 BODY.PEEK[]")).toContain("e OK FETCH completed");
+	});
+
+	it("does not wait for one after another when no store answers", async () => {
+		vi.useFakeTimers({ toFake: ["Date"] });
+		const asked: string[] = [];
+		const say = connect(async (id) => {
+			asked.push(id);
+			// As long as a store may take.
+			vi.setSystemTime(Date.now() + 15_000);
+			throw new GatewayError(503, "Gateway HTTP 503");
+		}, 40);
+		await say("a LOGIN u p", "b EXAMINE INBOX");
+		expect(await say("c FETCH 1:* BODY.PEEK[]")).toMatch(/^c NO /);
+		expect(asked).toHaveLength(5);
+		expect(await say("d SEARCH HEADER Message-ID <m1@x>")).toMatch(/^d NO /);
+		expect(asked).toHaveLength(10);
 	});
 
 	it("ends a FETCH when the Worker fails in another way", async () => {

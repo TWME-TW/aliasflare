@@ -13,9 +13,6 @@ import { drained, loginDeadline, loginLimiter, MAX_LOGIN_FAILURES, MAX_PREAUTH_B
 
 export { matchSequenceSet };
 
-/** The Worker has the message, but its store does not give it out right now. */
-const isUnreadable = (error: unknown) => error instanceof GatewayError && error.status === 503;
-
 export type BridgeTlsOptions = {
 	cert: Buffer;
 	key: Buffer;
@@ -46,6 +43,8 @@ const IDLE_FULL_CHECK_EVERY = 10;
 /** The Worker allows a number of requests a minute for each password: a long FETCH waits its turn. */
 const RATE_LIMIT_WAIT_MS = 10_000;
 const RATE_LIMIT_TRIES = 7;
+/** How long one command goes on past messages whose store does not give them out. */
+const MAX_LOST_MS = 60_000;
 /** How long a connection may be silent after it logged in (RFC 3501 5.4: at least 30 minutes; IDLE clients re-issue within 29). */
 const AUTHENTICATED_TIMEOUT_MS = 31 * 60_000;
 
@@ -313,21 +312,38 @@ export function attachImapSession(socket: Duplex, opts: ImapServerOptions, initi
 	};
 
 	/**
+	 * Reads one message of several. Null when the Worker has it, but its store does not give it out right now: it
+	 * must not keep the others from the app. Asking can take as long as the store may, though, so `lost` adds up
+	 * the time, and when no store answers the command ends instead of going through the whole folder.
+	 */
+	const readOne = async (as: GatewayCredentials, id: string, headersOnly: boolean, inPieces: boolean, lost: { messages: number; ms: number }): Promise<Buffer | null> => {
+		const asked = Date.now();
+		try {
+			return await readRaw(as, id, headersOnly, inPieces);
+		} catch (error) {
+			lost.messages += 1;
+			lost.ms += Date.now() - asked;
+			if (!(error instanceof GatewayError) || error.status !== 503 || lost.ms > MAX_LOST_MS) throw error;
+			return null;
+		}
+	};
+
+	/**
 	 * Which message has this Message-ID. Mail apps ask right after they saved a draft or a sent message, to
 	 * learn its UID, and some save it again when they get no answer. So the newest are looked at first.
 	 */
 	const findMessageId = async (as: GatewayCredentials, wanted: string): Promise<string | null> => {
 		const newest = cachedMessages.slice(-MESSAGE_ID_LOOKUPS).reverse();
+		const lost = { messages: 0, ms: 0 };
 		for (const msg of newest) {
 			if (closing || activeSocket.destroyed) return null;
-			const raw = await readRaw(as, msg.id, true, false).catch((error) => {
-				if (!isUnreadable(error)) throw error;
-				return null;
-			});
+			const raw = await readOne(as, msg.id, true, false, lost);
 			if (!raw) continue;
 			const [, value] = bodyItem(MESSAGE_ID_HEADER, raw);
 			if (value.toString("latin1").toLowerCase().includes(wanted)) return msg.id;
 		}
+		// It may be one of these. "Not there" would have some apps save the message again.
+		if (lost.messages) throw new GatewayError(503, `${lost.messages} of the messages cannot be read right now`);
 		if (newest.length < cachedMessages.length) throw new SearchError(`Not among the newest ${MESSAGE_ID_LOOKUPS} messages, and older ones are not looked through`);
 		return null;
 	};
@@ -630,23 +646,14 @@ export function attachImapSession(socket: Duplex, opts: ImapServerOptions, initi
 				const partial = items.bodies.some((item) => item.partial);
 
 				const as = creds;
-				let unreadable = 0;
+				const lost = { messages: 0, ms: 0 };
 				for (const msg of matchSequenceSet(setStr, cachedMessages, isUid)) {
 					// Nobody is left to read the rest, and each message is a request to the Worker.
 					if (closing || activeSocket.destroyed) return;
 					const parts: string[] = [];
 					if (isUid || items.uid) parts.push(`UID ${msg.uid}`);
-					let raw: Buffer | null = null;
-					if (items.bodies.length) {
-						try {
-							raw = await readRaw(creds, msg.id, headersOnly, partial);
-						} catch (error) {
-							if (!isUnreadable(error)) throw error;
-							// One message whose store does not answer must not keep the others from the app.
-							unreadable += 1;
-							continue;
-						}
-					}
+					const raw = items.bodies.length ? await readOne(creds, msg.id, headersOnly, partial, lost) : null;
+					if (items.bodies.length && !raw) continue;
 					if (closing) return;
 					if (raw && !readOnly && items.bodies.some((item) => item.marksSeen) && !msg.flags.includes("\\Seen")) {
 						msg.flags = await patiently(() => opts.gateway.imapFlags(as, msg.id, { add: ["\\Seen"] }));
@@ -670,7 +677,7 @@ export function attachImapSession(socket: Duplex, opts: ImapServerOptions, initi
 					write(")\r\n");
 					await drained(activeSocket);
 				}
-				write(unreadable ? `${tag} NO ${unreadable} of the messages cannot be read right now\r\n` : `${tag} OK FETCH completed\r\n`);
+				write(lost.messages ? `${tag} NO ${lost.messages} of the messages cannot be read right now\r\n` : `${tag} OK FETCH completed\r\n`);
 				return;
 			}
 
