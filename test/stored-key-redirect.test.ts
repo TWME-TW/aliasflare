@@ -95,12 +95,12 @@ describe("stored keys on the Connection page", () => {
 		expect(await save({ ...unchanged, workersPlan: "free", publicUrl: "https://links.example.com" }, false)).toBe("notice.connectionSaved");
 	});
 
-	it("asks in the browser once a key is stored, and not during the first setup", async () => {
+	it("asks in the browser once a key is stored, and before that only for a new S3 address", async () => {
 		const html = async () => (await app.fetch(new Request(`${ORIGIN}/connection`, { headers: { cookie: await signIn(db) } }), env)).text();
 		const withKeys = await html();
 		expect(withKeys).toMatch(/<form method="post" action="\/connection" class="sections" data-reauth>/);
 		expect(withKeys).toContain("/assets/passkey.js");
 		await saveConfig(db, { mailflareApiKey: "", outboundApiKey: "" });
-		expect(await html()).toContain('<form method="post" action="/connection" class="sections">');
+		expect(await html()).toContain('<form method="post" action="/connection" class="sections" data-reauth="mailboxS3Endpoint mailboxS3Bucket">');
 	});
 });

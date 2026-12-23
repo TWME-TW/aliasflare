@@ -10,6 +10,15 @@ updates:
     groups:
       npm:
         patterns: ["*"]
+  # The IMAP / POP3 / SMTP Bridge has its own package.json.
+  - package-ecosystem: npm
+    directory: /bridge
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    groups:
+      bridge:
+        patterns: ["*"]
   - package-ecosystem: github-actions
     directory: /
     schedule:

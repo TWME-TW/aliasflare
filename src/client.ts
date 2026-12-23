@@ -106,6 +106,12 @@ export const PASSKEY_SCRIPT = `
     form.addEventListener("submit", async (event) => {
       // The page script asked first (data-confirm) and the answer was no.
       if (event.defaultPrevented || !form.reportValidity()) return;
+      // data-reauth="a b" asks only when one of these fields got a new value.
+      const fields = form.dataset.reauth ? form.dataset.reauth.split(" ") : [];
+      if (fields.length && !fields.some((name) => {
+        const field = form.elements[name];
+        return field && field.value.trim() && field.value !== field.defaultValue;
+      })) return;
       event.preventDefault();
       show(form, "");
       const button = form.querySelector("button");

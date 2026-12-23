@@ -26,6 +26,21 @@ if (!workerUrl) {
 	console.error("ALIASFLARE_URL is required (e.g. https://alias.example.com)");
 	process.exit(1);
 }
+// Every login sends the user's app password to this URL, so plain http is only allowed to this
+// machine or with an explicit opt-in (for example a private network you trust).
+{
+	let parsed: URL | null = null;
+	try {
+		parsed = new URL(workerUrl);
+	} catch {
+		parsed = null;
+	}
+	const loopback = parsed ? ["localhost", "127.0.0.1", "[::1]"].includes(parsed.hostname) : false;
+	if (!parsed || (parsed.protocol !== "https:" && !(parsed.protocol === "http:" && (loopback || envBool("ALLOW_INSECURE_ALIASFLARE_URL", false))))) {
+		console.error("ALIASFLARE_URL must be an https URL (http is allowed only for localhost, or with ALLOW_INSECURE_ALIASFLARE_URL=true)");
+		process.exit(1);
+	}
+}
 
 const bindHost = process.env.BIND_HOST?.trim() || "127.0.0.1";
 const allowPlaintextAuth = envBool("ALLOW_PLAINTEXT_AUTH", false);
@@ -34,6 +49,10 @@ const enablePop3 = envBool("ENABLE_POP3", false);
 const enableSmtp = envBool("ENABLE_SMTP", true);
 const rawIdlePoll = Number.parseInt(process.env.IMAP_IDLE_POLL_MS ?? "", 10);
 const idlePollMs = Number.isInteger(rawIdlePoll) && rawIdlePoll >= 15_000 ? rawIdlePoll : 60_000;
+const rawMaxConnections = Number.parseInt(process.env.MAX_CONNECTIONS ?? "", 10);
+// Per listener. Each connection holds buffers of up to about 10 MB, so an open cap lets anyone who
+// can reach the port exhaust memory and file descriptors.
+const maxConnections = Number.isInteger(rawMaxConnections) && rawMaxConnections > 0 ? rawMaxConnections : 200;
 
 let tlsOptions: BridgeTlsOptions | undefined;
 const certFile = process.env.TLS_CERT_FILE?.trim();
@@ -53,6 +72,7 @@ const gateway = new MailGatewayClient(workerUrl);
 const servers: net.Server[] = [];
 
 function start(name: string, server: net.Server, port: number) {
+	server.maxConnections = maxConnections;
 	server.listen(port, bindHost, () => {
 		console.log(`[aliasflare-bridge] ${name} listening on ${bindHost}:${port}`);
 	});
