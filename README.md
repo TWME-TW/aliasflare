@@ -323,6 +323,10 @@ Found a vulnerability? Please report it privately as described in [SECURITY.md](
 - Mail that is skipped (blocked, forwarding off) is dropped, since Email Routing keeps no copy. With Mailflare, it stays in Mailflare.
 - Through the apps, PGP, labels, usernames and account settings are not available.
 
+## Demo site
+
+`npm run demo` saves the dashboard's pages, made by the real code from made-up data, as plain files in `demo/dist`. There is no server behind them: visitors can look around in every language, and whatever they try to change only says that this is a demo. The **Demo** workflow publishes them with GitHub Pages after a change on `main`, once Pages is turned on for the repository (Settings → Pages → Source: GitHub Actions).
+
 ## Development
 
 ```bash

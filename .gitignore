@@ -9,3 +9,5 @@ wrangler.local.jsonc
 .dry/
 *.log
 public/vendor/
+demo/dist/
+demo/.build/
