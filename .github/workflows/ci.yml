@@ -5,19 +5,42 @@ on:
   pull_request:
 permissions:
   contents: read
+# A new push to a pull request ends the run for its commit before. Every commit on main is checked.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: true
 jobs:
   check:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       # Actions are pinned to full commit SHAs, so a moved tag cannot change what runs here.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          # A pull request is checked out merged into its base: the commit before is the base.
+          fetch-depth: 2
+      # The check is required, so it has to run and pass; there is nothing to test in texts and pictures.
+      # Without rename detection, a file moved into docs/ counts as removed where it was.
+      - id: changes
+        if: github.event_name == 'pull_request'
+        run: |
+          files=$(git diff --no-renames --name-only HEAD^1 HEAD)
+          echo "$files"
+          if [ -n "$files" ] && ! grep -qvE '^(README\.md|SECURITY\.md|LICENSE|bridge/README\.md|docs/.+)$' <<<"$files"; then
+            echo "docs_only=true" >> "$GITHUB_OUTPUT"
+          fi
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        if: steps.changes.outputs.docs_only != 'true'
         with:
           node-version: 24
           cache: npm
-      - run: npm ci
+      # Install scripts of packages do not run: nothing here needs them.
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+        if: steps.changes.outputs.docs_only != 'true'
       - run: npm run typecheck
+        if: steps.changes.outputs.docs_only != 'true'
       - run: npx tsc -p bridge/tsconfig.json --noEmit
+        if: steps.changes.outputs.docs_only != 'true'
       - run: npm test
+        if: steps.changes.outputs.docs_only != 'true'

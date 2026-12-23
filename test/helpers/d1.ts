@@ -5,14 +5,31 @@ import { DatabaseSync } from "node:sqlite";
 
 type Value = string | number | bigint | null | Uint8Array;
 
+/** The database after the real migrations, made once for each test file: running them takes longer than most tests do. */
+let migrated: Uint8Array | undefined;
+let migrations: string[] | undefined;
+
+/** A new database of its own with every migration applied. */
+function migratedDb(): DatabaseSync {
+	const sqlite = new DatabaseSync(":memory:");
+	if (migrated) {
+		sqlite.deserialize(migrated);
+		return sqlite;
+	}
+	const dir = join(__dirname, "..", "..", "migrations");
+	migrations ??= readdirSync(dir).filter((name) => name.endsWith(".sql")).sort().map((file) => readFileSync(join(dir, file), "utf8"));
+	for (const sql of migrations) sqlite.exec(sql);
+	// Node versions without serialize() run the migrations every time.
+	if (typeof sqlite.serialize === "function" && typeof sqlite.deserialize === "function") migrated = sqlite.serialize();
+	return sqlite;
+}
+
 /**
  * A D1Database backed by Node's built-in SQLite, with the real migrations applied, so
  * route tests run the same SQL the Worker does.
  */
 export function testDb(): D1Database {
-	const sqlite = new DatabaseSync(":memory:");
-	const dir = join(__dirname, "..", "..", "migrations");
-	for (const file of readdirSync(dir).filter((name) => name.endsWith(".sql")).sort()) sqlite.exec(readFileSync(join(dir, file), "utf8"));
+	const sqlite = migratedDb();
 
 	const statement = (sql: string, params: Value[] = []) => {
 		const run = () => {

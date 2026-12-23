@@ -1,5 +1,5 @@
 import { PassThrough, Duplex } from "node:stream";
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { app } from "../src/index";
 import { createMailPassword, deleteMailPassword, listMailPasswords } from "../src/mail-passwords";
 import { storeMailboxMessage } from "../src/mailbox";
@@ -54,14 +54,9 @@ async function runTranscript(
 		client.on("end", () => resolve(output));
 	});
 	attach(server);
-	for (const cmd of commands) {
-		await new Promise((r) => setTimeout(r, 25));
-		client.write(`${cmd}\r\n`);
-	}
-	return Promise.race([
-		done,
-		new Promise<string>((resolve) => setTimeout(() => resolve(output), 2000)),
-	]);
+	// The session answers one after another, however fast they come, and ends with LOGOUT or QUIT.
+	for (const cmd of commands) client.write(`${cmd}\r\n`);
+	return done;
 }
 
 describe("Mail Gateway API (/mail-api/v1) and IMAP / POP3 / SMTP Bridge", () => {
@@ -555,8 +550,7 @@ describe("Mail Gateway API (/mail-api/v1) and IMAP / POP3 / SMTP Bridge", () => 
 		client.on("data", (chunk: Buffer) => (flood += chunk.toString("utf8")));
 		attachSmtpSession(server, { gateway }, true);
 		client.write("A".repeat(70 * 1024));
-		await new Promise((r) => setTimeout(r, 50));
-		expect(server.destroyed).toBe(true);
+		await vi.waitFor(() => expect(server.destroyed).toBe(true), { interval: 1 });
 		expect(flood).not.toContain("530");
 
 		const message = "From: u@a.test\r\nSubject: Literal plus\r\n\r\nHello\r\n";

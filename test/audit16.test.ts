@@ -539,10 +539,9 @@ describe("Audit 16: Security fixes & Cloudflare efficiency optimizations", () =>
 
 			attachImapSession(server, { gateway: fakeGateway, allowPlaintextAuth: true }, false);
 			for (const cmd of ["A1 LOGIN u p", "A2 SELECT INBOX", "A3 NOOP", "A4 LOGOUT"]) {
-				await new Promise((r) => setTimeout(r, 20));
 				c2s.write(`${cmd}\r\n`);
 			}
-			await Promise.race([ended, new Promise((r) => setTimeout(r, 1000))]);
+			await ended;
 			expect(out).toContain("A3 OK NOOP completed");
 			// SELECT and NOOP each fetch the list (flags may have changed with the same count); only
 			// the IDLE timer uses the lighter imapFolders() check.

@@ -15,6 +15,7 @@ import { createRule, listRules, type RuleInput } from "../src/rules";
 import { loadSettings, saveSettings, type Settings } from "../src/settings";
 import { testDb } from "./helpers/d1";
 import { signIn, TEST_SECRET } from "./helpers/session";
+import { quiet } from "./helpers/quiet";
 
 /** Regressions for the twenty-second security review. */
 const ORIGIN = "https://alias.test";
@@ -250,7 +251,7 @@ describe("the bridge", () => {
 			async say(...lines: string[]) {
 				const from = out.length;
 				socket.push(lines.map((line) => `${line}\r\n`).join(""));
-				await new Promise((resolve) => setTimeout(resolve, 15));
+				await quiet(() => out.length);
 				return out.slice(from);
 			},
 		};

@@ -28,6 +28,7 @@ import { transformForward } from "../src/transform";
 import { sameSenderSite, siteOf } from "../src/unsubscribe";
 import { testDb } from "./helpers/d1";
 import { signIn, TEST_SECRET } from "./helpers/session";
+import { quiet } from "./helpers/quiet";
 
 const ORIGIN = "https://alias.test";
 
@@ -59,8 +60,6 @@ function createPair(): { server: Duplex; send: (text: string) => void; output: (
 	s2c.on("data", (d) => (out += d.toString("utf8")));
 	return { server, send: (text: string) => c2s.write(text), output: () => out };
 }
-
-const settle = (ms = 60) => new Promise((resolve) => setTimeout(resolve, ms));
 
 describe("AI assistant passkey step-up coverage", () => {
 	const baseRule = (actions: RuleInput["actions"]): RuleInput => ({
@@ -542,13 +541,13 @@ describe("Bridge protocol injection, IMAP literal cutoff/SELECT reset, and raw b
 		const s1 = createPair();
 		attachImapSession(s1.server, { gateway: gw, allowPlaintextAuth: true }, false);
 		s1.send("bad(tag CAPABILITY\r\n");
-		await settle();
+		await quiet(() => s1.output().length);
 		expect(s1.output()).toContain("* BAD Invalid command tag");
 
 		const s2 = createPair();
 		attachImapSession(s2.server, { gateway: gw, allowPlaintextAuth: true }, false);
 		s2.send("a1 LOGIN u afm_secret\r\na2 SELECT INBOX\r\na3 SELECT Broken\r\na4 EXPUNGE\r\n");
-		await settle();
+		await quiet(() => s2.output().length);
 		const out2 = s2.output();
 		expect(out2).not.toMatch(/^\* BYE injected/m);
 		// After failed SELECT Broken, mailbox must be deselected so EXPUNGE is rejected.
@@ -558,7 +557,7 @@ describe("Bridge protocol injection, IMAP literal cutoff/SELECT reset, and raw b
 		const s3 = createPair();
 		attachImapSession(s3.server, { gateway: gw, allowPlaintextAuth: true }, false);
 		s3.send(`a1 APPEND INBOX {${"9".repeat(400)}+}\r\n`);
-		await settle();
+		await quiet(() => s3.output().length);
 		expect(s3.output()).toContain("* BYE Literal too large");
 		expect(s3.server.destroyed).toBe(true);
 	});
@@ -577,13 +576,13 @@ describe("Bridge protocol injection, IMAP literal cutoff/SELECT reset, and raw b
 		const pop = createPair();
 		attachPop3Session(pop.server, { gateway: gw, allowPlaintextAuth: true }, false);
 		pop.send("USER u\r\nPASS p\r\n");
-		await settle();
+		await quiet(() => pop.output().length);
 		expect(pop.output()).not.toContain("\r\n+OK forged");
 
 		const smtp = createPair();
 		attachSmtpSession(smtp.server, { gateway: gw, allowPlaintextAuth: true }, false);
 		smtp.send(`EHLO client\r\nAUTH PLAIN ${btoa("\0u\0p")}\r\nMAIL FROM:<a@a.test>\r\nRCPT TO:<b@b.test>\r\nDATA\r\nSubject: hi\r\n\r\nbody\r\n.\r\n`);
-		await settle();
+		await quiet(() => smtp.output().length);
 		expect(smtp.output()).not.toContain("\r\n250 forged");
 	});
 
@@ -665,7 +664,7 @@ describe("follow-up of the review", () => {
 		const pair = createPair();
 		attachImapSession(pair.server, { gateway: {} as MailGatewayClient, allowPlaintextAuth: true }, false);
 		pair.send("A/1:x CAPABILITY\r\n");
-		await settle();
+		await quiet(() => pair.output().length);
 		expect(pair.output()).toContain("A/1:x OK CAPABILITY completed");
 	});
 
