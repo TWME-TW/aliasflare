@@ -89,6 +89,7 @@ const NARROW_PAGE = `	.topbar { padding:8px 14px; min-height:56px; }
 	table.rt.activity tr { grid-template-columns:5.25rem minmax(0,1fr) auto; align-items:center; gap:4px 8px; padding:8px 12px; }
 	table.rt.activity td.a-what { grid-row:1; grid-column:1; font-weight:500; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 	table.rt.activity td.a-alias { grid-row:1; grid-column:2; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+	table.rt.activity td.a-alias code { display:inline; max-width:none; }
 	table.rt.activity td.a-when { grid-row:1; grid-column:3; color:var(--muted); font-size:12px; white-space:nowrap; }
 	table.rt.activity td.a-status { grid-row:2; grid-column:1; }
 	table.rt.activity td.a-detail { grid-row:2; grid-column:2 / -1; font-size:13px; white-space:normal; overflow-wrap:anywhere; }
@@ -279,6 +280,10 @@ details { margin-top:16px; } summary { cursor:pointer; color:var(--primary); fon
 .compose textarea { min-height:max(240px, 45vh); }
 @media (max-width: 720px) { .compose { grid-template-columns:minmax(0, 1fr); } }
 .mb-pre { white-space:pre-wrap; overflow-wrap:anywhere; }
+/* Activity: a long detail (a URL, say) breaks, so that it does not take the room of the time and the alias. */
+table.activity td.a-when, table.activity td.a-what, table.activity th { white-space:nowrap; }
+table.activity td.a-alias code { display:inline-block; max-width:min(22rem, 24vw); word-break:normal; overflow-wrap:break-word; }
+table.activity td.a-detail { overflow-wrap:anywhere; }
 /* Mailbox list: fixed column widths keep long unbroken URLs in subjects or snippets from stretching the table. */
 table.mailbox { table-layout:fixed; width:100%; }
 table.mailbox th.mb-from { width:16%; }
