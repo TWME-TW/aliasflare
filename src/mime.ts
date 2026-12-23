@@ -320,7 +320,7 @@ function withProtectedHeaders(lines: string[]): string[] {
 	let last = start;
 	while (last + 1 < lines.length && /^[ \t]/.test(lines[last + 1]!)) last++;
 	if (/;\s*protected-headers\s*=/i.test(lines.slice(start, last + 1).join(" "))) return lines;
-	return lines.map((line, index) => (index === last ? `${line.replace(/;?\s*$/, "")}; protected-headers="v1"` : line));
+	return lines.map((line, index) => (index === last ? `${line.trimEnd().replace(/;$/, "")}; protected-headers="v1"` : line));
 }
 
 /** The whole PGP/MIME message (RFC 3156) around an armored OpenPGP message. */

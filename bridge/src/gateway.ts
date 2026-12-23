@@ -102,6 +102,14 @@ export class GatewayError extends Error {
 	}
 }
 
+/** Most requests are answered from the database. */
+const REQUEST_TIMEOUT_MS = 25_000;
+/**
+ * A message goes to one recipient after another, or to other storage. Given up on too early it goes out all the
+ * same, and the mail app, told that it failed, sends it once more.
+ */
+const SEND_TIMEOUT_MS = 5 * 60_000;
+
 const notFound = (error: unknown) => error instanceof GatewayError && error.status === 404;
 
 /** One request for many messages, or one for each where the Worker is from before it had that route. */
@@ -137,7 +145,7 @@ export class MailGatewayClient {
 		return `Basic ${token}`;
 	}
 
-	private async requestJson<T>(creds: GatewayCredentials, path: string, init: RequestInit = {}): Promise<T> {
+	private async requestJson<T>(creds: GatewayCredentials, path: string, init: RequestInit = {}, timeoutMs = REQUEST_TIMEOUT_MS): Promise<T> {
 		const hasCustomContentType =
 			init.headers instanceof Headers
 				? init.headers.has("Content-Type")
@@ -153,7 +161,7 @@ export class MailGatewayClient {
 				...(init.body && !hasCustomContentType ? { "Content-Type": "application/json" } : {}),
 				...(init.headers ?? {}),
 			},
-			signal: AbortSignal.timeout(25_000),
+			signal: AbortSignal.timeout(timeoutMs),
 		});
 		const buf = await readResponseBounded(res, MAX_GATEWAY_JSON_BYTES);
 		if (!res.ok) {
@@ -280,14 +288,8 @@ export class MailGatewayClient {
 			.map((f) => f.replace(/[^\x21-\x7e]+/g, ""))
 			.filter(Boolean)
 			.slice(0, 32);
-		return this.requestJson(creds, `/imap/folders/${encodeURIComponent(folder)}/append`, {
-			method: "POST",
-			headers: {
-				"Content-Type": "message/rfc822",
-				...(safeFlags.length ? { "X-Mail-Flags": safeFlags.join(" ") } : {}),
-			},
-			body: new Uint8Array(raw),
-		});
+		const headers = { "Content-Type": "message/rfc822", ...(safeFlags.length ? { "X-Mail-Flags": safeFlags.join(" ") } : {}) };
+		return this.requestJson(creds, `/imap/folders/${encodeURIComponent(folder)}/append`, { method: "POST", headers, body: new Uint8Array(raw) }, SEND_TIMEOUT_MS);
 	}
 
 	async pop3Messages(creds: GatewayCredentials): Promise<Pop3MessageSummary[]> {
@@ -329,9 +331,6 @@ export class MailGatewayClient {
 	}
 
 	async smtpSend(creds: GatewayCredentials, mailFrom: string, rcptTo: string[], raw: Buffer): Promise<{ ok: boolean; messageIds: string[] }> {
-		return this.requestJson(creds, "/smtp/send", {
-			method: "POST",
-			body: JSON.stringify({ mailFrom, rcptTo, raw: raw.toString("base64") }),
-		});
+		return this.requestJson(creds, "/smtp/send", { method: "POST", body: JSON.stringify({ mailFrom, rcptTo, raw: raw.toString("base64") }) }, SEND_TIMEOUT_MS);
 	}
 }

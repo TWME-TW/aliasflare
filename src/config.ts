@@ -187,6 +187,14 @@ export function redirectsAssistant(config: AppConfig, values: Partial<Record<Sto
  * another provider, server or account, or to another Mailflare. Whoever runs that reads it, so a key
  * typed along with the change does not make it safe either. Cloudflare's own binding is no one else.
  */
+/**
+ * Whether the links in forwarded mail would lead to another host (`own` is the one the dashboard is open on).
+ * They carry signed tokens, and the owner trusts the pages behind them.
+ */
+export function redirectsLinks(config: AppConfig, values: Record<string, string>, own: string): boolean {
+	return !!values.publicUrl && values.publicUrl !== config.publicUrl && values.publicUrl !== own;
+}
+
 export function redirectsOutgoingMail(config: AppConfig, values: Partial<Record<StoredKey, string>>): boolean {
 	if (values.mailflareUrl && values.mailflareUrl !== config.mailflareUrl) return true;
 	const provider = values.outboundProvider ?? config.outboundProvider;

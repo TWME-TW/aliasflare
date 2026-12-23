@@ -461,6 +461,9 @@ export async function deleteAliasMailboxMessages(env: Env, config: AppConfig, ad
 	return deleted;
 }
 
+/** The most messages deleted to make room for one. */
+const MAX_EVICTED = 500;
+
 /**
  * Enforces mailboxQuotaMb before inserting a new blob: either evicts the oldest messages (Trash
  * first, then Skipped, then Failed, then the rest) or refuses blob storage. A message for Skipped,
@@ -471,7 +474,8 @@ async function enforceQuota(env: Env, config: AppConfig, settings: Settings, fol
 	const quotaBytes = settings.mailboxQuotaMb * 1024 * 1024;
 	if (quotaBytes <= 0) return true;
 	const totalRow = await env.DB.prepare("SELECT COALESCE(SUM(size_bytes), 0) AS total FROM mailbox_messages WHERE storage_kind != 'headers_only'").first<{ total: number }>();
-	let current = Number(totalRow?.total ?? 0);
+	const total = Number(totalRow?.total ?? 0);
+	let current = total;
 	if (current + incomingBytes <= quotaBytes) return true;
 	if (settings.mailboxQuotaPolicy === "stop_storing") return false;
 	// It would not fit in an empty mailbox either: evict nothing for it.
@@ -481,38 +485,34 @@ async function enforceQuota(env: Env, config: AppConfig, settings: Settings, fol
 	// instead of sorting the entire mailbox with ORDER BY CASE folder ...
 	const disposableOnly = folder === "Skipped" || folder === "Failed" || folder === "Trash";
 	const foldersToScan: MailboxFolder[] = disposableOnly ? ["Trash", "Skipped"] : ["Trash", "Skipped", "Failed", "INBOX", "Sent"];
-	const batchResults = await env.DB.batch<{ id: string; size_bytes: number; storage_kind: string; storage_key: string | null; created_at: number }>(
+	type Candidate = { id: string; size_bytes: number; storage_kind: string; storage_key: string | null; created_at: number };
+	const batchResults = await env.DB.batch<Candidate>(
 		foldersToScan.map((f) =>
 			env.DB
 				.prepare(
-					"SELECT id, size_bytes, storage_kind, storage_key, created_at FROM mailbox_messages WHERE storage_kind != 'headers_only' AND folder = ? ORDER BY created_at ASC LIMIT 50",
+					"SELECT id, size_bytes, storage_kind, storage_key, created_at FROM mailbox_messages WHERE storage_kind != 'headers_only' AND folder = ? ORDER BY created_at ASC LIMIT ?",
 				)
-				.bind(f),
+				.bind(f, MAX_EVICTED),
 		),
 	);
-	const results: { id: string; size_bytes: number; storage_kind: string; storage_key: string | null }[] = [];
-	if (disposableOnly) {
-		for (const res of batchResults) results.push(...res.results);
-	} else {
-		// Trash (0), Skipped (1), Failed (2), then INBOX + Sent merged oldest-first by created_at ASC.
-		results.push(...batchResults[0]!.results, ...batchResults[1]!.results, ...batchResults[2]!.results);
-		const rest = [...batchResults[3]!.results, ...batchResults[4]!.results].sort((a, b) => a.created_at - b.created_at);
-		results.push(...rest);
-	}
-	const toEvict: { id: string; size_bytes: number; storage_kind: string; storage_key: string | null }[] = [];
-	for (const candidate of results.slice(0, 50)) {
-		if (current + incomingBytes <= quotaBytes) break;
+	// Trash, Skipped, Failed, then INBOX + Sent merged oldest-first by created_at ASC.
+	const [trash = [], skipped = [], failed = [], inbox = [], sent = []] = batchResults.map((res) => res.results);
+	const candidates = [...trash, ...skipped, ...failed, ...[...inbox, ...sent].sort((a, b) => a.created_at - b.created_at)];
+	// Each one on S3 is a request of its own.
+	const s3Budget = config.workersPlan === "free" ? 10 : 50;
+	let onS3 = 0;
+	const toEvict: Candidate[] = [];
+	for (const candidate of candidates) {
+		if (current + incomingBytes <= quotaBytes || toEvict.length >= MAX_EVICTED) break;
+		if (candidate.storage_kind === "s3" && candidate.storage_key && ++onS3 > s3Budget) continue;
 		toEvict.push(candidate);
 		current -= Number(candidate.size_bytes ?? 0);
 	}
-	if (toEvict.length) {
-		const { deletedIds } = await deleteMailboxMessages(env, config, toEvict, config.workersPlan === "free" ? 10 : 50);
-		if (deletedIds.length < toEvict.length) {
-			const deletedSet = new Set(deletedIds);
-			for (const item of toEvict) if (!deletedSet.has(item.id)) current += Number(item.size_bytes ?? 0);
-		}
-	}
-	return current + incomingBytes <= quotaBytes;
+	const fits = current + incomingBytes <= quotaBytes;
+	// Not enough even so: the message is kept with its headers only, and nothing is deleted for that. Unless
+	// the mailbox is over its quota already (it was lowered): then it gets there bit by bit.
+	if (fits || total > quotaBytes) await deleteMailboxMessages(env, config, toEvict, s3Budget);
+	return fits;
 }
 
 export type StoreMessageInput = {
@@ -528,6 +528,9 @@ export type StoreMessageInput = {
 	reasonDetail?: string | null;
 	flags?: string[];
 	raw?: Uint8Array | ArrayBuffer | null;
+	/** The header section and size of a message of which no more is kept (for a copy of it, without `raw`). */
+	rawHeaders?: string | null;
+	sizeBytes?: number;
 	parsed?: Email | null;
 	/** Skip PostalMime parsing when metadata fields are already supplied (e.g. IMAP COPY). */
 	skipParse?: boolean;
@@ -542,7 +545,7 @@ export async function storeMailboxMessage(
 ): Promise<MailboxMessage | null> {
 	if (!settings.mailboxEnabled) return null;
 	const rawBytes = input.raw instanceof Uint8Array ? input.raw : input.raw ? new Uint8Array(input.raw) : null;
-	const sizeBytes = rawBytes?.byteLength ?? 0;
+	const sizeBytes = rawBytes?.byteLength ?? input.sizeBytes ?? 0;
 
 	let parsed = input.parsed ?? null;
 	if (!input.skipParse && !parsed && rawBytes && sizeBytes <= 2 * 1024 * 1024) {
@@ -562,7 +565,6 @@ export async function storeMailboxMessage(
 	const reasonDetail = input.reasonDetail?.slice(0, 1000) ?? null;
 
 	const id = newId("mb");
-	const { uid } = await nextFolderUid(env.DB, input.folder);
 	const ts = now();
 
 	const backend = resolveStorageBackend(env, config, settings.mailboxStorageBackend);
@@ -571,7 +573,7 @@ export async function storeMailboxMessage(
 	const maxBytes = Math.min(settings.mailboxMaxMessageKb * 1024, backend === "d1" ? 1400 * 1024 : 25 * 1024 * 1024);
 	let storageKind: "r2" | "s3" | "d1" | "headers_only" = "headers_only";
 	let storageKey: string | null = null;
-	let rawHeaders: string | null = rawBytes ? extractHeaderBlock(rawBytes) : null;
+	let rawHeaders: string | null = rawBytes ? extractHeaderBlock(rawBytes) : (input.rawHeaders ?? null);
 	let d1BlobStmt: D1PreparedStatement | null = null;
 
 	if (rawBytes && sizeBytes > 0 && sizeBytes <= maxBytes) {
@@ -598,6 +600,13 @@ export async function storeMailboxMessage(
 			d1BlobStmt = null;
 		}
 	}
+
+	// Only now: storing the message can take seconds, and one that came later would be listed first. A mail app
+	// that has seen its UID never asks for a lower one again.
+	const { uid } = await nextFolderUid(env.DB, input.folder).catch(async (error) => {
+		if (storageKey) await deleteRawBlob(env, config, { id, storage_kind: storageKind, storage_key: storageKey }).catch(() => undefined);
+		throw error;
+	});
 
 	const insertMsg = (kind: typeof storageKind, key: string | null, headers: string | null) =>
 		env.DB

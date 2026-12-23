@@ -9,7 +9,7 @@ import { bodyItem, parseFetchItems } from "./fetch.js";
 import { cleanProtocolText, GatewayError, type GatewayCredentials, type ImapMessageSummary, type MailGatewayClient } from "./gateway.js";
 import { type ListedMessage, MessageIdNeeded, SearchError, searchMessages } from "./search.js";
 import { matchSequenceSet } from "./sequence.js";
-import { drained, MAX_LOGIN_FAILURES, MAX_PREAUTH_BYTES, PREAUTH_TIMEOUT_MS } from "./session.js";
+import { drained, loginDeadline, MAX_LOGIN_FAILURES, MAX_PREAUTH_BYTES, PREAUTH_TIMEOUT_MS } from "./session.js";
 
 export { matchSequenceSet };
 
@@ -174,6 +174,7 @@ export function attachImapSession(socket: Duplex, opts: ImapServerOptions, initi
 	let closing = false;
 	const idlePollMs = Math.max(15_000, opts.idlePollMs ?? 60_000);
 	if (socket instanceof net.Socket) socket.setTimeout(PREAUTH_TIMEOUT_MS, () => socket.destroy());
+	loginDeadline(socket, () => !!creds);
 
 	const flushChunks = () => {
 		if (!pendingChunks.length) return;
@@ -341,7 +342,12 @@ export function attachImapSession(socket: Duplex, opts: ImapServerOptions, initi
 		if (pendingAuthPlainTag) {
 			const tag = pendingAuthPlainTag;
 			pendingAuthPlainTag = null;
-			await completeAuthPlain(tag, line.trim());
+			try {
+				await completeAuthPlain(tag, line.trim());
+			} catch (error) {
+				// Without a tagged answer the client would wait for one until it gives up.
+				write(`${tag} NO ${error instanceof GatewayError ? cleanProtocolText(error.message) : "Server error"}\r\n`);
+			}
 			return;
 		}
 

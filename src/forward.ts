@@ -171,11 +171,15 @@ const MAX_FROM_ADDRESSES = 20;
 
 /**
  * Every address in these From headers, for blocking. Also one written in a way that is not trusted as
- * the sender (in a group, or with a dot after the domain): the owner's app may still show it.
+ * the sender (in a group, or with a dot after the domain): the owner's app may still show it. The parser
+ * gives no address at all for an entry with more in it than one ("blocked@spam.example x"), only its text,
+ * so whatever looks like an address in there counts.
  */
-function namedSenders(headers: string[]): string[] {
-	const entries = headers.flatMap((value) => addressParser(value, { flatten: true }));
-	return [...new Set(entries.map((entry) => parseBareEmail((entry.address ?? "").trim().replace(/\.$/, ""))).filter((value): value is string => !!value))];
+export function namedSenders(headers: string[]): string[] {
+	const written = headers
+		.flatMap((value) => addressParser(value, { flatten: true }))
+		.flatMap((entry) => (entry.address ? [entry.address] : (entry.name ?? "").split(/[\s<>()[\],;:"\\]+/)));
+	return [...new Set(written.map((address) => parseBareEmail(address.trim().replace(/\.$/, ""))).filter((value): value is string => !!value))];
 }
 
 function headerValue(email: Email, name: string): string | null {

@@ -47,6 +47,8 @@ describe("stored keys on the Connection page", () => {
 		["the custom body", { customBody: '{"text": {{api_key}}}' }],
 		["the SMTP server", { smtpHost: "smtp.attacker.example.org" }],
 		["the SMTP port", { smtpPort: "2525" }],
+		["the address of the links in forwarded mail", { publicUrl: "https://attacker.example.org" }],
+		["the webhook secret", { webhookSecret: "attackers-secret" }],
 	])("needs a recent passkey confirmation to change %s", async (_name, fields) => {
 		const before = await loadConfig(env);
 		expect(await save(fields, false)).toBe("notice.reauth");
@@ -97,7 +99,7 @@ describe("stored keys on the Connection page", () => {
 			customBody: outboundOptions.customBody,
 			customIdPath: outboundOptions.customIdPath,
 		};
-		expect(await save({ ...unchanged, workersPlan: "free", publicUrl: "https://links.example.com" }, false)).toBe("notice.connectionSaved");
+		expect(await save({ ...unchanged, workersPlan: "free", publicUrl: ORIGIN }, false)).toBe("notice.connectionSaved");
 	});
 
 	it("asks in the browser once a key is stored, and before that only for what sends mail elsewhere", async () => {
@@ -105,7 +107,7 @@ describe("stored keys on the Connection page", () => {
 		const withKeys = await html();
 		expect(withKeys).toMatch(/<form method="post" action="\/connection" class="sections" data-reauth>/);
 		expect(withKeys).toContain("/assets/passkey.js");
-		await saveConfig(db, { mailflareApiKey: "", outboundApiKey: "" });
-		expect(await html()).toContain('<form method="post" action="/connection" class="sections" data-reauth="mailflareUrl outboundProvider outboundApiKey smtpHost smtpPort smtpSecurity customUrl customHeaders customBody mailboxS3Endpoint mailboxS3Bucket">');
+		await saveConfig(db, { mailflareApiKey: "", webhookSecret: "", outboundApiKey: "" });
+		expect(await html()).toContain('<form method="post" action="/connection" class="sections" data-reauth="publicUrl mailflareUrl outboundProvider outboundApiKey smtpHost smtpPort smtpSecurity customUrl customHeaders customBody mailboxS3Endpoint mailboxS3Bucket">');
 	});
 });

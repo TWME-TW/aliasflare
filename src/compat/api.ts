@@ -362,7 +362,7 @@ const createCustomAlias = async (c: C) => {
 	if (!prefix || at < 0) throw new ClientError(400, "Enter an alias prefix.");
 	// v3 takes mailbox_ids; v2 (the browser extension) uses the default mailbox.
 	const mailboxIds = Array.isArray(input.mailbox_ids) ? input.mailbox_ids : input.mailbox_id !== undefined ? [input.mailbox_id] : [];
-	const destination = await resolveDestination(c.env.DB, c.get("settings"), mailboxIds[0] as number | undefined);
+	const destination = await resolveDestination(c.env.DB, c.get("settings"), suffix.slice(at + 1), mailboxIds[0] as number | undefined);
 	const alias = await createAlias(c.env.DB, c.get("settings"), {
 		localPart: prefix + suffix.slice(0, at),
 		domain: suffix.slice(at + 1),
@@ -431,7 +431,7 @@ const updateSlAlias = async (c: C) => {
 		note: input.note === null ? null : str(input.note),
 		name: input.name === null ? null : str(input.name, 100),
 		pinned: typeof input.pinned === "boolean" ? input.pinned : undefined,
-		destination: await resolveDestination(c.env.DB, c.get("settings"), mailboxId as number | undefined),
+		destination: await resolveDestination(c.env.DB, c.get("settings"), domainOf(alias.address), mailboxId as number | undefined),
 	});
 	return c.json({ ok: true });
 };
@@ -1770,7 +1770,15 @@ api.post("/v1/failed-deliveries/:id/resend", async (c) => {
 	const row = await c.env.DB.prepare(`${FAILED_SELECT} AND f.id = ?`).bind(c.req.param("id")).first<FailedRow>();
 	if (!row) throw new ClientError(404, "Not found");
 	if (row.resent_at) return c.json({ message: "This failed delivery has already been resent." }, 422);
-	const outcome = await resendStoredForward(c.env, c.get("config"), row.id);
+	// Marked before it is sent, or two requests at once would send it twice.
+	const claimed = await c.env.DB.prepare("UPDATE forwards SET resent_at = ? WHERE id = ? AND resent_at IS NULL").bind(now(), row.id).run();
+	if (!claimed.meta.changes) return c.json({ message: "This failed delivery has already been resent." }, 422);
+	let sent = false;
+	const outcome = await resendStoredForward(c.env, c.get("config"), row.id)
+		.then((result) => ((sent = result.ok), result))
+		.finally(async () => {
+			if (!sent) await c.env.DB.prepare("UPDATE forwards SET resent_at = NULL WHERE id = ?").bind(row.id).run();
+		});
 	if (!outcome.ok) return c.json({ message: outcome.detail }, 422);
 	return c.json({ message: "Email resent successfully.", detail: outcome.detail });
 });

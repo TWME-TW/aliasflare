@@ -18,9 +18,9 @@
 	},
 	"dependencies": {
 		"@simplewebauthn/server": "^14.2.1",
-		"hono": "^5.0.3",
+		"hono": "^5.0.5",
 		"openpgp": "^6.3.3",
-		"postal-mime": "^4.2.1"
+		"postal-mime": "^4.3.0"
 	},
 	"devDependencies": {
 		"@types/node": "^26.6.12",

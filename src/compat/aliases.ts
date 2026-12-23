@@ -7,6 +7,7 @@
 import { now, setDestinationStatements, type AliasRow, type ContactRow } from "../db";
 import { isOwnAddress } from "../domains";
 import { cleanDisplayName, likePattern, MAX_NOTE_LENGTH, normalizeEmail } from "../format";
+import { getDomainRow } from "../domain-settings";
 import type { AliasSeparator, RandomAliasFormat, Settings } from "../settings";
 
 export type AliasStats = {
@@ -368,13 +369,19 @@ export async function listDestinations(db: D1Database, settings: Settings): Prom
 }
 
 /** Resolves client-supplied destination ids to an address for aliases.destination (null = default). */
-export async function resolveDestination(db: D1Database, settings: Settings, id: number | string | null | undefined): Promise<string | null | undefined> {
+/**
+ * The forwarding address an app picked for an alias on this domain. The default one is stored as none, so the
+ * alias follows it, unless the domain has a default of its own, which would come first.
+ */
+export async function resolveDestination(db: D1Database, settings: Settings, domain: string, id: number | string | null | undefined): Promise<string | null | undefined> {
 	// null is what apps send for "no change" as often as leaving the field out.
 	if (id === undefined || id === null) return undefined;
 	if (typeof id !== "number" && typeof id !== "string") throw new ClientError(400, "Unknown mailbox");
 	const match = (await listDestinations(db, settings)).find((d) => d.numId === Number(id) || d.uid === String(id));
 	if (!match) throw new ClientError(400, "Unknown mailbox");
-	return match.isDefault ? null : match.email;
+	if (!match.isDefault) return match.email;
+	const ownDefault = (await getDomainRow(db, domain))?.default_recipient;
+	return ownDefault && normalizeEmail(ownDefault) !== normalizeEmail(match.email) ? match.email : null;
 }
 
 export function destinationOf(alias: AliasRow, settings: Settings): string | null {
