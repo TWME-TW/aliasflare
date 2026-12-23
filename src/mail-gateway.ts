@@ -30,7 +30,7 @@ import {
 	updateMailboxFlags,
 	validFlags,
 	type MailboxFolder,
-	type MailboxMessageRow,
+	type MailboxMessage,
 } from "./mailbox";
 import { mailflareReady } from "./config";
 import { mailflareConfig, sendViaMailflare } from "./mailflare";
@@ -298,10 +298,21 @@ mailGateway.get("/imap/folders/:folder/messages", async (c) => {
 	});
 });
 
+/**
+ * A message as it came, or what there is of one kept with its headers only. Null when a whole message cannot be
+ * read (its store refuses, or is no longer set up): a mail app that got the short form instead would keep it
+ * for the message, and over POP3 then delete the only copy.
+ */
+async function rawOf(c: Context<GatewayEnv>, msg: MailboxMessage): Promise<ReadableStream<Uint8Array> | Uint8Array | null> {
+	return msg.storage_kind === "headers_only" ? synthesizeHeadersOnlyRaw(msg) : readMailboxRawBody(c.env, c.get("config"), msg);
+}
+const unreadable = (c: Context<GatewayEnv>) => c.json({ error: "The message cannot be read right now" }, 503);
+
 mailGateway.get("/imap/messages/:id/raw", async (c) => {
 	const msg = await getMailboxMessage(c.env.DB, c.req.param("id"));
 	if (!msg) return c.json({ error: "Message not found" }, 404);
-	const raw = (await readMailboxRawBody(c.env, c.get("config"), msg)) ?? synthesizeHeadersOnlyRaw(msg);
+	const raw = await rawOf(c, msg);
+	if (!raw) return unreadable(c);
 	// Mail apps read the headers of a whole folder first.
 	const part = c.req.query("part") === "headers" ? await headerBytes(raw) : raw;
 	return c.body(part as ReadableStream<Uint8Array> | Uint8Array<ArrayBuffer>, 200, { "Content-Type": "message/rfc822" });
@@ -398,7 +409,7 @@ mailGateway.post("/imap/messages/:id/copy", async (c) => {
 	const raw = await readMailboxRaw(c.env, c.get("config"), original);
 	// Mail apps move a message by copying it and deleting the original: a copy without the body would lose it.
 	const whole = original.storage_kind !== "headers_only";
-	if (whole && !raw) return c.json({ error: "The message cannot be read right now" }, 503);
+	if (whole && !raw) return unreadable(c);
 	const copied = await storeMailboxMessage(c.env, c.get("config"), c.get("mailSettings"), {
 		folder: body.folder,
 		aliasAddress: original.alias_address,
@@ -543,7 +554,8 @@ mailGateway.post("/pop3/messages/delete", async (c) => {
 mailGateway.get("/pop3/messages/:id/raw", async (c) => {
 	const msg = await pop3Message(c, c.req.param("id"));
 	if (!msg) return c.json({ error: "Message not found" }, 404);
-	const raw = (await readMailboxRawBody(c.env, c.get("config"), msg)) ?? synthesizeHeadersOnlyRaw(msg);
+	const raw = await rawOf(c, msg);
+	if (!raw) return unreadable(c);
 	return c.body(raw as ReadableStream<Uint8Array> | Uint8Array<ArrayBuffer>, 200, { "Content-Type": "message/rfc822" });
 });
 

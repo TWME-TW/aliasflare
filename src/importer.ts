@@ -11,7 +11,7 @@
  * domain works here once that domain's mail reaches Mailflare.
  */
 import { isForwardMode, newId, now, type ForwardMode } from "./db";
-import { LABEL_SEPARATOR } from "./export";
+import { splitLabels } from "./export";
 import { cleanDisplayName, domainOf, extractEmail, makeReverseLocal, normalizeEmail } from "./format";
 import { aliasDomainOfReverse, isOwnAddress } from "./domains";
 import type { Settings } from "./settings";
@@ -604,7 +604,7 @@ export function parseAliasCsv(input: string): ImportedAlias[] {
 			...empty(email),
 			note: text(unguard(cell(row, "note"))),
 			name: text(unguard(cell(row, "name")), 100),
-			labels: (unguard(cell(row, "labels")) ?? "").split(LABEL_SEPARATOR).map((name) => cleanLabelName(name)).filter((name): name is string => !!name).slice(0, 50),
+			labels: splitLabels(unguard(cell(row, "labels")) ?? "").map((name) => cleanLabelName(name)).filter((name): name is string => !!name).slice(0, 50),
 			forwardMode: isForwardMode(cell(row, "forwardMode")?.trim()) ? (cell(row, "forwardMode")!.trim() as ForwardMode) : undefined,
 			enabled: truthy(cell(row, "enabled")),
 			pinned: (cell(row, "pinned") ?? "").trim() !== "" && truthy(cell(row, "pinned")),

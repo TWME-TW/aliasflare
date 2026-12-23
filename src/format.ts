@@ -216,11 +216,12 @@ const likeEncoder = new TextEncoder();
 /**
  * A `%…%` LIKE pattern for a search term: wildcard-escaped and cut to fit D1's 50-byte limit for
  * LIKE patterns (the two `%` and any escape characters count). A longer term matches its start.
+ * Only A to Z are lowered, as SQLite does: it would not find "Über" by "über".
  */
 export function likePattern(search: string, escape = "!"): string {
 	let pattern = "";
 	let bytes = 0;
-	for (const char of search.trim().toLowerCase()) {
+	for (const char of asciiLower(search.trim())) {
 		const piece = char === escape || char === "%" || char === "_" ? `${escape}${char}` : char;
 		const size = likeEncoder.encode(piece).length;
 		if (bytes + size > 48) break;
