@@ -6,6 +6,8 @@ SimpleLogin-style **email aliases with reverse aliases**, on one Cloudflare Work
 
 Give every site its own address on your domains. aliasflare forwards their mail to the inbox you already use, like Gmail. When you reply there, the reply goes out from the alias, so the other side never sees your real address.
 
+**[Try the demo →](https://twme-tw.github.io/aliasflare/)** Look around the dashboard with made-up data, in 35 languages. Nothing you do there is saved or sent.
+
 ## Screenshots
 
 <p align="center"><img src="docs/screenshots/dashboard.png" width="720" alt="The alias list"></p>
@@ -325,7 +327,7 @@ Found a vulnerability? Please report it privately as described in [SECURITY.md](
 
 ## Demo site
 
-`npm run demo` saves the dashboard's pages, made by the real code from made-up data, as plain files in `demo/dist`. There is no server behind them: visitors can look around in every language, and whatever they try to change only says that this is a demo. The **Demo** workflow publishes them with GitHub Pages after a change on `main`, once Pages is turned on for the repository (Settings → Pages → Source: GitHub Actions).
+The demo is at <https://twme-tw.github.io/aliasflare/>. `npm run demo` saves the dashboard's pages, made by the real code from made-up data, as plain files in `demo/dist`. There is no server behind them: visitors can look around in every language, and whatever they try to change only says that this is a demo. The **Demo** workflow publishes them with GitHub Pages after a change on `main`, once Pages is turned on for the repository (Settings → Pages → Source: GitHub Actions).
 
 ## Development
 
