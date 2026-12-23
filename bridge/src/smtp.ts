@@ -8,7 +8,7 @@ import tls from "node:tls";
 import type { Duplex } from "node:stream";
 import { cleanProtocolText, GatewayError, type GatewayCredentials, type MailGatewayClient } from "./gateway.js";
 import type { BridgeTlsOptions } from "./imap.js";
-import { drained, loginDeadline, MAX_LOGIN_FAILURES, MAX_PREAUTH_BYTES, PREAUTH_TIMEOUT_MS } from "./session.js";
+import { drained, loginDeadline, loginLimiter, MAX_LOGIN_FAILURES, MAX_PREAUTH_BYTES, PREAUTH_TIMEOUT_MS } from "./session.js";
 
 export type SmtpServerOptions = {
 	gateway: MailGatewayClient;
@@ -67,6 +67,13 @@ export function attachSmtpSession(socket: Duplex, opts: SmtpServerOptions, initi
 	let loginFailures = 0;
 	if (socket instanceof net.Socket) socket.setTimeout(PREAUTH_TIMEOUT_MS, () => socket.destroy());
 	loginDeadline(socket, () => !!creds);
+	const address = socket instanceof net.Socket ? socket.remoteAddress : undefined;
+	const countFailure = () => {
+		loginFailures += 1;
+		if (loginFailures < MAX_LOGIN_FAILURES) return;
+		closing = true;
+		activeSocket.end("421 4.7.0 Too many failed logins\r\n");
+	};
 
 	const clearBuffer = () => {
 		buffer = Buffer.alloc(0);
@@ -88,6 +95,11 @@ export function attachSmtpSession(socket: Duplex, opts: SmtpServerOptions, initi
 	};
 
 	const verifyAuth = async (username: string, password: string) => {
+		if (loginLimiter.blocked(address)) {
+			write("454 4.7.0 Too many failed logins, try again later\r\n");
+			countFailure();
+			return;
+		}
 		try {
 			const candidate = { username, password };
 			const status = await opts.gateway.status(candidate);
@@ -103,15 +115,13 @@ export function attachSmtpSession(socket: Duplex, opts: SmtpServerOptions, initi
 			// instead of retry-storming the Worker or assuming the password is wrong.
 			if (error instanceof GatewayError && error.status === 429) {
 				write("451 4.7.1 Too many requests, try again later\r\n");
+				countFailure();
 			} else if (error instanceof GatewayError && error.status >= 500) {
 				write("451 4.3.0 Temporary failure, try again later\r\n");
 			} else {
-				loginFailures += 1;
+				loginLimiter.failed(address);
 				write("535 5.7.8 Authentication credentials invalid\r\n");
-				if (loginFailures >= MAX_LOGIN_FAILURES) {
-					closing = true;
-					activeSocket.end("421 4.7.0 Too many failed logins\r\n");
-				}
+				countFailure();
 			}
 		}
 	};
@@ -197,7 +207,7 @@ export function attachSmtpSession(socket: Duplex, opts: SmtpServerOptions, initi
 
 		const upper = line.toUpperCase();
 		if (upper.startsWith("EHLO")) {
-			const caps = [`250-${host}`, `250-SIZE ${MAX_MESSAGE_BYTES}`, "250-8BITMIME", "250-SMTPUTF8"];
+			const caps = [`250-${host}`, `250-SIZE ${MAX_MESSAGE_BYTES}`, "250-8BITMIME"];
 			if (!isSecure && opts.tls) caps.push("250-STARTTLS");
 			if (isSecure || opts.allowPlaintextAuth) caps.push("250 AUTH PLAIN LOGIN");
 			else caps[caps.length - 1] = caps[caps.length - 1]!.replace(/^250-/, "250 ");
@@ -288,6 +298,11 @@ export function attachSmtpSession(socket: Duplex, opts: SmtpServerOptions, initi
 			const addr = extractBracketedAddress(line.slice(8));
 			if (!addr) {
 				write("501 5.1.3 Bad recipient address syntax\r\n");
+				return;
+			}
+			// Refused here, so the mail app says which address it is. SMTPUTF8 is not offered for the same reason.
+			if (/[^\x21-\x7e]/.test(addr)) {
+				write("553 5.6.7 Addresses with other than ASCII characters are not supported\r\n");
 				return;
 			}
 			if (rcptTo.length >= 20) {

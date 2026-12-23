@@ -84,6 +84,7 @@ export const SETTING_SPECS: Record<SettingKey, Spec> = {
 	aliasDomains: { kind: "domains", label: "set.aliasDomains", sensitive: true },
 	randomAliasFormat: choice("set.randomFormat", RANDOM_ALIAS_FORMATS, "set.format"),
 	appSettings: flag("set.appSettings", true),
+	appSensitive: flag("set.appSensitive", true),
 	mailboxEnabled: flag("mb.enable", true),
 	storeFailed: flag("mb.storeFailed"),
 	storeSkippedAliasOff: flag("mb.storeSkippedAliasOff"),

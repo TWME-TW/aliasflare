@@ -1205,6 +1205,7 @@ ${checkbox("simpleloginApi", settings.simpleloginApi, t("set.simpleloginApi"), t
 ${checkbox("addyApi", settings.addyApi, t("set.addyApi"), t("set.addyApiHelp", { url: origin }))}
 ${checkbox("mcpServer", settings.mcpServer, t("set.mcpServer"), t("set.mcpServerHelp", { url: `${origin}/mcp` }))}
 ${checkbox("appSettings", settings.appSettings, t("set.appSettings"), t("set.appSettingsHelp"))}
+${checkbox("appSensitive", settings.appSensitive, t("set.appSensitive"), t("set.appSensitiveHelp"))}
 </section>
 
 <section id="language-settings">

@@ -14,7 +14,8 @@ export type FetchItems = { flags: boolean; uid: boolean; size: boolean; internal
 
 const HEADER_FIELD = /^[A-Za-z0-9-]+$/;
 const MAX_BODY_ITEMS = 16;
-const BODY = /\bBODY(\.PEEK)?\[([^\]]*)\](?:<(\d{1,10})(?:\.(\d{1,10}))?>)?/gi;
+/** No "[" inside a section either: with one allowed, "BODY[BODY[BODY[…" takes time by the square of its length. */
+const BODY = /\bBODY(\.PEEK)?\[([^[\]]*)\](?:<(\d{1,10})(?:\.(\d{1,10}))?>)?/gi;
 
 export function parseFetchItems(raw: string): FetchItems {
 	const bodies: BodyItem[] = [];

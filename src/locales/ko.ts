@@ -349,6 +349,8 @@ const dictionary: Dictionary = {
 	"hist.sourceId": "원본의 ID",
 	"set.appSettings": "앱의 설정 변경 허용",
 	"set.appSettingsHelp": "SimpleLogin 및 addy.io 앱은 설정 화면에 표시되는 항목을 변경할 수 있습니다: 별칭 형식, 기본 별칭 도메인, 보내는 사람 주소 형식, 기본 전달 주소, 차단 목록, 규칙. 연결, API, 키 설정은 여기에서만 변경할 수 있습니다.",
+	"set.appSensitive": "앱이 새로운 곳으로 메일을 보내도록 허용",
+	"set.appSensitiveHelp": "앱이 전달 주소를 추가하고, 새 webhook을 호출하는 규칙을 추가하고, 암호화를 교체하거나 끌 수도 있습니다. 여기서는 이런 변경에 패스키가 필요하지만 앱에는 키만 있으면 되므로, 키를 손에 넣은 사람이 내 메일을 자신에게 보내게 할 수 있습니다. 앱에서 이런 항목을 관리하지 않는다면 꺼 두세요.",
 	"set.uiLanguage": "대시보드 언어",
 	"set.uiLanguageHelp": "이 브라우저에 저장됩니다. 선택하기 전까지 대시보드는 브라우저 언어를 따릅니다.",
 	"dash.search": "별칭 검색",

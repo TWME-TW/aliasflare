@@ -195,6 +195,11 @@ export class MailGatewayClient {
 		return this.requestJson<GatewayStatus>(creds, "/status");
 	}
 
+	/** The folders' names alone, without counting what is in them (a Worker from before that counts all the same). */
+	async imapFolderNames(creds: GatewayCredentials): Promise<Pick<ImapFolderInfo, "name" | "specialUse">[]> {
+		return (await this.requestJson<{ folders: ImapFolderInfo[] }>(creds, "/imap/folders?counts=0")).folders;
+	}
+
 	async imapFolders(creds: GatewayCredentials): Promise<ImapFolderInfo[]> {
 		const res = await this.requestJson<{ folders: ImapFolderInfo[] }>(creds, "/imap/folders");
 		return res.folders;

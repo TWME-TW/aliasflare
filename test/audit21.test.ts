@@ -173,7 +173,7 @@ describe("a session without a recent passkey cannot turn encryption off", () => 
 		const { generateKey } = await import("openpgp");
 		const make = async () => (await generateKey({ userIDs: [{ email: "me@home.test" }], format: "armored" })).publicKey;
 		const [mine, theirs] = [await make(), await make()];
-		expect(await post("/encryption", { email: "me@home.test", key: mine }, false)).toBe("notice.pgpSaved");
+		expect(await post("/encryption", { email: "me@home.test", key: mine }, true)).toBe("notice.pgpSaved");
 		expect(await post("/encryption", { email: "me@home.test", key: mine }, false)).toBe("notice.pgpSaved");
 		const before = await db.prepare("SELECT fingerprint FROM pgp_keys").first("fingerprint");
 		expect(await post("/encryption", { email: "me@home.test", key: theirs }, false)).toBe("asked");

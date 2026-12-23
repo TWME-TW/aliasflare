@@ -281,12 +281,16 @@ export async function deleteRule(db: D1Database, id: string): Promise<boolean> {
 	return (result.meta.changes ?? 0) > 0;
 }
 
+/** The ids of these rules in the order asked for; rules that are not named follow as they were. */
+export function ruleOrder(rules: Rule[], ids: string[]): string[] {
+	const known = new Set(rules.map((rule) => rule.id));
+	const first = new Set(ids.filter((id) => known.has(id)));
+	return [...first, ...rules.map((rule) => rule.id).filter((id) => !first.has(id))];
+}
+
 /** Puts the rules in this order; rules left out keep their place after them. */
 export async function reorderRules(db: D1Database, ids: string[], current?: Rule[]): Promise<void> {
-	const rules = current ?? (await listRules(db));
-	const known = new Set(rules.map((rule) => rule.id));
-	const first = [...new Set(ids)].filter((id) => known.has(id));
-	const order = [...first, ...rules.map((rule) => rule.id).filter((id) => !first.includes(id))];
+	const order = ruleOrder(current ?? (await listRules(db)), ids);
 	if (order.length) await db.batch(order.map((id, position) => db.prepare("UPDATE rules SET position = ? WHERE id = ?").bind(position, id)));
 }
 
@@ -300,6 +304,8 @@ export async function moveRule(db: D1Database, id: string, step: -1 | 1): Promis
 	[ids[at], ids[to]] = [ids[to]!, ids[at]!];
 	await reorderRules(db, ids, rules);
 }
+
+export const webhookUrls = (rule: Pick<Rule, "actions">): string[] => rule.actions.filter((action) => action.type === "webhook").map((action) => action.value);
 
 function test(match: Match, subject: string, value: string): boolean {
 	switch (match) {

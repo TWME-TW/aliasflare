@@ -29,7 +29,8 @@ import {
 	type Settings,
 } from "../settings";
 import { createLabel, deleteLabel, getLabelWithCount, LabelError, labelsOf, listLabels, setAliasLabels, updateLabel, type LabelRow } from "../labels";
-import { cleanRule, createRule, deleteRule, getRule, listRules, reorderRules, RuleError, setRuleActive, updateRule, type Rule } from "../rules";
+import { cleanRule, createRule, deleteRule, getRule, listRules, reorderRules, RuleError, ruleOrder, setRuleActive, updateRule, webhookUrls, type Rule, type RuleInput } from "../rules";
+import { contents, freesOthers, orderLetsOut, weakensEncryption } from "../ai/rules";
 import { PgpError } from "../pgp";
 import {
 	attachedRecipientsMap,
@@ -532,6 +533,16 @@ async function changeSettings(c: C, update: Partial<Settings> | ((latest: Settin
 function requireAppSettings(c: C): void {
 	if (!c.get("settings").appSettings) {
 		throw new ClientError(403, "Changing settings from apps is turned off. Turn it on in the aliasflare settings.");
+	}
+}
+
+/**
+ * For a change the dashboard asks the passkey for: mail, or word of it, could reach someone new or go out
+ * unencrypted, and would go on doing so after a leaked app key is deleted. Off unless the owner allows it.
+ */
+function requireSensitive(c: C, sensitive: boolean): void {
+	if (sensitive && !c.get("settings").appSensitive) {
+		throw new ClientError(403, "This could send your mail to a new place or unencrypted, so make this change in the aliasflare dashboard, or allow it for apps in the aliasflare settings.");
 	}
 }
 
@@ -1164,10 +1175,17 @@ api.get("/v1/recipients/:id", async (c) => {
 
 api.post("/v1/recipients", async (c) => {
 	requireAppSettings(c);
+	requireSensitive(c, true);
 	const input = await jsonBody(c);
 	const created = await createRecipient(c.env.DB, c.get("settings"), str(input.email, 254) ?? "");
 	return c.json({ data: addyRecipientFromView(created) }, 201);
 });
+
+/** Replacing or deleting a key is sensitive; adding the first one is not. */
+async function requireNoKey(c: C, id: string): Promise<void> {
+	if (c.get("settings").appSensitive) return;
+	requireSensitive(c, !!(await findRecipientById(c.env.DB, c.get("settings"), id))?.fingerprint);
+}
 
 const patchRecipient = async (c: C) => {
 	requireAppSettings(c);
@@ -1182,6 +1200,7 @@ api.put("/v1/recipients/:id", patchRecipient);
 
 api.delete("/v1/recipients/:id", async (c) => {
 	requireAppSettings(c);
+	await requireNoKey(c, c.req.param("id"));
 	await deleteRecipient(c.env.DB, c.get("settings"), c.req.param("id"));
 	return c.body(null, 204);
 });
@@ -1214,6 +1233,7 @@ for (const [slug, flag] of RECIPIENT_TOGGLES) {
 	});
 	api.delete(`/v1/${slug}/:id`, async (c) => {
 		requireAppSettings(c);
+		if (flag === "should_encrypt" || flag === "protected_headers") await requireNoKey(c, c.req.param("id") ?? "");
 		await setRecipientFlag(c.env.DB, c.get("settings"), c.req.param("id") ?? "", flag, false);
 		return c.body(null, 204);
 	});
@@ -1224,12 +1244,14 @@ api.patch("/v1/recipient-keys/:id", async (c) => {
 	const input = await jsonBody(c);
 	const keyData = typeof input.key_data === "string" ? input.key_data : typeof input.key === "string" ? input.key : "";
 	if (!keyData.trim()) throw new ClientError(422, "The key_data field is required.");
+	await requireNoKey(c, c.req.param("id"));
 	const updated = await setRecipientKey(c.env.DB, c.get("settings"), c.req.param("id"), keyData);
 	return c.json({ data: addyRecipientFromView(updated) });
 });
 
 api.delete("/v1/recipient-keys/:id", async (c) => {
 	requireAppSettings(c);
+	await requireNoKey(c, c.req.param("id"));
 	await deleteRecipientKey(c.env.DB, c.get("settings"), c.req.param("id"));
 	return c.body(null, 204);
 });
@@ -1602,6 +1624,18 @@ async function findRule(c: C, id: string): Promise<Rule> {
 	return rule;
 }
 
+/** Whether a rule made, changed or (`after` is null) deleted needs requireSensitive(), as on the Rules page. */
+async function checkRuleChange(c: C, id: string | null, change: (before: RuleInput | null) => RuleInput | null): Promise<void> {
+	if (c.get("settings").appSensitive) return;
+	const rules = await listRules(c.env.DB);
+	const at = rules.findIndex((rule) => rule.id === id);
+	if (id !== null && at < 0) return;
+	const before = at < 0 ? null : contents(rules[at]!);
+	const after = change(before);
+	const called = new Set(rules.filter((rule) => rule.active).flatMap(webhookUrls));
+	requireSensitive(c, (!!after?.active && webhookUrls(after).some((url) => !called.has(url))) || weakensEncryption(before, after) || (at >= 0 && freesOthers(rules, at, after)));
+}
+
 api.get("/v1/rules", async (c) => {
 	const destinations = await ruleDestinations(c);
 	return c.json({ data: await Promise.all((await listRules(c.env.DB)).map((rule) => addyRule(c, rule, destinations))) });
@@ -1610,33 +1644,41 @@ api.get("/v1/rules/:id", async (c) => c.json({ data: await addyRule(c, await fin
 api.post("/v1/rules", async (c) => {
 	requireAppSettings(c);
 	const input = await ruleInput(c);
+	await checkRuleChange(c, null, () => input);
 	return c.json({ data: await addyRule(c, await ruleCall(() => createRule(c.env.DB, input))) }, 201);
 });
 api.patch("/v1/rules/:id", async (c) => {
 	requireAppSettings(c);
 	const input = await ruleInput(c, await findRule(c, c.req.param("id")));
+	await checkRuleChange(c, c.req.param("id"), () => input);
 	return c.json({ data: await addyRule(c, await ruleCall(() => updateRule(c.env.DB, c.req.param("id"), input))) });
 });
 api.delete("/v1/rules/:id", async (c) => {
 	requireAppSettings(c);
+	await checkRuleChange(c, c.req.param("id"), () => null);
 	if (!(await deleteRule(c.env.DB, c.req.param("id")))) throw new ClientError(404, "Not found");
 	return c.body(null, 204);
 });
 api.post("/v1/active-rules", async (c) => {
 	requireAppSettings(c);
 	const id = str((await body(c)).id, 64) ?? "";
+	await checkRuleChange(c, id, (rule) => rule && { ...rule, active: true });
 	if (!(await setRuleActive(c.env.DB, id, true))) throw new ClientError(404, "Not found");
 	return c.json({ data: await addyRule(c, await findRule(c, id)) });
 });
 api.delete("/v1/active-rules/:id", async (c) => {
 	requireAppSettings(c);
+	await checkRuleChange(c, c.req.param("id"), (rule) => rule && { ...rule, active: false });
 	if (!(await setRuleActive(c.env.DB, c.req.param("id"), false))) throw new ClientError(404, "Not found");
 	return c.body(null, 204);
 });
 api.post("/v1/reorder-rules", async (c) => {
 	requireAppSettings(c);
 	const ids = (await body(c)).ids;
-	await reorderRules(c.env.DB, Array.isArray(ids) ? ids.filter((id): id is string => typeof id === "string").slice(0, 100) : []);
+	const rules = await listRules(c.env.DB);
+	const order = ruleOrder(rules, Array.isArray(ids) ? ids.filter((id): id is string => typeof id === "string").slice(0, 100) : []);
+	requireSensitive(c, orderLetsOut(rules, order));
+	await reorderRules(c.env.DB, order, rules);
 	return c.json({ success: true });
 });
 

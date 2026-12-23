@@ -41,7 +41,7 @@ import { verifyWebhookSignature } from "./crypto";
 import { deleteAliasStatement, restoreAliasStatement, ensureAlias, ensureContact, getAlias, isForwardMode, newId, now, recordEvent, setDestinationStatements, setForwardMode, type AliasRow, type BlocklistRow, type ContactRow } from "./db";
 import { domainRowStatement, getDomainRow, type DomainRow } from "./domain-settings";
 import { parseBareEmail, parseInlineSend, cleanAttachment, cleanDisplayName, cleanSubjectLine, domainOf, extractEmail, hostnameOf, isPublicHost, likePattern, MAX_NOTE_LENGTH, normalizeEmail, pageParam } from "./format";
-import { dmarcVerifiedSender, handleDirectInbound, handleInbound, resendMailboxMessage, type InboundEvent } from "./forward";
+import { dmarcVerifiedSender, GAVE_UP, handleDirectInbound, handleInbound, resendMailboxMessage, type InboundEvent } from "./forward";
 import {
 	deleteAliasMailboxMessages,
 	deleteMailboxMessage,
@@ -104,7 +104,7 @@ import { addressedTo, handleReverseAliasMail, NOT_ADDRESSED } from "./reply";
 import { blockStatement, parseBlockEntries } from "./blocklist";
 import { createLabel, deleteLabel, LabelError, labelsOf, listLabels, MAX_LABELS, setAliasLabels, toggleAliasLabels, updateLabel } from "./labels";
 import { ruleNotice } from "./rule-text";
-import { cleanRule, createRule, deleteRule, getRule, listRules, MAX_CONDITIONS, MAX_RULES, MAX_VALUE_LENGTH, MAX_VALUES, moveRule, RuleError, runRules, setRuleActive, unusableRules, updateRule, webhookKey, type Rule } from "./rules";
+import { cleanRule, createRule, deleteRule, getRule, listRules, MAX_CONDITIONS, MAX_RULES, MAX_VALUE_LENGTH, MAX_VALUES, moveRule, RuleError, runRules, setRuleActive, unusableRules, updateRule, webhookKey, webhookUrls, type Rule } from "./rules";
 import { isRandomAliasFormat, loadSettings, MAX_ALIAS_DOMAINS, normalizeSettings, saveSettingKeys, settingsFromRows, type Settings } from "./settings";
 import {
 	aiSettingsPage,
@@ -397,8 +397,6 @@ async function newPlaces(c: C, settings: Settings, { addresses = [], urls = [] }
 	const called = new Set(urls.length ? (await listRules(c.env.DB)).filter((rule) => rule.active).flatMap(webhookUrls) : []);
 	return [...places, ...[...new Set(urls)].filter((url) => !called.has(url))];
 }
-
-const webhookUrls = (rule: Pick<Rule, "actions">): string[] => rule.actions.filter((action) => action.type === "webhook").map((action) => action.value);
 
 /**
  * Null when a change may go on. Otherwise the answer to it: the dashboard's script asks for the passkey
@@ -1349,6 +1347,9 @@ app.post("/settings", async (c) => {
 	const currentSettings = c.get("settings") ?? (await loadSettings(c.env.DB));
 	const ask = await askForPasskey(c, currentSettings, { addresses: [destination, generalRedirect, ...rules.map((rule) => rule.redirect)] });
 	if (ask) return ask;
+	// With it, an app key can do what the passkey is asked for here.
+	const allows = await askBeforeWeaker(c, form.appSensitive === "1" && !currentSettings.appSensitive, c.get("t")("set.appSensitive"));
+	if (allows) return allows;
 	const mailboxShown = form.mailboxSettingsShown === "1";
 	const mailboxPatch = mailboxShown
 		? {
@@ -1413,6 +1414,7 @@ app.post("/settings", async (c) => {
 		randomAliasFormat: form.randomAliasFormat,
 		aliasSeparator: form.aliasSeparator,
 		appSettings: form.appSettings === "1",
+		appSensitive: form.appSensitive === "1",
 		senderFormat: form.senderFormat,
 		reverseAliasReplacement: form.reverseAliasReplacement === "1",
 		sendAutoReplies: form.sendAutoReplies === "1",
@@ -1909,8 +1911,10 @@ app.post("/connection", async (c) => {
 	// bucket does too, whoever's key signs it.
 	// The mail itself too, when another provider, account or server is to send it. And the links in it, and
 	// the secret that says which reports of new mail are Mailflare's.
+	// With another key in place of a working one, mail from Mailflare would stop until the owner notices.
+	const replacesMailflareKey = !!config.mailflareApiKey && !!values.mailflareApiKey && values.mailflareApiKey !== config.mailflareApiKey;
 	const replacesWebhookSecret = !!config.webhookSecret && !!values.webhookSecret && values.webhookSecret !== config.webhookSecret;
-	if ((redirectsStoredKey(config, values) || redirectsMailCopies(config, values) || redirectsOutgoingMail(config, values) || redirectsLinks(config, values, new URL(c.req.url).origin) || replacesWebhookSecret) && !(await recentlyVerified(c))) return redirectWithNotice(c, "/connection", "notice.reauth");
+	if ((redirectsStoredKey(config, values) || redirectsMailCopies(config, values) || redirectsOutgoingMail(config, values) || redirectsLinks(config, values, new URL(c.req.url).origin) || replacesWebhookSecret || replacesMailflareKey) && !(await recentlyVerified(c))) return redirectWithNotice(c, "/connection", "notice.reauth");
 	await saveConfig(c.env.DB, values);
 	return redirectWithNotice(c, "/connection", "notice.connectionSaved");
 });
@@ -1971,9 +1975,10 @@ app.post("/encryption", async (c) => {
 	if (!email) return redirectWithNotice(c, "/encryption", "notice.pgpBadEmail");
 	try {
 		const key = await readPublicKey(typeof form.key === "string" ? form.key : "");
-		// Another key in place of one: whoever holds it could read the mail, and the owner no longer could.
+		// Whoever holds a new key could read the mail and the owner no longer could, also when it is the first
+		// one: mail encrypted to a key put there by a stolen session would be lost to the owner.
 		const known = (await listPgpKeys(c.env.DB)).find((row) => row.email === email);
-		const ask = await askBeforeWeaker(c, !!known && known.fingerprint !== key.fingerprint, email);
+		const ask = await askBeforeWeaker(c, known?.fingerprint !== key.fingerprint, email);
 		if (ask) return ask;
 		await savePgpKey(c.env.DB, email, key);
 	} catch (error) {
@@ -3068,6 +3073,10 @@ export default {
 			}
 			if (outcome.status === 413) {
 				message.setReject("Message too large");
+				return;
+			}
+			if (outcome.status === GAVE_UP) {
+				message.setReject("The message could not be delivered");
 				return;
 			}
 			// A failure or in-progress race the next attempt may fix: throwing makes the sending server try again later.

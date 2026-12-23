@@ -226,14 +226,15 @@ mailGateway.get("/status", async (c) => {
 
 mailGateway.get("/imap/folders", async (c) => {
 	const db = c.env.DB;
-	const [stats, uidStates] = await Promise.all([folderStats(db), allFolderUidStates(db)]);
+	// A LIST needs the names only, and mail apps ask for it often: counting reads every message's row.
+	const counted = c.req.query("counts") !== "0";
+	const [stats, uidStates] = await Promise.all([counted ? folderStats(db) : null, allFolderUidStates(db)]);
 	const folders = MAILBOX_FOLDERS.map((name) => ({
 		name,
 		specialUse: SPECIAL_USE[name],
 		uidvalidity: uidStates[name].uidvalidity,
 		uidnext: uidStates[name].uidnext,
-		exists: stats[name].total,
-		unseen: stats[name].unread,
+		...(stats ? { exists: stats[name].total, unseen: stats[name].unread } : {}),
 	}));
 	return c.json({ folders });
 });
@@ -577,10 +578,14 @@ mailGateway.post("/smtp/send", async (c) => {
 	}
 	const mailFrom = extractEmail(body.mailFrom);
 	if (!mailFrom) return c.json({ error: "Invalid mailFrom address" }, 400);
-	const recipients = [...new Set(body.rcptTo.map((r) => (typeof r === "string" ? extractEmail(r) : null)).filter((r): r is string => !!r))].slice(
-		0,
-		MAX_SMTP_RECIPIENTS,
-	);
+	// All or none: one left out here would get nothing, while the mail app shows the message as sent.
+	const recipients: string[] = [];
+	for (const written of body.rcptTo) {
+		const address = typeof written === "string" ? extractEmail(written) : null;
+		if (!address) return c.json({ error: `Unusable recipient address: ${String(written).slice(0, 100)}` }, 400);
+		if (!recipients.includes(address)) recipients.push(address);
+		if (recipients.length > MAX_SMTP_RECIPIENTS) return c.json({ error: `Too many recipients: at most ${MAX_SMTP_RECIPIENTS}` }, 400);
+	}
 	if (!recipients.length) return c.json({ error: "No valid recipients" }, 400);
 
 	// Decode and size-check the raw body before hitting D1.

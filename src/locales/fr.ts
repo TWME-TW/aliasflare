@@ -349,6 +349,8 @@ const dictionary: Dictionary = {
 	"hist.sourceId": "ID à la source",
 	"set.appSettings": "Autoriser les applications à modifier les paramètres",
 	"set.appSettingsHelp": "Les applications SimpleLogin et addy.io peuvent modifier ce que montrent leurs écrans de paramètres : le format des alias, le domaine d'alias par défaut, le format de l'adresse de l'expéditeur, l'adresse de transfert par défaut, la liste de blocage et les règles. Les paramètres de connexion, d'API et de clés ne peuvent être modifiés qu'ici.",
+	"set.appSensitive": "Autoriser les applications à envoyer le courrier vers de nouvelles destinations",
+	"set.appSensitiveHelp": "Les applications peuvent aussi ajouter des adresses de transfert, ajouter des règles qui appellent un nouveau webhook, et remplacer ou désactiver le chiffrement. Ici, ces changements demandent votre clé d'accès ; une application n’a besoin que de sa clé, donc quiconque l’obtient pourrait se faire envoyer votre courrier. Laissez cette option désactivée, sauf si vous gérez cela dans une application.",
 	"set.uiLanguage": "Langue du tableau de bord",
 	"set.uiLanguageHelp": "Enregistrée dans ce navigateur. Tant que vous n'en choisissez pas une, le tableau de bord suit la langue de votre navigateur.",
 	"dash.search": "Rechercher des alias",

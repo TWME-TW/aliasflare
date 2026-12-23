@@ -328,6 +328,8 @@ const dictionary: Dictionary = {
 	"hist.sourceId": "来源中的 ID",
 	"set.appSettings": "允许应用更改设置",
 	"set.appSettingsHelp": "SimpleLogin 和 addy.io 的应用可以更改其设置界面中显示的项目：别名格式、默认别名域名、发件人地址格式、默认转发地址、屏蔽列表和规则。连接、API 和密钥的设置只能在这里更改。",
+	"set.appSensitive": "允许应用将邮件发送到新的地方",
+	"set.appSensitiveHelp": "应用还可以添加转发地址、添加调用新 webhook 的规则，以及更换或关闭加密。在这里进行这些更改需要通行密钥，而应用只需要它的密钥，因此任何拿到该密钥的人都可能让你的邮件发送给自己。除非你在应用中管理这些内容，否则请保持关闭。",
 	"set.uiLanguage": "管理界面语言",
 	"set.uiLanguageHelp": "保存在此浏览器中。在你选择之前，管理界面会跟随浏览器的语言。",
 	"dash.search": "搜索别名",

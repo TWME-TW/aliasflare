@@ -233,6 +233,18 @@ export const encryptionDependsOnOrder = (a: RuleInput, b: RuleInput): boolean =>
 	return first !== undefined && second !== undefined && first !== second;
 };
 
+/** Whether another order lets mail out: past a rule that stopped it, or unencrypted. `order` holds the ids of all `rules`. */
+export function orderLetsOut(rules: Rule[], order: string[]): boolean {
+	const place = new Map(order.map((id, index) => [id, index]));
+	return rules.some((first, at) =>
+		rules.slice(at + 1).some((second) => {
+			if (place.get(first.id)! < place.get(second.id)!) return false;
+			const [a, b] = [contents(first), contents(second)];
+			return encryptionDependsOnOrder(a, b) || (stops(a) && b.active && sendsOut(b));
+		}),
+	);
+}
+
 /** Whether mail, or word of it, could reach someone it does not reach now, or go there unencrypted. */
 export function ruleNeedsPasskey(proposal: RuleProposal): boolean {
 	if (proposal.tool === "delete_rule") {

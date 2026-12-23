@@ -7,7 +7,7 @@ import tls from "node:tls";
 import type { Duplex } from "node:stream";
 import { cleanProtocolText, GatewayError, type GatewayCredentials, type MailGatewayClient, type Pop3MessageSummary } from "./gateway.js";
 import type { BridgeTlsOptions } from "./imap.js";
-import { drained, loginDeadline, MAX_LOGIN_FAILURES, MAX_PREAUTH_BYTES, PREAUTH_TIMEOUT_MS } from "./session.js";
+import { drained, loginDeadline, loginLimiter, MAX_LOGIN_FAILURES, MAX_PREAUTH_BYTES, PREAUTH_TIMEOUT_MS } from "./session.js";
 
 export type Pop3ServerOptions = {
 	gateway: MailGatewayClient;
@@ -81,6 +81,13 @@ export function attachPop3Session(socket: Duplex, opts: Pop3ServerOptions, initi
 	let loginFailures = 0;
 	if (socket instanceof net.Socket) socket.setTimeout(PREAUTH_TIMEOUT_MS, () => socket.destroy());
 	loginDeadline(socket, () => !!creds);
+	const address = socket instanceof net.Socket ? socket.remoteAddress : undefined;
+	const countFailure = () => {
+		loginFailures += 1;
+		if (loginFailures < MAX_LOGIN_FAILURES) return;
+		closing = true;
+		activeSocket.end();
+	};
 
 	const write = (text: string | Buffer) => {
 		if (!closing && !activeSocket.destroyed && activeSocket.writable) activeSocket.write(text);
@@ -146,18 +153,20 @@ export function attachPop3Session(socket: Duplex, opts: Pop3ServerOptions, initi
 						write("-ERR Send USER first\r\n");
 						return;
 					}
+					if (loginLimiter.blocked(address)) {
+						write("-ERR [SYS/TEMP] Too many failed logins, try again later\r\n");
+						countFailure();
+						return;
+					}
 					const candidate = { username: pendingUser, password: arg };
 					const status = await opts.gateway.status(candidate).catch((error) => {
-						if (!(error instanceof GatewayError) || error.status !== 401) throw error;
-						return null;
+						if (!(error instanceof GatewayError) || (error.status !== 401 && error.status !== 429)) throw error;
+						return error.status;
 					});
-					if (!status) {
-						loginFailures += 1;
-						write("-ERR [AUTH] Invalid credentials\r\n");
-						if (loginFailures >= MAX_LOGIN_FAILURES) {
-							closing = true;
-							activeSocket.end();
-						}
+					if (typeof status === "number") {
+						if (status === 401) loginLimiter.failed(address);
+						write(status === 401 ? "-ERR [AUTH] Invalid credentials\r\n" : "-ERR [SYS/TEMP] Too many requests, try again later\r\n");
+						countFailure();
 						return;
 					}
 					if (!status.protocols.pop3) {

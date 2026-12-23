@@ -334,6 +334,8 @@ const dictionary: Dictionary = {
 	"hist.sourceId": "ID ở nguồn",
 	"set.appSettings": "Cho phép ứng dụng thay đổi cài đặt",
 	"set.appSettingsHelp": "Các ứng dụng SimpleLogin và addy.io có thể thay đổi những gì màn hình cài đặt của chúng hiển thị: định dạng bí danh, tên miền bí danh mặc định, định dạng địa chỉ người gửi, địa chỉ chuyển tiếp mặc định, danh sách chặn và quy tắc. Cài đặt kết nối, API và khóa chỉ có thể thay đổi tại đây.",
+	"set.appSensitive": "Cho phép ứng dụng gửi thư đến nơi mới",
+	"set.appSensitiveHelp": "Ứng dụng cũng có thể thêm địa chỉ chuyển tiếp, thêm quy tắc gọi webhook mới, và thay hoặc tắt mã hóa. Ở đây các thay đổi này cần passkey của bạn; ứng dụng chỉ cần khóa của nó, nên bất kỳ ai có được khóa đó đều có thể khiến thư của bạn được gửi cho họ. Hãy để tắt trừ khi bạn quản lý những việc này trong ứng dụng.",
 	"set.uiLanguage": "Ngôn ngữ bảng điều khiển",
 	"set.uiLanguageHelp": "Được lưu trong trình duyệt này. Cho đến khi bạn chọn, bảng điều khiển sẽ theo ngôn ngữ của trình duyệt.",
 	"dash.search": "Tìm bí danh",
