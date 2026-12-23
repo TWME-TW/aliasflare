@@ -79,9 +79,13 @@ export async function deleteMailPassword(db: D1Database, id: string): Promise<vo
 	await db.prepare("DELETE FROM mail_passwords WHERE id = ?").bind(id).run();
 }
 
+const MAX_AUTH_HEADER_LENGTH = 512;
+const MAX_USERNAME_LENGTH = 120;
+
 /** Parses Basic (`username:afm_...`) or Bearer (`afm_...`) credentials from request headers. */
 export function parseMailCredentials(headers: { get(name: string): string | null }): { username: string | null; password: string } | null {
 	const auth = headers.get("Authorization")?.trim() ?? "";
+	if (!auth || auth.length > MAX_AUTH_HEADER_LENGTH) return null;
 	const basic = auth.match(/^Basic\s+([A-Za-z0-9+/=]+)$/i)?.[1];
 	if (basic) {
 		try {
@@ -89,6 +93,7 @@ export function parseMailCredentials(headers: { get(name: string): string | null
 			const colon = decoded.indexOf(":");
 			if (colon < 0) return null;
 			const username = decoded.slice(0, colon).trim().toLowerCase();
+			if (username.length > MAX_USERNAME_LENGTH) return null;
 			const password = decoded.slice(colon + 1);
 			if (!password.startsWith(PASSWORD_PREFIX) || password.length > 100) return null;
 			return { username: username || null, password };
@@ -98,8 +103,9 @@ export function parseMailCredentials(headers: { get(name: string): string | null
 	}
 	const bearer = auth.match(/^Bearer\s+(\S+)$/i)?.[1];
 	if (bearer && bearer.startsWith(PASSWORD_PREFIX) && bearer.length <= 100) {
-		const userHeader = headers.get("X-Mail-Username")?.trim().toLowerCase() || null;
-		return { username: userHeader, password: bearer };
+		const rawUser = headers.get("X-Mail-Username")?.trim().toLowerCase() ?? "";
+		if (rawUser.length > MAX_USERNAME_LENGTH) return null;
+		return { username: rawUser || null, password: bearer };
 	}
 	return null;
 }

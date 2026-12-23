@@ -381,7 +381,7 @@ const dictionary: Dictionary = {
 	"bulk.apply": "Aiwatar",
 	"bulk.selected": "An zaɓi {count}",
 	"bulk.confirmDelete": "Goge laƙabin da aka zaɓa? Za su daina tura saƙo. Za ka iya mayar da su daga Waɗanda aka goge.",
-	"bulk.confirmForget": "Goge laƙabin da aka zaɓa har abada tare da abokan hulɗarsu da laƙabin juyawa? Ba za a iya mayar da wannan ba.",
+	"bulk.confirmForget": "Goge laƙabin da aka zaɓa har abada tare da abokan hulɗarsu, laƙabin juyawa da imel ɗin da aka adana? Ba za a iya mayar da wannan ba.",
 	"bulk.noneSelected": "Da farko zaɓi aƙalla laƙabi ɗaya.",
 	"notice.bulkDone": "An sabunta laƙabi {count}.",
 	"notice.bulkBad": "Zaɓi aiki da aƙalla laƙabi ɗaya.",

@@ -238,12 +238,12 @@ export async function deleteRecipient(db: D1Database, settings: Settings, id: st
 	}
 	const ts = now();
 	await db.batch([
-		db.prepare("DELETE FROM alias_recipients WHERE recipient_email = ?").bind(match.email),
-		db.prepare("UPDATE aliases SET destination = NULL, updated_at = ? WHERE destination = ?").bind(ts, match.email),
+		db.prepare("DELETE FROM alias_recipients WHERE lower(recipient_email) = ?").bind(match.email),
+		db.prepare("UPDATE aliases SET destination = NULL, updated_at = ? WHERE lower(destination) = ?").bind(ts, match.email),
 		db.prepare("UPDATE contacts SET destination = NULL WHERE lower(destination) = ?").bind(match.email),
-		db.prepare("UPDATE domains SET default_recipient = NULL, updated_at = ? WHERE default_recipient = ?").bind(ts, match.email),
-		db.prepare("DELETE FROM pgp_keys WHERE email = ?").bind(match.email),
-		db.prepare("DELETE FROM recipients WHERE email = ?").bind(match.email),
+		db.prepare("UPDATE domains SET default_recipient = NULL, updated_at = ? WHERE lower(default_recipient) = ?").bind(ts, match.email),
+		db.prepare("DELETE FROM pgp_keys WHERE lower(email) = ?").bind(match.email),
+		db.prepare("DELETE FROM recipients WHERE lower(email) = ?").bind(match.email),
 	]);
 	await syncPgpRecipients(db);
 }

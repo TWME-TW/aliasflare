@@ -55,16 +55,25 @@ export function attachSmtpSession(socket: Duplex, opts: SmtpServerOptions, initi
 	// have the rest run as commands, sending a second message (SMTP smuggling).
 	let afterCrlf = true;
 	let buffer: Buffer<ArrayBufferLike> = Buffer.alloc(0);
+	let pendingChunks: Buffer[] = [];
+	let pendingBytes = 0;
 	let processing = Promise.resolve();
 	let pendingLines = 0;
 	let paused = false;
+	let closing = false;
 	// Raised by STARTTLS: lines that arrived in the clear behind it are dropped, not run under TLS.
 	let generation = 0;
 	let loginFailures = 0;
 	if (socket instanceof net.Socket) socket.setTimeout(PREAUTH_TIMEOUT_MS, () => socket.destroy());
 
+	const clearBuffer = () => {
+		buffer = Buffer.alloc(0);
+		pendingChunks = [];
+		pendingBytes = 0;
+	};
+
 	const write = (text: string) => {
-		if (!activeSocket.destroyed && activeSocket.writable) activeSocket.write(text);
+		if (!closing && !activeSocket.destroyed && activeSocket.writable) activeSocket.write(text);
 	};
 
 	const resetEnvelope = () => {
@@ -97,7 +106,10 @@ export function attachSmtpSession(socket: Duplex, opts: SmtpServerOptions, initi
 			} else {
 				loginFailures += 1;
 				write("535 5.7.8 Authentication credentials invalid\r\n");
-				if (loginFailures >= MAX_LOGIN_FAILURES) activeSocket.end("421 4.7.0 Too many failed logins\r\n");
+				if (loginFailures >= MAX_LOGIN_FAILURES) {
+					closing = true;
+					activeSocket.end("421 4.7.0 Too many failed logins\r\n");
+				}
 			}
 		}
 	};
@@ -132,7 +144,15 @@ export function attachSmtpSession(socket: Duplex, opts: SmtpServerOptions, initi
 				write("552 5.3.4 Message exceeds fixed maximum message size\r\n");
 				return;
 			}
-			const raw = Buffer.concat(parts.flatMap((part) => [part, CRLF]));
+			const totalLen = parts.reduce((sum, part) => sum + part.byteLength + 2, 0);
+			const raw = Buffer.allocUnsafe(totalLen);
+			let offset = 0;
+			for (const part of parts) {
+				part.copy(raw, offset);
+				offset += part.byteLength;
+				CRLF.copy(raw, offset);
+				offset += 2;
+			}
 			try {
 				const result = await opts.gateway.smtpSend(creds!, from, rcpts, raw);
 				write(`250 2.0.0 Queued (${cleanProtocolText(result.messageIds[0] ?? "ok", 128)})\r\n`);
@@ -156,7 +176,12 @@ export function attachSmtpSession(socket: Duplex, opts: SmtpServerOptions, initi
 			return;
 		}
 		if (authStage === "login_user") {
-			loginUser = Buffer.from(line.trim(), "base64").toString("utf8");
+			loginUser = Buffer.from(line.trim(), "base64").toString("utf8").trim();
+			if (!loginUser) {
+				authStage = null;
+				write("535 5.7.8 Authentication credentials invalid\r\n");
+				return;
+			}
 			authStage = "login_pass";
 			write("334 UGFzc3dvcmQ6\r\n"); // Password:
 			return;
@@ -190,7 +215,7 @@ export function attachSmtpSession(socket: Duplex, opts: SmtpServerOptions, initi
 			const rawSock = activeSocket;
 			rawSock.removeAllListeners("data");
 			generation += 1;
-			buffer = Buffer.alloc(0);
+			clearBuffer();
 			const tlsSock = new tls.TLSSocket(rawSock, { isServer: true, cert: opts.tls.cert, key: opts.tls.key });
 			activeSocket = tlsSock;
 			isSecure = true;
@@ -289,8 +314,22 @@ export function attachSmtpSession(socket: Duplex, opts: SmtpServerOptions, initi
 
 	const bindSocketEvents = (sock: Duplex) => {
 		sock.on("data", (chunk: Buffer | string) => {
+			if (closing) return;
 			const incoming = typeof chunk === "string" ? Buffer.from(chunk, "utf8") : chunk;
-			buffer = buffer.length ? Buffer.concat([buffer, incoming]) : incoming;
+			if (buffer.length + pendingBytes + incoming.length > MAX_LINE_BYTES && incoming.indexOf(0x0a) < 0) {
+				write("500 5.5.6 Line too long\r\n");
+				closing = true;
+				clearBuffer();
+				sock.destroy();
+				return;
+			}
+			pendingChunks.push(incoming);
+			pendingBytes += incoming.length;
+			if (incoming.indexOf(0x0a) < 0) return;
+			if (buffer.length > 0) pendingChunks.unshift(buffer);
+			buffer = pendingChunks.length === 1 ? pendingChunks[0]! : Buffer.concat(pendingChunks, buffer.length + pendingBytes);
+			pendingChunks = [];
+			pendingBytes = 0;
 			let nl: number;
 			// Lines are kept as raw bytes; commands are decoded only when they run, so DATA bodies
 			// (which may hold arbitrary 8BITMIME bytes) pass through unmodified.
@@ -307,7 +346,7 @@ export function attachSmtpSession(socket: Duplex, opts: SmtpServerOptions, initi
 				}
 				processing = processing
 					.then(() => {
-						if (gen !== generation) return;
+						if (gen !== generation || closing) return;
 						if (inData) {
 							const startsLine = afterCrlf;
 							afterCrlf = crlf;
@@ -330,11 +369,21 @@ export function attachSmtpSession(socket: Duplex, opts: SmtpServerOptions, initi
 			}
 			if (buffer.byteLength > MAX_LINE_BYTES) {
 				write("500 5.5.6 Line too long\r\n");
+				closing = true;
+				clearBuffer();
 				sock.destroy();
 			}
 		});
+		sock.on("close", () => {
+			closing = true;
+			clearBuffer();
+		});
 		// Without a listener, one reset connection would crash the whole bridge.
-		sock.on("error", () => sock.destroy());
+		sock.on("error", () => {
+			closing = true;
+			clearBuffer();
+			sock.destroy();
+		});
 	};
 
 	bindSocketEvents(activeSocket);

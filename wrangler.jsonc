@@ -4,9 +4,9 @@
 	"main": "src/index.ts",
 	"compatibility_date": "2026-11-01",
 	"compatibility_flags": ["nodejs_compat"],
-	// The app icons and manifest (installing the dashboard as an app). Cloudflare serves these
-	// files itself, without running the Worker.
-	"assets": { "directory": "public" },
+	// The app icons and manifest (installing the dashboard as an app). run_worker_first lets
+	// the Worker enforce WKD host isolation on openpgpkey.<aliasDomain> before serving public/.
+	"assets": { "directory": "public", "binding": "ASSETS", "run_worker_first": true },
 	// Copies the browser build of OpenPGP.js into public/vendor (key pairs made in the dashboard).
 	"build": { "command": "node scripts/vendor-openpgp.mjs" },
 	// Query strings (searches, addresses in notices) are left out of logs and traces.

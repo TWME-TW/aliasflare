@@ -327,18 +327,68 @@ export function blocklistCandidates(email: string): string[] {
 	return [normalized, ...domains];
 }
 
-function blocklistStatement(db: D1Database, emails: string[]): D1PreparedStatement | null {
-	// One parameter however many there are: a list cut to D1's limit would leave the last senders unchecked.
-	const candidates = [...new Set(emails.flatMap((email) => blocklistCandidates(email)).filter(Boolean))];
-	if (!candidates.length) return null;
-	return db.prepare("SELECT * FROM blocklist WHERE value IN (SELECT value FROM json_each(?)) ORDER BY kind = 'address' DESC, length(value) DESC LIMIT 1").bind(JSON.stringify(candidates));
+const BLOCKLIST_CHUNK = 90;
+
+/**
+ * Chunked blocklist lookup statements covering every candidate for every sender without
+ * silently truncating past D1's 100-parameter limit. Exact addresses and apex domains come first.
+ */
+export function blocklistStatements(db: D1Database, emails: string[]): D1PreparedStatement[] {
+	const seen = new Set<string>();
+	const ordered: string[] = [];
+	const perSender = emails.map((email) => blocklistCandidates(email));
+	const push = (value: string) => {
+		if (!value || seen.has(value)) return;
+		seen.add(value);
+		ordered.push(value);
+	};
+	// Breadth-first: every exact address first, then apex domains, then deeper subdomains.
+	for (const list of perSender) if (list[0]) push(list[0]);
+	for (const list of perSender) if (list.length > 1) push(list[list.length - 1]!);
+	for (const list of perSender) for (const item of list) push(item);
+	const statements: D1PreparedStatement[] = [];
+	for (let i = 0; i < ordered.length; i += BLOCKLIST_CHUNK) {
+		const chunk = ordered.slice(i, i + BLOCKLIST_CHUNK);
+		const placeholders = chunk.map(() => "?").join(", ");
+		statements.push(
+			db
+				.prepare(`SELECT * FROM blocklist WHERE value IN (${placeholders}) ORDER BY kind = 'address' DESC, length(value) DESC LIMIT 1`)
+				.bind(...chunk),
+		);
+	}
+	return statements;
 }
 
-const countBlocked = (db: D1Database, row: BlocklistRow) => db.prepare("UPDATE blocklist SET hits = hits + 1, last_blocked_at = ? WHERE id = ?").bind(now(), row.id).run();
+/** Picks the highest-precedence blocklist match (exact address before domain, then longest value). */
+export function bestBlocklistMatch(rows: (BlocklistRow | undefined | null)[]): BlocklistRow | null {
+	let best: BlocklistRow | null = null;
+	for (const row of rows) {
+		if (!row) continue;
+		if (
+			!best ||
+			(row.kind === "address" && best.kind !== "address") ||
+			(row.kind === best.kind && row.value.length > best.value.length)
+		) {
+			best = row;
+		}
+	}
+	return best;
+}
+
+export const countBlocked = (db: D1Database, row: BlocklistRow) =>
+	db.prepare("UPDATE blocklist SET hits = hits + 1, last_blocked_at = ? WHERE id = ?").bind(now(), row.id).run();
 
 /** Returns the matching blocklist entry for one or more sender addresses, counting the hit. */
 export async function matchBlocklistAny(db: D1Database, emails: string[]): Promise<BlocklistRow | null> {
-	const row = (await blocklistStatement(db, emails)?.first<BlocklistRow>()) ?? null;
+	const statements = blocklistStatements(db, emails);
+	if (!statements.length) return null;
+	let row: BlocklistRow | null;
+	if (statements.length === 1) {
+		row = (await statements[0]!.first<BlocklistRow>()) ?? null;
+	} else {
+		const results = await db.batch<BlocklistRow>(statements);
+		row = bestBlocklistMatch(results.map((res) => res.results[0]));
+	}
 	if (row) await countBlocked(db, row);
 	return row;
 }
@@ -352,9 +402,9 @@ export async function matchBlockedSenders(db: D1Database, aliasAddress: string, 
 	const rest = [...new Set(others)].filter((email) => email !== from);
 	if (!rest.length) return { blocklist: await matchBlocklistAny(db, [from]), contact: false };
 	const contact = db.prepare("SELECT 1 FROM contacts WHERE alias_address = ? AND email IN (SELECT value FROM json_each(?)) AND blocked = 1 LIMIT 1").bind(aliasAddress, JSON.stringify(rest));
-	const listed = blocklistStatement(db, [from, ...rest]);
-	const [contacts, entries] = await db.batch<Record<string, unknown>>(listed ? [contact, listed] : [contact]);
-	const row = (entries?.results[0] as BlocklistRow | undefined) ?? null;
+	const listed = blocklistStatements(db, [from, ...rest]);
+	const [contacts, ...entries] = await db.batch<Record<string, unknown>>([contact, ...listed]);
+	const row = bestBlocklistMatch(entries.map((res) => res.results[0] as BlocklistRow | undefined));
 	if (row) await countBlocked(db, row);
 	return { blocklist: row, contact: contacts!.results.length > 0 };
 }

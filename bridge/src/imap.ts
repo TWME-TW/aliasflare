@@ -30,8 +30,11 @@ const MAX_IMAP_BUFFER_BYTES = 10 * 1024 * 1024 + 64 * 1024;
 const MAX_PENDING_IMAP_COMMANDS = 128;
 /** Before a login nothing a client sends is longer than a command line and its password. */
 const MAX_PREAUTH_BUFFER_BYTES = 64 * 1024;
-/** Flags the Worker takes away at a time (see its expunge route). */
+/** Messages the Worker lists, removes, and changes or moves at a time (see its routes), and the most one folder shows. */
+const LIST_PAGE = 1000;
 const EXPUNGE_BATCH = 500;
+const BATCH = 100;
+const MAX_LISTED_MESSAGES = 100_000;
 /** While idle, a look at the next UID shows new mail; every so often the whole folder is counted for what was removed elsewhere. */
 const IDLE_FULL_CHECK_EVERY = 10;
 /** The Worker allows a number of requests a minute for each password: a long FETCH waits its turn. */
@@ -151,7 +154,10 @@ export function attachImapSession(socket: Duplex, opts: ImapServerOptions, initi
 	let idleInFlight = false;
 	let pendingAuthPlainTag: string | null = null;
 	let pendingAppend: { tag: string; folder: string; flags: string[]; remaining: number; chunks: Buffer[] } | null = null;
-	let buffer = Buffer.alloc(0);
+	let buffer: Buffer<ArrayBufferLike> = Buffer.alloc(0);
+	// Accumulate incoming TCP chunks without O(n^2) Buffer.concat on every packet.
+	let pendingChunks: Buffer[] = [];
+	let pendingBytes = 0;
 	let processing = Promise.resolve();
 	let pendingCommands = 0;
 	// Raised by STARTTLS: lines that arrived in the clear behind it are dropped, not run under TLS.
@@ -162,19 +168,33 @@ export function attachImapSession(socket: Duplex, opts: ImapServerOptions, initi
 	// the way: the literal's bytes, then the rest of the command's line.
 	let discardBytes = 0;
 	let discardLine = false;
-	// Set when the bridge cuts the connection: nothing still queued runs.
+	// Set when the bridge cuts the connection or the socket closes/errors: nothing still queued runs.
 	let closing = false;
 	const idlePollMs = Math.max(15_000, opts.idlePollMs ?? 60_000);
 	if (socket instanceof net.Socket) socket.setTimeout(PREAUTH_TIMEOUT_MS, () => socket.destroy());
 
+	const flushChunks = () => {
+		if (!pendingChunks.length) return;
+		if (buffer.length > 0) pendingChunks.unshift(buffer);
+		buffer = pendingChunks.length === 1 ? pendingChunks[0]! : Buffer.concat(pendingChunks, buffer.length + pendingBytes);
+		pendingChunks = [];
+		pendingBytes = 0;
+	};
+
+	const clearBuffer = () => {
+		buffer = Buffer.alloc(0);
+		pendingChunks = [];
+		pendingBytes = 0;
+	};
+
 	const write = (text: string | Buffer) => {
-		if (!activeSocket.destroyed && activeSocket.writable) activeSocket.write(text);
+		if (!closing && !activeSocket.destroyed && activeSocket.writable) activeSocket.write(text);
 	};
 
 	const cutOff = (reason: string) => {
 		closing = true;
 		stopIdle();
-		buffer = Buffer.alloc(0);
+		clearBuffer();
 		if (!activeSocket.destroyed && activeSocket.writable) {
 			const timer = setTimeout(() => activeSocket.destroy(), 1_000);
 			timer.unref?.();
@@ -204,23 +224,41 @@ export function attachImapSession(socket: Duplex, opts: ImapServerOptions, initi
 		return caps.join(" ");
 	};
 
+	/** The whole folder, oldest first. The Worker lists 1,000 at a time: the first page alone would hide the newest mail. */
+	const loadFolderMessages = async (folder: string) => {
+		if (!creds) return null;
+		const all: ImapMessageSummary[] = [];
+		let sinceUid = 0;
+		for (;;) {
+			const data = await opts.gateway.imapMessages(creds, folder, sinceUid);
+			all.push(...data.messages);
+			const lastUid = data.messages[data.messages.length - 1]?.uid ?? 0;
+			if (data.messages.length < LIST_PAGE || lastUid <= sinceUid || all.length >= MAX_LISTED_MESSAGES) return { ...data, messages: all };
+			sinceUid = lastUid;
+		}
+	};
+
 	/**
-	 * Reads the selected folder again and tells the client what is different. It numbers the messages by
-	 * itself from these answers: were one missing, "STORE 5 +FLAGS (\Deleted)" would hit another message.
+	 * Tells the client which messages are gone, the last first (RFC 3501 7.4.1), and numbers the rest again.
+	 * It numbers them by itself from these answers: were one missing, "STORE 5 +FLAGS (\Deleted)" would hit
+	 * another message.
 	 */
+	const announceGone = (gone: (message: ListedMessage) => boolean) => {
+		const removed = cachedMessages.filter(gone);
+		if (!removed.length) return;
+		for (const msg of removed.reverse()) write(`* ${msg.seq} EXPUNGE\r\n`);
+		cachedMessages = cachedMessages.filter((msg) => !gone(msg)).map((msg, i) => ({ ...msg, seq: i + 1 }));
+	};
+
+	/** Reads the selected folder again and tells the client what is different. */
 	const refreshSelected = async (stillWanted: () => boolean = () => true) => {
 		const folder = selectedFolder;
 		if (!creds || !folder) return;
-		const data = await opts.gateway.imapMessages(creds, folder);
-		if (selectedFolder !== folder || !stillWanted()) return;
+		const data = await loadFolderMessages(folder);
+		if (!data || selectedFolder !== folder || !stillWanted()) return;
 		const now = new Map(data.messages.map((m) => [m.uid, m]));
-		let removed = 0;
-		for (const msg of cachedMessages) {
-			if (now.has(msg.uid)) continue;
-			write(`* ${msg.seq - removed} EXPUNGE\r\n`);
-			removed += 1;
-		}
-		const kept = cachedMessages.filter((msg) => now.has(msg.uid));
+		announceGone((msg) => !now.has(msg.uid));
+		const kept = cachedMessages;
 		cachedMessages = data.messages.map((m, i) => ({ ...m, seq: i + 1 }));
 		selectedUidNext = data.uidnext;
 		if (cachedMessages.length > kept.length) write(`* ${cachedMessages.length} EXISTS\r\n`);
@@ -323,7 +361,7 @@ export function attachImapSession(socket: Duplex, opts: ImapServerOptions, initi
 				const rawSock = activeSocket;
 				rawSock.removeAllListeners("data");
 				generation += 1;
-				buffer = Buffer.alloc(0);
+				clearBuffer();
 				const tlsSock = new tls.TLSSocket(rawSock, { isServer: true, cert: opts.tls.cert, key: opts.tls.key });
 				activeSocket = tlsSock;
 				isSecure = true;
@@ -409,9 +447,9 @@ export function attachImapSession(socket: Duplex, opts: ImapServerOptions, initi
 			if (cmd === "SELECT" || cmd === "EXAMINE") {
 				const [rawFolder] = tokenizeArgs(argStr);
 				const folderName = resolveFolderName(rawFolder ?? "");
-				let data: Awaited<ReturnType<MailGatewayClient["imapMessages"]>>;
+				let data: Awaited<ReturnType<typeof loadFolderMessages>>;
 				try {
-					data = await opts.gateway.imapMessages(creds, folderName);
+					data = await loadFolderMessages(folderName);
 				} catch (error) {
 					// RFC 3501 §6.3.1: a failed SELECT deselects any previously selected mailbox.
 					selectedFolder = null;
@@ -422,6 +460,7 @@ export function attachImapSession(socket: Duplex, opts: ImapServerOptions, initi
 					write(`${tag} NO ${msg}\r\n`);
 					return;
 				}
+				if (!data) return;
 				selectedFolder = folderName;
 				readOnly = cmd === "EXAMINE";
 				cachedMessages = data.messages.map((m, i) => ({ ...m, seq: i + 1 }));
@@ -538,10 +577,11 @@ export function attachImapSession(socket: Duplex, opts: ImapServerOptions, initi
 
 				for (const msg of matchSequenceSet(setStr, cachedMessages, isUid)) {
 					// Nobody is left to read the rest, and each message is a request to the Worker.
-					if (activeSocket.destroyed || !activeSocket.writable) return;
-					const parts: (string | Buffer)[] = [];
+					if (closing || activeSocket.destroyed) return;
+					const parts: string[] = [];
 					if (isUid || items.uid) parts.push(`UID ${msg.uid}`);
 					const raw = items.bodies.length ? await readRaw(creds, msg.id, headersOnly, partial) : null;
+					if (closing) return;
 					if (raw && !readOnly && items.bodies.some((item) => item.marksSeen) && !msg.flags.includes("\\Seen")) {
 						msg.flags = await opts.gateway.imapFlags(creds, msg.id, { add: ["\\Seen"] });
 						if (!items.flags) parts.push(`FLAGS (${formatFlags(msg.flags)})`);
@@ -550,12 +590,16 @@ export function attachImapSession(socket: Duplex, opts: ImapServerOptions, initi
 					if (items.size) parts.push(`RFC822.SIZE ${msg.size}`);
 					if (items.internalDate) parts.push(`INTERNALDATE ${formatImapDate(msg.createdAt)}`);
 					if (items.envelope) parts.push(`ENVELOPE ${buildEnvelope(msg)}`);
-					if (raw) for (const item of items.bodies) parts.push(bodyItem(item, raw));
 
 					write(`* ${msg.seq} FETCH (`);
-					for (let i = 0; i < parts.length; i += 1) {
-						if (i > 0) write(" ");
-						write(parts[i]!);
+					write(parts.join(" "));
+					// The message is written as it is, not copied into the answer: it can have 25 MB.
+					if (raw) {
+						items.bodies.forEach((item, i) => {
+							const [name, bytes] = bodyItem(item, raw);
+							write(`${i > 0 || parts.length ? " " : ""}${name}`);
+							write(bytes);
+						});
 					}
 					write(")\r\n");
 					await drained(activeSocket);
@@ -581,11 +625,14 @@ export function attachImapSession(socket: Duplex, opts: ImapServerOptions, initi
 				const flags = flagTok ? flagTok.split(/\s+/).filter(Boolean) : [];
 				const silent = action.includes(".SILENT");
 				const targets = matchSequenceSet(setStr, cachedMessages, isUid);
-				for (const msg of targets) {
-					const payload = action.startsWith("+") ? { add: flags } : action.startsWith("-") ? { remove: flags } : { set: flags };
-					msg.flags = await opts.gateway.imapFlags(creds, msg.id, payload);
-					if (!silent) {
-						write(`* ${msg.seq} FETCH (UID ${msg.uid} FLAGS (${formatFlags(msg.flags)}))\r\n`);
+				const payload = action.startsWith("+") ? { add: flags } : action.startsWith("-") ? { remove: flags } : { set: flags };
+				for (let i = 0; i < targets.length; i += BATCH) {
+					if (closing) return;
+					const chunk = targets.slice(i, i + BATCH);
+					const saved = chunk.length > 1 ? await opts.gateway.imapFlagsBatch(creds, chunk.map((m) => m.id), payload) : { [chunk[0]!.id]: await opts.gateway.imapFlags(creds, chunk[0]!.id, payload) };
+					for (const msg of chunk) {
+						msg.flags = saved[msg.id] ?? msg.flags;
+						if (!silent) write(`* ${msg.seq} FETCH (UID ${msg.uid} FLAGS (${formatFlags(msg.flags)}))\r\n`);
 					}
 				}
 				write(`${tag} OK STORE completed\r\n`);
@@ -601,14 +648,25 @@ export function attachImapSession(socket: Duplex, opts: ImapServerOptions, initi
 				const setStr = tokens[0] ?? "";
 				const dest = resolveFolderName(tokens[1] ?? "");
 				const targets = matchSequenceSet(setStr, cachedMessages, isUid);
-				try {
+				if (subCmd === "COPY") {
 					for (const msg of targets) {
-						if (subCmd === "MOVE") await opts.gateway.imapMove(creds, msg.id, dest);
-						else await opts.gateway.imapCopy(creds, msg.id, dest);
+						if (closing) return;
+						await opts.gateway.imapCopy(creds, msg.id, dest);
 					}
-				} finally {
-					// Also when it stopped halfway: the messages before that are gone from this folder.
-					if (subCmd === "MOVE") await refreshSelected();
+				} else if (dest !== selectedFolder) {
+					const moved = new Set<string>();
+					try {
+						for (let i = 0; i < targets.length; i += BATCH) {
+							if (closing) return;
+							const ids = targets.slice(i, i + BATCH).map((m) => m.id);
+							if (ids.length > 1) for (const id of await opts.gateway.imapMoveBatch(creds, ids, dest)) moved.add(id);
+							else moved.add((await opts.gateway.imapMove(creds, ids[0]!, dest)).id);
+						}
+					} finally {
+						// Also when it stopped halfway: the messages before that are gone from this folder.
+						announceGone((msg) => moved.has(msg.id));
+					}
+					await refreshSelected();
 				}
 				write(`${tag} OK ${subCmd} completed\r\n`);
 				return;
@@ -655,6 +713,12 @@ export function attachImapSession(socket: Duplex, opts: ImapServerOptions, initi
 	};
 
 	const pump = () => {
+		if (closing) return;
+		// Counted before anything else, also while a literal is awaited: unauthenticated clients must not
+		// have 10 MiB kept for them behind a pending command.
+		const buffered = buffer.length + pendingBytes;
+		if (buffered > (creds ? MAX_IMAP_BUFFER_BYTES : MAX_PREAUTH_BUFFER_BYTES)) return cutOff(creds ? "Buffer limit exceeded" : "Line too long");
+		if (!awaitingLiteral) flushChunks();
 		while (buffer.length > 0 && !awaitingLiteral && !closing) {
 			if (discardBytes > 0) {
 				const take = Math.min(discardBytes, buffer.length);
@@ -740,8 +804,6 @@ export function attachImapSession(socket: Duplex, opts: ImapServerOptions, initi
 				});
 			if (literalAhead) break;
 		}
-		// Cap buffer unconditionally (even while awaiting a literal) so pipelined floods cannot OOM the bridge.
-		if (buffer.length > (creds ? MAX_IMAP_BUFFER_BYTES : MAX_PREAUTH_BUFFER_BYTES)) return cutOff("Buffer limit exceeded");
 		// A command line (literals aside, which are counted above) is never this long.
 		if (!pendingAppend && !awaitingLiteral && buffer.length > 64 * 1024) cutOff("Line too long");
 	};
@@ -749,12 +811,20 @@ export function attachImapSession(socket: Duplex, opts: ImapServerOptions, initi
 	const bindSocketEvents = (sock: Duplex) => {
 		sock.on("data", (chunk: Buffer | string) => {
 			if (closing) return;
-			buffer = Buffer.concat([buffer, typeof chunk === "string" ? Buffer.from(chunk, "utf8") : chunk]);
+			const incoming = typeof chunk === "string" ? Buffer.from(chunk, "utf8") : chunk;
+			pendingChunks.push(incoming);
+			pendingBytes += incoming.length;
 			pump();
 		});
-		sock.on("close", stopIdle);
-		sock.on("error", () => {
+		sock.on("close", () => {
+			closing = true;
 			stopIdle();
+			clearBuffer();
+		});
+		sock.on("error", () => {
+			closing = true;
+			stopIdle();
+			clearBuffer();
 			sock.destroy();
 		});
 	};

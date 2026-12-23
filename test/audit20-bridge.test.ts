@@ -59,9 +59,11 @@ function mailbox(messages: ImapMessageSummary[]) {
 		imapMessages: async () => (calls.push("list"), { folder: "INBOX", uidvalidity: 1, uidnext: box.uidnext, messages: box.messages.map((item) => ({ ...item })) }),
 		imapRaw: async (_creds: unknown, id: string, headersOnly?: boolean) => (calls.push(`raw ${id}${headersOnly ? " headers" : ""}`), Buffer.from(headersOnly ? RAW.slice(0, RAW.indexOf("\r\n\r\n") + 4) : RAW)),
 		imapFlags: async (_creds: unknown, id: string, change: Record<string, string[]>) => (calls.push(`flags ${id} ${JSON.stringify(change)}`), change.add ?? change.set ?? []),
-		imapMove: async (_creds: unknown, id: string) => {
-			calls.push(`move ${id}`);
-			box.messages = box.messages.filter((item) => item.id !== id);
+		imapFlagsBatch: async (_creds: unknown, ids: string[], change: Record<string, string[]>) => (calls.push(`flags ${ids}`), Object.fromEntries(ids.map((id) => [id, change.add ?? change.set ?? []]))),
+		imapMoveBatch: async (_creds: unknown, ids: string[]) => {
+			calls.push(`move ${ids}`);
+			box.messages = box.messages.filter((item) => !ids.includes(item.id));
+			return ids;
 		},
 		imapExpunge: async () => {
 			const gone = box.messages.filter((item) => item.flags.includes("\\Deleted")).slice(0, 500);
@@ -113,7 +115,7 @@ describe("before logging in", () => {
 		const client = connect((socket) => attachImapSession(socket, { gateway, allowPlaintextAuth: true }));
 		client.server.push(`a LOGIN {200000+}\r\n${"x".repeat(100_000)}`);
 		await client.say("");
-		expect(client.output()).toContain("* BYE Buffer limit exceeded");
+		expect(client.output()).toContain("* BYE Line too long");
 	});
 
 	it.each([
@@ -139,16 +141,19 @@ describe("IMAP message numbers", () => {
 		session.box.messages = [message(1), message(3), message(5, { flags: ["\\Seen"] }), message(6)];
 		session.box.uidnext = 7;
 		const out = await session.say("c NOOP");
-		expect(out.split("\r\n").filter(Boolean)).toEqual(["* 2 EXPUNGE", "* 3 EXPUNGE", "* 4 EXISTS", "* 3 FETCH (UID 5 FLAGS (\\Seen))", "c OK NOOP completed"]);
+		expect(out.split("\r\n").filter(Boolean)).toEqual(["* 4 EXPUNGE", "* 2 EXPUNGE", "* 4 EXISTS", "* 3 FETCH (UID 5 FLAGS (\\Seen))", "c OK NOOP completed"]);
 	});
 
 	it("after a move and an expunge, of more than one batch too", async () => {
 		const session = await open(five());
-		expect(await session.say("c MOVE 2,4 Trash")).toBe("* 2 EXPUNGE\r\n* 3 EXPUNGE\r\nc OK MOVE completed\r\n");
+		expect(await session.say("c MOVE 2,4 Trash")).toBe("* 4 EXPUNGE\r\n* 2 EXPUNGE\r\nc OK MOVE completed\r\n");
+		expect(session.calls).toEqual(["move mb_2,mb_4", "list"]);
+		// Nothing moves when the folder is the same one.
+		expect(await session.say("d MOVE 1 INBOX")).toBe("d OK MOVE completed\r\n");
 		const many = await open(Array.from({ length: 501 }, (_, i) => message(i + 1, { flags: ["\\Deleted"] })));
 		const out = await many.say("c EXPUNGE");
 		expect(many.calls.filter((call) => call.startsWith("expunge"))).toEqual(["expunge 500", "expunge 1"]);
-		expect(out.match(/\* 1 EXPUNGE/g)).toHaveLength(501);
+		expect(out.split("\r\n").slice(0, 501)).toEqual(Array.from({ length: 501 }, (_, i) => `* ${501 - i} EXPUNGE`));
 	});
 
 	it("while idle, with a light look each time and a full one now and then", async () => {
@@ -267,16 +272,20 @@ describe("the bridge's requests", () => {
 	};
 	afterEach(() => vi.unstubAllGlobals());
 
-	it("list a folder of more than one page to its end, the newest mail included", async () => {
-		const all = Array.from({ length: 2300 }, (_, i) => message(i + 1));
+	it("change, move and delete one message at a time on a Worker that cannot do many", async () => {
 		const { paths, gateway } = client((path) => {
-			const query = new URL(path, "https://alias.test").searchParams;
-			const since = Number(query.get("sinceUid") ?? 0);
-			return Response.json({ folder: "INBOX", uidvalidity: 1, uidnext: 2301, messages: all.filter((item) => item.uid > since).slice(0, Number(query.get("limit"))) });
+			if (/\/messages\/(?:flags|move|delete)$/.test(path)) return Response.json({ error: "Not found" }, { status: 404 });
+			const id = /messages\/(m\d)/.exec(path)![1];
+			return id === "m2" ? Response.json({ error: "Message not found" }, { status: 404 }) : Response.json({ id, flags: ["\\Seen"] });
 		});
-		const { messages } = await gateway.imapMessages(creds, "INBOX");
-		expect(messages.map((item) => item.uid)).toEqual(all.map((item) => item.uid));
-		expect(paths).toHaveLength(3);
+		expect(await gateway.imapFlagsBatch(creds, ["m1", "m2", "m3"], { add: ["\\Seen"] })).toEqual({ m1: ["\\Seen"], m3: ["\\Seen"] });
+		expect(await gateway.imapMoveBatch(creds, ["m1", "m2", "m3"], "Trash")).toEqual(["m1", "m3"]);
+		await gateway.pop3DeleteBatch(creds, ["m1", "m2", "m3"]);
+		expect(paths.filter((path) => path.includes("/pop3/")).map((path) => path.replace(/^.*\/pop3/, ""))).toEqual(["/messages/delete", "/messages/m1", "/messages/m2", "/messages/m3"]);
+		// Any other failure is one: nothing is done twice.
+		const broken = client(() => Response.json({ error: "no" }, { status: 500 }));
+		await expect(broken.gateway.imapMoveBatch(creds, ["m1", "m3"], "Trash")).rejects.toThrow();
+		expect(broken.paths).toHaveLength(1);
 	});
 
 	it("fall back to the folder list on a Worker without the light route", async () => {

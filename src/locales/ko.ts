@@ -381,7 +381,7 @@ const dictionary: Dictionary = {
 	"bulk.apply": "적용",
 	"bulk.selected": "{count}개 선택됨",
 	"bulk.confirmDelete": "선택한 별칭을 삭제하시겠습니까? 전달이 중단됩니다. 삭제됨 항목에서 복원할 수 있습니다.",
-	"bulk.confirmForget": "선택한 별칭을 연락처 및 역방향 별칭과 함께 영구 삭제할까요? 이 작업은 되돌릴 수 없습니다.",
+	"bulk.confirmForget": "선택한 별칭을 연락처, 역방향 별칭 및 저장된 메일과 함께 영구 삭제할까요? 이 작업은 되돌릴 수 없습니다.",
 	"bulk.noneSelected": "먼저 별칭을 하나 이상 선택하세요.",
 	"notice.bulkDone": "별칭 {count}개를 업데이트했습니다.",
 	"notice.bulkBad": "작업을 선택하고 별칭을 하나 이상 선택하세요.",

@@ -381,7 +381,7 @@ const dictionary: Dictionary = {
 	"bulk.apply": "Aplicar",
 	"bulk.selected": "{count} selecionados",
 	"bulk.confirmDelete": "Excluir os aliases selecionados? Eles param de encaminhar. Você pode restaurá-los em Excluídos.",
-	"bulk.confirmForget": "Excluir permanentemente os aliases selecionados, com seus contatos e aliases reversos? Isso não pode ser desfeito.",
+	"bulk.confirmForget": "Excluir permanentemente os aliases selecionados, com seus contatos, aliases reversos e e-mails armazenados? Isso não pode ser desfeito.",
 	"bulk.noneSelected": "Selecione pelo menos um alias primeiro.",
 	"notice.bulkDone": "{count} aliases atualizados.",
 	"notice.bulkBad": "Escolha uma ação e pelo menos um alias.",

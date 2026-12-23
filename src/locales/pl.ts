@@ -366,7 +366,7 @@ const dictionary: Dictionary = {
 	"bulk.apply": "Zastosuj",
 	"bulk.selected": "Zaznaczono: {count}",
 	"bulk.confirmDelete": "Usunąć wybrane aliasy? Przestaną przekazywać pocztę. Możesz je przywrócić z sekcji Usunięte.",
-	"bulk.confirmForget": "Trwale usunąć zaznaczone aliasy wraz z ich kontaktami i aliasami zwrotnymi? Tej operacji nie można cofnąć.",
+	"bulk.confirmForget": "Trwale usunąć zaznaczone aliasy wraz z ich kontaktami, aliasami zwrotnymi i zapisanymi wiadomościami? Tej operacji nie można cofnąć.",
 	"bulk.noneSelected": "Najpierw zaznacz co najmniej jeden alias.",
 	"notice.bulkDone": "Zaktualizowano aliasy: {count}.",
 	"notice.bulkBad": "Wybierz akcję i co najmniej jeden alias.",

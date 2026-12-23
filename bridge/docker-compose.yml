@@ -2,6 +2,13 @@ services:
   aliasflare-bridge:
     build: .
     restart: unless-stopped
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 512m
+    pids_limit: 128
     environment:
       # Base URL of your deployed aliasflare Worker (required)
       ALIASFLARE_URL: "https://alias.example.com"

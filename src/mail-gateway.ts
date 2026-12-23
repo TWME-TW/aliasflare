@@ -10,7 +10,7 @@ import PostalMime from "postal-mime";
 import type { AppEnv } from "./auth";
 import { CATCH_ALL_NOTE, ensureAlias, newId, now, SMTP_AUTO_SOURCE, type AliasRow } from "./db";
 import { base64ToBytes, bytesToBase64 } from "./crypto";
-import { getDomainRow } from "./domain-settings";
+import { domainRowStatement, type DomainRow } from "./domain-settings";
 import { cleanAttachment, cleanDisplayName, cleanSubjectLine, domainOf, extractEmail, normalizeEmail, parseMessageIds } from "./format";
 import {
 	allFolderUidStates,
@@ -22,6 +22,7 @@ import {
 	isMailboxFolder,
 	MAILBOX_FOLDERS,
 	moveMailboxMessage,
+	moveMailboxMessages,
 	parseFlags,
 	readMailboxRaw,
 	readMailboxRawBody,
@@ -305,6 +306,56 @@ mailGateway.get("/imap/messages/:id/raw", async (c) => {
 	return c.body(part as ReadableStream<Uint8Array> | Uint8Array<ArrayBuffer>, 200, { "Content-Type": "message/rfc822" });
 });
 
+mailGateway.patch("/imap/messages/flags", async (c) => {
+	const parsed = await readGatewayJson<{ ids?: string[]; add?: string[]; remove?: string[]; set?: string[] }>(c, MAX_GATEWAY_CONTROL_JSON_BYTES);
+	if (!parsed.ok) return c.json({ error: parsed.error }, parsed.status);
+	const body = parsed.data;
+	const ids = Array.isArray(body.ids) ? [...new Set(body.ids.filter((id): id is string => typeof id === "string" && id.length <= 100))].slice(0, 100) : [];
+	if (!ids.length) return c.json({ error: "No message ids provided" }, 400);
+	const cleanList = (arr?: unknown) => (Array.isArray(arr) ? validFlags(arr).slice(0, 32) : undefined);
+	const add = cleanList(body.add);
+	const remove = cleanList(body.remove);
+	const set = cleanList(body.set);
+	const { results } = await c.env.DB.prepare(
+		"SELECT id, flags FROM mailbox_messages WHERE id IN (SELECT value FROM json_each(?))",
+	)
+		.bind(JSON.stringify(ids))
+		.all<{ id: string; flags: string }>();
+	if (!results.length) return c.json({ updated: [] });
+	const ts = now();
+	const updated: { id: string; flags: string[] }[] = [];
+	const stmts: D1PreparedStatement[] = [];
+	for (const row of results) {
+		const flagSet = new Set(set ? validFlags(set) : parseFlags(row.flags));
+		for (const f of validFlags(add)) flagSet.add(f);
+		for (const f of remove ?? []) flagSet.delete(f);
+		const next = [...flagSet];
+		updated.push({ id: row.id, flags: next });
+		stmts.push(c.env.DB.prepare("UPDATE mailbox_messages SET flags = ?, updated_at = ? WHERE id = ?").bind(JSON.stringify(next), ts, row.id));
+	}
+	await c.env.DB.batch(stmts);
+	return c.json({ updated });
+});
+
+mailGateway.post("/imap/messages/move", async (c) => {
+	const parsed = await readGatewayJson<{ ids?: string[]; folder?: string }>(c, MAX_GATEWAY_CONTROL_JSON_BYTES);
+	if (!parsed.ok) return c.json({ error: parsed.error }, parsed.status);
+	const body = parsed.data;
+	if (!isMailboxFolder(body.folder)) return c.json({ error: "Invalid folder" }, 400);
+	const ids = Array.isArray(body.ids) ? [...new Set(body.ids.filter((id): id is string => typeof id === "string" && id.length <= 100))].slice(0, 100) : [];
+	if (!ids.length) return c.json({ error: "No message ids provided" }, 400);
+	const { results } = await c.env.DB.prepare(
+		"SELECT id, folder FROM mailbox_messages WHERE id IN (SELECT value FROM json_each(?))",
+	)
+		.bind(JSON.stringify(ids))
+		.all<{ id: string; folder: MailboxFolder }>();
+	// In the order asked for: the messages get their new UIDs in it.
+	const order = new Map(ids.map((id, index) => [id, index]));
+	const valid = results.filter((row) => isMailboxFolder(row.folder)).sort((a, b) => order.get(a.id)! - order.get(b.id)!);
+	const moved = await moveMailboxMessages(c.env.DB, valid, body.folder);
+	return c.json({ moved: moved.map((row) => row.id) });
+});
+
 mailGateway.patch("/imap/messages/:id/flags", async (c) => {
 	const parsed = await readGatewayJson<{ add?: string[]; remove?: string[]; set?: string[] }>(c, MAX_GATEWAY_CONTROL_JSON_BYTES);
 	if (!parsed.ok) return c.json({ error: parsed.error }, parsed.status);
@@ -393,7 +444,7 @@ mailGateway.post("/imap/folders/:folder/append", async (c) => {
 		const body = parsed.data;
 		if (!body.raw || typeof body.raw !== "string") return c.json({ error: "Missing raw message" }, 400);
 		rawBytes = base64ToUint8Array(body.raw);
-		if (!rawBytes || rawBytes.byteLength > MAX_GATEWAY_RAW_BYTES) return c.json({ error: "Invalid or oversized message" }, 413);
+		if (!rawBytes || rawBytes.byteLength === 0 || rawBytes.byteLength > MAX_GATEWAY_RAW_BYTES) return c.json({ error: "Invalid or oversized message" }, 413);
 		if (Array.isArray(body.flags)) flags = validFlags(body.flags).slice(0, 32);
 	} else {
 		rawBytes = await readLimited(c.req.raw.body, MAX_GATEWAY_RAW_BYTES);
@@ -437,13 +488,52 @@ mailGateway.get("/pop3/messages", async (c) => {
 	});
 });
 
-/** A message POP3 may see: only in the folders Settings expose to POP3 and not already POP3-archived. */
+/** A message POP3 may see: only in the folders Settings expose to POP3 and not already deleted or POP3-archived. */
 async function pop3Message(c: Context<GatewayEnv>, id: string) {
 	const msg = await getMailboxMessage(c.env.DB, id);
 	const settings = c.get("mailSettings");
 	const folders: readonly string[] = settings.pop3Folders.length ? settings.pop3Folders : ["INBOX"];
-	return msg && folders.includes(msg.folder) && !msg.flags.includes(POP3_ARCHIVED_FLAG) ? msg : null;
+	return msg && folders.includes(msg.folder) && !msg.flags.includes(POP3_ARCHIVED_FLAG) && !msg.flags.includes("\\Deleted") ? msg : null;
 }
+
+mailGateway.post("/pop3/messages/delete", async (c) => {
+	const parsed = await readGatewayJson<{ ids?: string[] }>(c, MAX_GATEWAY_CONTROL_JSON_BYTES);
+	if (!parsed.ok) return c.json({ error: parsed.error }, parsed.status);
+	const ids = Array.isArray(parsed.data.ids)
+		? [...new Set(parsed.data.ids.filter((id): id is string => typeof id === "string" && id.length <= 100))].slice(0, 100)
+		: [];
+	if (!ids.length) return c.json({ ok: true, deleted: [] });
+	const settings = c.get("mailSettings");
+	const folders: readonly string[] = settings.pop3Folders.length ? settings.pop3Folders : ["INBOX"];
+	const { results } = await c.env.DB.prepare(
+		"SELECT id, folder, flags, storage_kind, storage_key FROM mailbox_messages WHERE id IN (SELECT value FROM json_each(?))",
+	)
+		.bind(JSON.stringify(ids))
+		.all<{ id: string; folder: MailboxFolder; flags: string; storage_kind: string; storage_key: string | null }>();
+	const visible = results.filter((row) => {
+		const flags = parseFlags(row.flags);
+		return isMailboxFolder(row.folder) && folders.includes(row.folder) && !flags.includes(POP3_ARCHIVED_FLAG) && !flags.includes("\\Deleted");
+	});
+	if (!visible.length) return c.json({ ok: true, deleted: [] });
+	if (settings.pop3DeleteAction === "expunge") {
+		const { deletedIds } = await deleteMailboxMessages(c.env, c.get("config"), visible);
+		return c.json({ ok: true, deleted: deletedIds, action: settings.pop3DeleteAction });
+	}
+	if (settings.pop3DeleteAction === "archive") {
+		const ts = now();
+		await c.env.DB.batch(
+			visible.map((row) => {
+				const set = new Set(parseFlags(row.flags));
+				set.add("\\Seen");
+				set.add(POP3_ARCHIVED_FLAG);
+				return c.env.DB.prepare("UPDATE mailbox_messages SET flags = ?, updated_at = ? WHERE id = ?").bind(JSON.stringify([...set]), ts, row.id);
+			}),
+		);
+		return c.json({ ok: true, deleted: visible.map((row) => row.id), action: settings.pop3DeleteAction });
+	}
+	const moved = await moveMailboxMessages(c.env.DB, visible, "Trash");
+	return c.json({ ok: true, deleted: moved.map((row) => row.id), action: settings.pop3DeleteAction });
+});
 
 mailGateway.get("/pop3/messages/:id/raw", async (c) => {
 	const msg = await pop3Message(c, c.req.param("id"));
@@ -489,50 +579,49 @@ mailGateway.post("/smtp/send", async (c) => {
 	);
 	if (!recipients.length) return c.json({ error: "No valid recipients" }, 400);
 
-	// Enforce hourly SMTP submission rate limit per credential (plus a global safety ceiling),
-	// accounting for every recipient so multi-recipient sends cannot amplify the quota by 20x.
-	const hourAgo = now() - 3600;
-	const credPrefix = `[${cred.id}] `;
-	const rateRow = await db
-		.prepare(
-			"SELECT COUNT(*) AS total, SUM(CASE WHEN substr(detail, 1, ?) = ? THEN 1 ELSE 0 END) AS by_cred FROM events WHERE kind = 'smtp_send' AND created_at > ?",
-		)
-		.bind(credPrefix.length, credPrefix, hourAgo)
-		.first<{ total: number; by_cred: number | null }>();
-	const globalLimit = Math.max(settings.smtpRateLimitPerHour * 4, 200);
-	if (Number(rateRow?.by_cred ?? 0) + recipients.length > settings.smtpRateLimitPerHour || Number(rateRow?.total ?? 0) + recipients.length > globalLimit) {
-		return c.json({ error: "Hourly SMTP rate limit exceeded" }, 429);
-	}
-
+	// Decode and size-check the raw body before hitting D1.
 	const rawBytes = base64ToUint8Array(body.raw);
 	if (!rawBytes || rawBytes.byteLength === 0 || rawBytes.byteLength > MAX_GATEWAY_RAW_BYTES) {
 		return c.json({ error: "Invalid or oversized message body" }, 413);
 	}
 
-	// Verify that mailFrom belongs to an active alias (or auto-create if policy permits).
+	// Batch pre-send D1 lookups (hourly quota check, alias, domain status, daily auto-create count) in one round trip.
+	const hourAgo = now() - 3600;
+	const credPrefix = `[${cred.id}] `;
 	const fromDomain = domainOf(mailFrom);
-	let alias = await db.prepare("SELECT * FROM aliases WHERE address = ?").bind(mailFrom).first<AliasRow>();
+	const [rateRes, aliasRes, domainRes, createdTodayRes] = await db.batch([
+		db
+			.prepare(
+				"SELECT COUNT(*) AS total, SUM(CASE WHEN substr(detail, 1, ?) = ? THEN 1 ELSE 0 END) AS by_cred FROM events WHERE kind = 'smtp_send' AND created_at > ?",
+			)
+			.bind(credPrefix.length, credPrefix, hourAgo),
+		db.prepare("SELECT * FROM aliases WHERE address = ?").bind(mailFrom),
+		domainRowStatement(db, fromDomain),
+		db.prepare("SELECT COUNT(*) AS n FROM aliases WHERE auto_source = ? AND created_at > ?").bind(SMTP_AUTO_SOURCE, now() - 86400),
+	]);
+	const rateRow = rateRes?.results?.[0] as { total: number; by_cred: number | null } | undefined;
+	const globalLimit = Math.max(settings.smtpRateLimitPerHour * 4, 200);
+	if (Number(rateRow?.by_cred ?? 0) + recipients.length > settings.smtpRateLimitPerHour || Number(rateRow?.total ?? 0) + recipients.length > globalLimit) {
+		return c.json({ error: "Hourly SMTP rate limit exceeded" }, 429);
+	}
+
+	// Verify that mailFrom belongs to an active alias and active domain before auto-creating anything.
+	let alias = (aliasRes?.results?.[0] as AliasRow | undefined) ?? null;
 	if (alias?.deleted_at) return c.json({ error: "Alias is deleted" }, 403);
+	if (alias?.forward_mode === "none") return c.json({ error: "Alias is disabled" }, 403);
+	// A deactivated domain neither receives nor sends, as for replies.
+	const domainRow = (domainRes?.results?.[0] as DomainRow | undefined) ?? null;
+	if (domainRow && domainRow.active === 0) return c.json({ error: "This domain is deactivated" }, 403);
 	if (!alias) {
 		if (settings.smtpFromPolicy !== "auto_create" || !settings.aliasDomains.includes(fromDomain)) {
 			return c.json({ error: "Sender must be an existing alias" }, 403);
 		}
-		// The same daily cap as inbound mail's, on the aliases SMTP made: the owner's own do not count.
-		const createdToday = await db
-			.prepare("SELECT COUNT(*) AS n FROM aliases WHERE auto_source = ? AND created_at > ?")
-			.bind(SMTP_AUTO_SOURCE, now() - 86400)
-			.first<{ n: number }>();
+		if (!settings.autoForwardNewAliases) return c.json({ error: "Alias is disabled" }, 403);
+		const createdToday = createdTodayRes?.results?.[0] as { n: number } | undefined;
 		if (settings.newAliasesPerDay > 0 && Number(createdToday?.n ?? 0) >= settings.newAliasesPerDay) {
 			return c.json({ error: "Daily alias creation limit exceeded" }, 429);
 		}
 	}
-	// A new alias starts out off when new aliases do not forward by themselves: it could not send either.
-	if (alias ? alias.forward_mode === "none" : !settings.autoForwardNewAliases) {
-		return c.json({ error: "Alias is disabled" }, 403);
-	}
-	// A deactivated domain neither receives nor sends, as for replies.
-	const domainRow = await getDomainRow(db, fromDomain);
-	if (domainRow && domainRow.active === 0) return c.json({ error: "This domain is deactivated" }, 403);
 
 	let parsed;
 	try {
@@ -541,10 +630,11 @@ mailGateway.post("/smtp/send", async (c) => {
 		return c.json({ error: "Unreadable MIME message" }, 400);
 	}
 
+	const senderAddress = alias?.address ?? mailFrom;
 	const subject = cleanSubjectLine(parsed.subject).slice(0, 500) || "(no subject)";
 	// The name goes into a From header: control characters, quotes and brackets are cleaned out.
 	const displayName = cleanDisplayName(parsed.from?.name || alias?.name || domainRow?.from_name || settings.defaultFromName) ?? "";
-	const fromHeader = displayName ? { name: displayName, email: mailFrom } : mailFrom;
+	const fromHeader = displayName ? { name: displayName, email: senderAddress } : senderAddress;
 
 	// Apply rules configured for outgoing sends/replies across every recipient so secondary
 	// recipients cannot bypass a block rule, recording rule usage once per message.
@@ -556,10 +646,10 @@ mailGateway.post("/smtp/send", async (c) => {
 		const rules = evaluateRules(sendRules, "sends", {
 			// As for mail sent through a reverse alias: a rule about someone holds in both directions.
 			sender: rcpt,
-			senders: [rcpt, mailFrom],
+			senders: [rcpt, senderAddress],
 			displayFrom: displayName || null,
 			subject,
-			alias: mailFrom,
+			alias: senderAddress,
 			aliasDescription: alias ? alias.note : CATCH_ALL_NOTE,
 			recipient: rcpt,
 		});
@@ -582,14 +672,20 @@ mailGateway.post("/smtp/send", async (c) => {
 	}
 	const attachments: OutboundAttachment[] = rawAttachments.map((att, index) => {
 		const cleaned = cleanAttachment(att, index);
-		const rawBytesAtt = typeof att.content === "string" ? new TextEncoder().encode(att.content) : new Uint8Array(att.content);
-		const copy = new Uint8Array(rawBytesAtt.byteLength);
-		copy.set(rawBytesAtt);
+		let content: ArrayBuffer;
+		if (att.content instanceof ArrayBuffer) {
+			content = att.content;
+		} else if (typeof att.content === "string") {
+			content = new TextEncoder().encode(att.content).buffer as ArrayBuffer;
+		} else {
+			const view = new Uint8Array(att.content);
+			content = view.byteOffset === 0 && view.byteLength === view.buffer.byteLength ? (view.buffer as ArrayBuffer) : (view.slice().buffer as ArrayBuffer);
+		}
 		return {
 			disposition: att.disposition === "inline" && cleaned.contentId ? "inline" : "attachment",
 			filename: cleaned.filename,
 			type: cleaned.type,
-			content: copy.buffer,
+			content,
 			...(cleaned.contentId ? { contentId: cleaned.contentId } : {}),
 		};
 	});
@@ -602,8 +698,8 @@ mailGateway.post("/smtp/send", async (c) => {
 	if (inReplyTo) extraHeaders["In-Reply-To"] = inReplyTo;
 	if (references.length) extraHeaders.References = references.join(" ");
 
-	// Take the hourly quota for every recipient before anything goes out. Counting and taking are one
-	// statement, so messages sent at the same moment cannot pass the limit together.
+	// Take the hourly quota for every recipient before anything goes out (and before auto-creating an alias).
+	// Counting and taking are one statement, so messages sent at the same moment cannot pass the limit together.
 	const sends = recipients.map((rcpt) => ({ id: newId("ev"), detail: `${credPrefix}SMTP sent to ${normalizeEmail(rcpt)}`.slice(0, 1000) }));
 	const reserved = await db
 		.prepare(
@@ -614,11 +710,13 @@ mailGateway.post("/smtp/send", async (c) => {
 			 ) AS used
 			 WHERE used.by_cred + ?7 <= ?8 AND used.total + ?7 <= ?9`,
 		)
-		.bind(mailFrom, now(), JSON.stringify(sends), hourAgo, credPrefix.length, credPrefix, sends.length, settings.smtpRateLimitPerHour, globalLimit)
+		.bind(senderAddress, now(), JSON.stringify(sends), hourAgo, credPrefix.length, credPrefix, sends.length, settings.smtpRateLimitPerHour, globalLimit)
 		.run();
 	if (!reserved.meta.changes) return c.json({ error: "Hourly SMTP rate limit exceeded" }, 429);
-	// Only now: a message that is refused leaves no alias behind.
-	alias ??= await ensureAlias(db, mailFrom, "", { forwardEnabled: true, autoSource: SMTP_AUTO_SOURCE });
+	// Only persist a new auto-created alias once domain, MIME, rules, attachments, and quota have all passed.
+	if (!alias) {
+		alias = await ensureAlias(db, mailFrom, "", { forwardEnabled: settings.autoForwardNewAliases, autoSource: SMTP_AUTO_SOURCE });
+	}
 
 	const sentIds: string[] = [];
 	const notSent: string[] = [];

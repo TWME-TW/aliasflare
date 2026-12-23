@@ -384,7 +384,7 @@ export const en = {
 	"bulk.apply": "Apply",
 	"bulk.selected": "{count} selected",
 	"bulk.confirmDelete": "Delete the selected aliases? They stop forwarding. You can restore them from Deleted.",
-	"bulk.confirmForget": "Permanently delete the selected aliases with their contacts and reverse aliases? This cannot be undone.",
+	"bulk.confirmForget": "Permanently delete the selected aliases with their contacts, reverse aliases and stored mail? This cannot be undone.",
 	"bulk.noneSelected": "Select at least one alias first.",
 	"notice.bulkDone": "Updated {count} aliases.",
 	"notice.bulkBad": "Choose an action and at least one alias.",

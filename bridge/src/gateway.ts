@@ -56,9 +56,6 @@ export type Pop3MessageSummary = {
 /** A folder listing of 1000 messages with long subjects and previews takes a few MB. */
 const MAX_GATEWAY_JSON_BYTES = 16 * 1024 * 1024;
 const MAX_GATEWAY_RAW_BYTES = 26 * 1024 * 1024;
-/** Messages asked for at a time (the Worker allows 2000), and the most one folder shows. */
-const LIST_PAGE = 1000;
-const MAX_LISTED_MESSAGES = 100_000;
 
 export function cleanProtocolText(value: string, maxLen = 512): string {
 	return value.replace(/[\r\n\0]+/g, " ").trim().slice(0, maxLen);
@@ -103,6 +100,27 @@ export class GatewayError extends Error {
 	) {
 		super(cleanProtocolText(message) || `Gateway HTTP ${status}`);
 	}
+}
+
+const notFound = (error: unknown) => error instanceof GatewayError && error.status === 404;
+
+/** One request for many messages, or one for each where the Worker is from before it had that route. */
+async function orOneByOne<T>(together: () => Promise<T[]>, ids: string[], one: (id: string) => Promise<T>): Promise<T[]> {
+	try {
+		return await together();
+	} catch (error) {
+		if (!notFound(error)) throw error;
+	}
+	const done: T[] = [];
+	for (const id of ids) {
+		try {
+			done.push(await one(id));
+		} catch (error) {
+			// That message is gone, as the batch route leaves it out too.
+			if (!notFound(error)) throw error;
+		}
+	}
+	return done;
 }
 
 export class MailGatewayClient {
@@ -180,26 +198,18 @@ export class MailGatewayClient {
 			return await this.requestJson<{ uidnext: number }>(creds, `/imap/folders/${encodeURIComponent(folder)}/state`);
 		} catch (error) {
 			// A Worker from before this route.
-			if (!(error instanceof GatewayError) || error.status !== 404) throw error;
+			if (!notFound(error)) throw error;
 			return (await this.imapFolders(creds)).find((info) => info.name === folder);
 		}
 	}
 
-	/** The whole folder, oldest first. The Worker lists it in pages: the first alone would hide the newest mail. */
 	async imapMessages(
 		creds: GatewayCredentials,
 		folder: string,
+		sinceUid = 0,
 	): Promise<{ folder: string; uidvalidity: number; uidnext: number; messages: ImapMessageSummary[] }> {
-		const path = `/imap/folders/${encodeURIComponent(folder)}/messages?limit=${LIST_PAGE}`;
-		type Page = { folder: string; uidvalidity: number; uidnext: number; messages: ImapMessageSummary[] };
-		const first = await this.requestJson<Page>(creds, path);
-		const messages = [...first.messages];
-		let page = first;
-		while (page.messages.length >= LIST_PAGE && messages.length < MAX_LISTED_MESSAGES) {
-			page = await this.requestJson<Page>(creds, `${path}&sinceUid=${messages[messages.length - 1]!.uid}`);
-			messages.push(...page.messages);
-		}
-		return { ...first, uidnext: page.uidnext, messages };
+		const q = sinceUid > 0 ? `?sinceUid=${sinceUid}` : "";
+		return this.requestJson(creds, `/imap/folders/${encodeURIComponent(folder)}/messages${q}`);
 	}
 
 	/** A message as it came, or with `headersOnly` just its header section (a Worker from before that sends all of it). */
@@ -215,11 +225,36 @@ export class MailGatewayClient {
 		return res.flags;
 	}
 
+	async imapFlagsBatch(
+		creds: GatewayCredentials,
+		ids: string[],
+		body: { add?: string[]; remove?: string[]; set?: string[] },
+	): Promise<Record<string, string[]>> {
+		const saved = await orOneByOne(
+			() =>
+				this.requestJson<{ updated: { id: string; flags: string[] }[] }>(creds, "/imap/messages/flags", {
+					method: "PATCH",
+					body: JSON.stringify({ ids, ...body }),
+				}).then((res) => res.updated),
+			ids,
+			async (id) => ({ id, flags: await this.imapFlags(creds, id, body) }),
+		);
+		return Object.fromEntries(saved.map((item) => [item.id, item.flags]));
+	}
+
 	async imapMove(creds: GatewayCredentials, id: string, folder: string): Promise<{ id: string; folder: string; uid: number }> {
 		return this.requestJson(creds, `/imap/messages/${encodeURIComponent(id)}/move`, {
 			method: "POST",
 			body: JSON.stringify({ folder }),
 		});
+	}
+
+	async imapMoveBatch(creds: GatewayCredentials, ids: string[], folder: string): Promise<string[]> {
+		return orOneByOne(
+			() => this.requestJson<{ moved: string[] }>(creds, "/imap/messages/move", { method: "POST", body: JSON.stringify({ ids, folder }) }).then((res) => res.moved),
+			ids,
+			async (id) => (await this.imapMove(creds, id, folder)).id,
+		);
 	}
 
 	async imapCopy(creds: GatewayCredentials, id: string, folder: string): Promise<{ id: string; folder: string; uid: number }> {
@@ -262,6 +297,14 @@ export class MailGatewayClient {
 
 	async pop3Delete(creds: GatewayCredentials, id: string): Promise<void> {
 		await this.requestJson(creds, `/pop3/messages/${encodeURIComponent(id)}`, { method: "DELETE" });
+	}
+
+	async pop3DeleteBatch(creds: GatewayCredentials, ids: string[]): Promise<void> {
+		await orOneByOne(
+			() => this.requestJson<unknown>(creds, "/pop3/messages/delete", { method: "POST", body: JSON.stringify({ ids }) }).then(() => []),
+			ids,
+			(id) => this.pop3Delete(creds, id),
+		);
 	}
 
 	async smtpSend(creds: GatewayCredentials, mailFrom: string, rcptTo: string[], raw: Buffer): Promise<{ ok: boolean; messageIds: string[] }> {

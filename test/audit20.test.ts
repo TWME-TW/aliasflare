@@ -494,7 +494,7 @@ describe("8. smaller repairs", () => {
 		expect(new TextDecoder().decode(await headerBytes(new TextEncoder().encode("no end")))).toBe("no end");
 	});
 
-	it("the indexes dropped are not missed", async () => {
+	it("the daily cleanup and the contact lists find what they need by index", async () => {
 		const plan = async (sql: string) => (await db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all<{ detail: string }>()).results.map((row) => row.detail).join("; ");
 		expect(await plan("SELECT * FROM contacts WHERE alias_address = 'x'")).toMatch(/USING INDEX/);
 		expect(await plan("SELECT id FROM mailbox_messages WHERE created_at < 5 ORDER BY created_at LIMIT 200")).toMatch(/USING (?:COVERING )?INDEX idx_mailbox_messages_created_uid/);

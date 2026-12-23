@@ -337,7 +337,7 @@ export async function loadConfig(env: Env, rows?: { key: string; value: string }
 		webhookSecret: pick("webhookSecret"),
 		signingSecret,
 		publicUrl,
-		siteOrigin: publicUrl || (validOrigin(stored.siteOrigin ?? "") ?? ""),
+		siteOrigin,
 		// Only from the CLOUDFLARE_API_TOKEN secret: a token typed on the dashboard is never stored.
 		cloudflareApiToken: env.CLOUDFLARE_API_TOKEN?.trim() ?? "",
 		workerName: pick("workerName").toLowerCase() || "aliasflare",

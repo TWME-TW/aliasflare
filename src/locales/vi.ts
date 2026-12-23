@@ -366,7 +366,7 @@ const dictionary: Dictionary = {
 	"bulk.apply": "Áp dụng",
 	"bulk.selected": "Đã chọn {count}",
 	"bulk.confirmDelete": "Xóa các bí danh đã chọn? Chúng sẽ ngừng chuyển tiếp. Bạn có thể khôi phục từ mục Đã xóa.",
-	"bulk.confirmForget": "Xóa vĩnh viễn các bí danh đã chọn cùng với danh bạ và bí danh ngược của chúng? Không thể hoàn tác thao tác này.",
+	"bulk.confirmForget": "Xóa vĩnh viễn các bí danh đã chọn cùng với danh bạ, bí danh ngược và thư đã lưu của chúng? Không thể hoàn tác thao tác này.",
 	"bulk.noneSelected": "Hãy chọn ít nhất một bí danh trước.",
 	"notice.bulkDone": "Đã cập nhật {count} bí danh.",
 	"notice.bulkBad": "Hãy chọn một thao tác và ít nhất một bí danh.",

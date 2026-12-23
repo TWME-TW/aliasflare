@@ -366,7 +366,7 @@ const dictionary: Dictionary = {
 	"bulk.apply": "Gunakan",
 	"bulk.selected": "{count} dipilih",
 	"bulk.confirmDelete": "Padam alias yang dipilih? Alias akan berhenti memajukan mel. Anda boleh memulihkannya daripada Dipadam.",
-	"bulk.confirmForget": "Padam secara kekal alias yang dipilih beserta kenalan dan alias terbaliknya? Tindakan ini tidak boleh dibuat asal.",
+	"bulk.confirmForget": "Padam secara kekal alias yang dipilih beserta kenalan, alias terbaliknya dan mel tersimpan? Tindakan ini tidak boleh dibuat asal.",
 	"bulk.noneSelected": "Pilih sekurang-kurangnya satu alias dahulu.",
 	"notice.bulkDone": "{count} alias dikemas kini.",
 	"notice.bulkBad": "Pilih tindakan dan sekurang-kurangnya satu alias.",

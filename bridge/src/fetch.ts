@@ -81,10 +81,10 @@ function filterHeaderFields(headersBuf: Buffer, wanted: string[], not: boolean):
 	return Buffer.from(`${out.map((line) => `${line}\r\n`).join("")}\r\n`, "latin1");
 }
 
-/** One item of the answer: its name, its length and its bytes. */
-export function bodyItem(item: BodyItem, raw: Buffer): Buffer {
+/** One item of the answer: its name with its length, and its bytes. */
+export function bodyItem(item: BodyItem, raw: Buffer): [string, Buffer] {
 	const { headers, body } = splitHeadersAndBody(raw);
 	let bytes = item.part === "all" ? raw : item.part === "header" ? headers : item.part === "text" ? body : filterHeaderFields(headers, item.fields, item.part === "fields.not");
 	if (item.partial) bytes = bytes.subarray(item.partial.from, item.partial.from + item.partial.length);
-	return Buffer.concat([Buffer.from(`${item.label} {${bytes.byteLength}}\r\n`), bytes]);
+	return [`${item.label} {${bytes.byteLength}}\r\n`, bytes];
 }
