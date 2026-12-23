@@ -146,6 +146,15 @@ export function redirectsStoredKey(config: AppConfig, values: Partial<Record<Sto
 		// Cloudflare's binding takes no key, so a change to it sends nothing.
 		if (next.provider !== "cloudflare" && (next.provider !== config.ai.provider || effectiveBaseUrl(next) !== effectiveBaseUrl(config.ai))) return true;
 	}
+	if (config.mailboxS3.secretAccessKey && !values.mailboxS3SecretAccessKey) {
+		// A new endpoint or bucket is redirectsMailCopies' business; the stored secret itself also moves
+		// when the URL style changes, since virtual-host style signs for the bucket's own host.
+		const endpoint = validS3Endpoint(values.mailboxS3Endpoint ?? config.mailboxS3.endpoint) ?? "";
+		const bucket = normalizeS3Bucket(values.mailboxS3Bucket ?? config.mailboxS3.bucket);
+		const pathStyleRaw = values.mailboxS3PathStyle ?? (config.mailboxS3.pathStyle ? "true" : "false");
+		const pathStyle = pathStyleRaw !== "false" && pathStyleRaw !== "0";
+		if (endpoint && bucket && pathStyle !== config.mailboxS3.pathStyle) return true;
+	}
 	if (!config.outboundApiKey || values.outboundApiKey) return false;
 	if (values.outboundProvider && values.outboundProvider !== config.outboundProvider) return true;
 	if (!values.outboundOptions) return false;

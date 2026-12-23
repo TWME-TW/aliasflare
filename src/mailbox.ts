@@ -6,7 +6,7 @@
 import PostalMime, { type Email } from "postal-mime";
 import type { AppConfig } from "./config";
 import { newId, now } from "./db";
-import { cleanSubjectLine } from "./format";
+import { cleanSubjectLine, likePattern } from "./format";
 import type { Settings } from "./settings";
 import { deleteRawBlob, getRawBlob, getRawBlobBody, prepareD1BlobPut, putRawBlob, resolveStorageBackend } from "./storage";
 
@@ -622,7 +622,7 @@ export async function listMailboxMessages(
 				const key = lower.slice(0, colon);
 				const val = lower.slice(colon + 1);
 				if (val && (key === "from" || key === "to" || key === "subject" || key === "reason" || key === "alias")) {
-					const like = `%${val.replace(/[!%_]/g, "!$&")}%`;
+					const like = likePattern(val);
 					const col =
 						key === "from"
 							? "lower(from_address)"
@@ -638,7 +638,7 @@ export async function listMailboxMessages(
 					continue;
 				}
 			}
-			const like = `%${lower.replace(/[!%_]/g, "!$&")}%`;
+			const like = likePattern(token);
 			where.push(
 				`(lower(subject) LIKE ? ESCAPE '!' OR lower(from_address) LIKE ? ESCAPE '!' OR lower(COALESCE(alias_address, '')) LIKE ? ESCAPE '!' OR lower(COALESCE(reason_detail, '')) LIKE ? ESCAPE '!'${query.withoutSnippet ? "" : " OR lower(snippet) LIKE ? ESCAPE '!'"})`,
 			);
