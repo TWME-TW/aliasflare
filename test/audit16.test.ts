@@ -238,6 +238,8 @@ describe("Audit 16: Security fixes & Cloudflare efficiency optimizations", () =>
 				workerName: "aliasflare",
 				mailboxS3: { ...DEFAULT_S3_OPTIONS },
 				ai: { provider: "cloudflare" as const, baseUrl: "", apiKey: "", model: "", gateway: "default" },
+
+				decisions: { provider: "cloudflare" as const, baseUrl: "", apiKey: "", model: "" },
 			};
 			const rawMime = [
 				"From: sender@example.org",

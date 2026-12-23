@@ -34,7 +34,7 @@ import { mcp } from "./mcp";
 import { setUpCloudflare, type DomainSetup } from "./cloudflare";
 import { api, apiThrottled } from "./compat/api";
 import { ClientError, cleanPrefix, createAlias, createRandomAlias, forgetStatements, listDestinations, listKnownDestinationEmails } from "./compat/aliases";
-import { ConfigError, DOMAIN_PATTERN, envOverrides, isWorkersPlan, loadConfig, mailflareReady, missingConnection, ownHosts, redirectsAssistant, redirectsLinks, redirectsMailCopies, redirectsOutgoingMail, redirectsStoredKey, saveConfig, validOrigin, WORKER_NAME_PATTERN, type AppConfig } from "./config";
+import { ConfigError, DOMAIN_PATTERN, envOverrides, isWorkersPlan, loadConfig, mailflareReady, missingConnection, ownHosts, redirectsAssistant, redirectsDecisions, redirectsLinks, redirectsMailCopies, redirectsOutgoingMail, redirectsStoredKey, saveConfig, validOrigin, WORKER_NAME_PATTERN, type AppConfig } from "./config";
 import { customValues, fillTemplate, isOutboundProvider, normalizeOutboundOptions, parseHeaderLines, SES_REGION, type OutboundOptions } from "./outbound";
 import { aliasDomainOfReverse, clashingDomain, contactReverseAddress, isOwnAddress } from "./domains";
 import { verifyWebhookSignature } from "./crypto";
@@ -102,6 +102,8 @@ import { checkRecoveryCode, endRecoveryCode, mailRecoveryNotice, makeRecoveryCod
 import { deviceLabel, listSessions, sessionHandle, type SessionRow } from "./sessions";
 import { addressedTo, handleReverseAliasMail, NOT_ADDRESSED } from "./reply";
 import { blockStatement, parseBlockEntries } from "./blocklist";
+import { MAX_CATEGORIES, normalizeCategories, tryModel } from "./categories";
+import { DecisionError, decisionsReady, isDecisionModel, isDecisionProvider } from "./decisions";
 import { createLabel, deleteLabel, LabelError, labelsOf, listLabels, MAX_LABELS, setAliasLabels, toggleAliasLabels, updateLabel } from "./labels";
 import { ruleNotice } from "./rule-text";
 import { cleanRule, createRule, deleteRule, getRule, listRules, MAX_CONDITIONS, MAX_RULES, MAX_VALUE_LENGTH, MAX_VALUES, moveRule, RuleError, runRules, setRuleActive, unusableRules, updateRule, webhookKey, webhookUrls, type Rule } from "./rules";
@@ -112,6 +114,7 @@ import {
 	apiKeysPage,
 	blocklistPage,
 	encryptionPage,
+	categoriesPage,
 	labelsPage,
 	ruleEditPage,
 	rulesPage,
@@ -2033,6 +2036,60 @@ async function labelRoute(c: C, run: () => Promise<unknown>, done: MessageKey): 
 	}
 	return redirectWithNotice(c, "/labels", done);
 }
+
+app.get("/categories", async (c) => c.html(categoriesPage(c.get("t"), { settings: await pageSettings(c), options: c.get("config").decisions, ready: decisionsReady(c.env, c.get("config").decisions), hasBinding: !!c.env.AI, fixed: envOverrides(c.env), notice: noticeFrom(c) })));
+
+app.post("/categories", async (c) => {
+	const form = await c.req.parseBody();
+	const text = (key: string) => (typeof form[key] === "string" ? (form[key] as string) : "");
+	const config = c.get("config");
+	const fixed = envOverrides(c.env);
+	const provider = !fixed.has("decisionProvider") && isDecisionProvider(form.decisionProvider) ? form.decisionProvider : config.decisions.provider;
+	const values: Partial<Record<"decisionProvider" | "decisionBaseUrl" | "decisionApiKey" | "decisionModel", string>> = fixed.has("decisionProvider") ? {} : { decisionProvider: provider };
+	if (!fixed.has("decisionModel") && typeof form.decisionModel === "string") {
+		const model = form.decisionModel.trim();
+		if (model && !isDecisionModel(provider, model)) return redirectWithNotice(c, "/categories", "notice.badDecisionModel");
+		values.decisionModel = model;
+	}
+	if (provider === "systemone" && !fixed.has("decisionBaseUrl") && typeof form.decisionBaseUrl === "string") {
+		// The mail and the key go to this address: a public https host, not this Worker.
+		const written = form.decisionBaseUrl.trim();
+		const url = written ? safeHttpsUrl(written, aiBlockedHosts(c, config)) : null;
+		if (written && (!url || url.search || url.hash)) return redirectWithNotice(c, "/categories", "notice.badDecisionModel");
+		values.decisionBaseUrl = url?.href ?? "";
+	}
+	if (!fixed.has("decisionApiKey")) {
+		if (text("decisionApiKey").trim()) values.decisionApiKey = text("decisionApiKey").trim();
+		// A key is for the service it was given for, and no other one gets it.
+		else if (provider !== config.decisions.provider) values.decisionApiKey = "";
+	}
+	// Whoever runs another service reads the mail, for as long as it is set, so this takes more than a session.
+	const otherAccount = !!config.decisions.apiKey && !!values.decisionApiKey && values.decisionApiKey !== config.decisions.apiKey;
+	if ((redirectsDecisions(config, values) || otherAccount) && !(await recentlyVerified(c))) return redirectWithNotice(c, "/categories", "notice.reauth");
+	await saveConfig(c.env.DB, values);
+	await saveSettingKeys(c.env.DB, {
+		categorizeMail: form.categorizeMail === "1",
+		categorizeSpam: form.categorizeSpam === "1",
+		categorizeMarketing: form.categorizeMarketing === "1",
+		categorySpamAction: form.categorySpamAction === "quarantine" ? "quarantine" : "mark",
+		categorySubject: form.categorySubject === "1",
+		// A row whose name was emptied is gone.
+		mailCategories: normalizeCategories(Array.from({ length: MAX_CATEGORIES }, (_, index) => ({ name: text(`name_${index}`), description: text(`description_${index}`) }))),
+	});
+	return redirectWithNotice(c, "/categories", "notice.settingsSaved");
+});
+
+app.post("/categories/test", async (c) => {
+	const failed = (detail: string) => redirectWithNotice(c, "/categories", "notice.decisionFailed", { detail });
+	if (await rateLimited(c, "ai")) return failed(c.get("t")("err.rateLimited"));
+	try {
+		const spam = await tryModel(c.env, c.get("config"), c.get("settings") ?? (await loadSettings(c.env.DB)));
+		return redirectWithNotice(c, "/categories", "notice.decisionWorks", { percent: String(Math.round(spam * 100)) });
+	} catch (error) {
+		if (!(error instanceof DecisionError)) throw error;
+		return failed(error.message);
+	}
+});
 
 app.get("/labels", async (c) => c.html(labelsPage(c.get("t"), { labels: await listLabels(c.env.DB), notice: noticeFrom(c) })));
 app.post("/labels", async (c) => {

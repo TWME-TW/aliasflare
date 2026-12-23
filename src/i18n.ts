@@ -169,6 +169,8 @@ export function isNoticeKey(value: unknown): value is MessageKey {
 }
 
 const ERROR_NOTICE_KEYS = new Set<MessageKey>([
+	"notice.badDecisionModel",
+	"notice.decisionFailed",
 	"notice.badDestination",
 	"notice.destinationOnReverse",
 	"notice.badMailflareUrl",

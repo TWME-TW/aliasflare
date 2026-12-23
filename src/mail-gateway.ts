@@ -410,6 +410,7 @@ mailGateway.post("/imap/messages/:id/copy", async (c) => {
 		reason: original.reason,
 		reasonDetail: original.reason_detail,
 		flags: original.flags,
+		categories: original.categories,
 		raw,
 		// All there is of a message kept with its headers only.
 		...(whole ? {} : { rawHeaders: original.raw_headers, sizeBytes: original.size_bytes }),

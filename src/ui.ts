@@ -38,6 +38,8 @@ import { MAX_CHAT_SEARCH_LENGTH, MAX_MESSAGE_LENGTH } from "./ai/agent";
 import type { Memory } from "./ai/memory";
 import { AI_EFFORTS, AI_MAX_TOKENS_RANGE, AI_PROVIDERS, AI_TIMEOUT_RANGE, DEFAULT_AI_TIMEOUT, DEFAULT_CLOUDFLARE_MODEL, DEFAULT_GATEWAY, type AiOptions } from "./ai/provider";
 import { APP_SCRIPT, OPENPGP_BROWSER, PASSKEY_SCRIPT } from "./client";
+import { DECISION_PROVIDER_NAMES, DECISION_PROVIDERS, DEFAULT_DECISION_MODELS, type DecisionOptions } from "./decisions";
+import { MAX_CATEGORIES, MAX_CATEGORY_DESCRIPTION, MAX_CATEGORY_NAME, parseTags, SPAM_ACTIONS, tagName } from "./categories";
 import { OUTBOUND_PROVIDERS, type OutboundOptions, type OutboundProvider } from "./outbound";
 import { WORKERS_PLANS, type WorkersPlan } from "./config";
 import { formatFingerprint, type PgpKeyRow } from "./pgp";
@@ -260,6 +262,9 @@ button.copy[data-copied] .copy-i { display:none; }
 button.copy[data-copied] .check-i { display:block; }
 .perms { list-style:none; padding:0; margin:10px 0 0; display:grid; gap:6px; }
 .perms li { display:flex; align-items:center; gap:8px; flex-wrap:wrap; font-size:14px; }
+.tags { display:inline-flex; flex-wrap:wrap; gap:4px; vertical-align:middle; } .pill.tag { padding:1px 8px; }
+.category-row { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,3fr); gap:8px; margin-top:8px; } .category-row input { width:100%; max-width:none; }
+@media (max-width: 720px) { .category-row { grid-template-columns:minmax(0,1fr); margin-top:16px; } }
 .pill.scope { background:var(--nav-active); color:var(--nav-active-text); }
 .pill.scope.account { background:var(--warn-soft); color:var(--text); }
 .perm-name { font-weight:600; color:var(--text); }
@@ -507,6 +512,7 @@ const ICONS = {
 	blocklist: `<circle cx="12" cy="12" r="10"/><path d="m4.9 4.9 14.2 14.2"/>`,
 	labels: `<path d="M20.6 13.4 13.4 20.6a2 2 0 0 1-2.8 0L3 13V3h10l7.6 7.6a2 2 0 0 1 0 2.8z"/><circle cx="7.5" cy="7.5" r="1.5"/>`,
 	rules: `<path d="M3 4h18l-7 8v6l-4 2v-8z"/>`,
+	categories: `<path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9z"/><path d="M19 16v5M16.5 18.5h5"/>`,
 	encryption: `<rect width="18" height="11" x="3" y="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>`,
 	settings: `<path d="M21 4h-7M10 4H3M21 12h-9M8 12H3M21 20h-5M12 20H3M14 2v4M8 10v4M16 18v4"/>`,
 	connection: `<path d="M12 22v-5M9 8V2M15 8V2M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z"/>`,
@@ -573,14 +579,14 @@ function themeToggle(t: Translate, path = "/"): Html {
 </form>`;
 }
 
-const ORGANIZE_PATHS = new Set(["/rules", "/labels", "/blocklist"]);
+const ORGANIZE_PATHS = new Set(["/rules", "/labels", "/categories", "/blocklist"]);
 const SETTINGS_PATHS = new Set(["/settings", "/settings/mailbox", "/settings/ai", "/connection", "/api-keys", "/encryption", "/passkeys", "/import", "/onboarding"]);
 
 function organizeSubnav(t: Translate, current: string): Html {
 	const tab = (href: string, key: MessageKey, name: keyof typeof ICONS) =>
 		html`<a href="${href}" ${current === href ? html`aria-current="page"` : ""}>${icon(name)}<span>${t(key)}</span></a>`;
 	return html`<nav class="subnav" aria-label="${t("nav.organize")}">
-${tab("/rules", "nav.rules", "rules")}${tab("/labels", "nav.labels", "labels")}${tab("/blocklist", "nav.blocklist", "blocklist")}
+${tab("/rules", "nav.rules", "rules")}${tab("/labels", "nav.labels", "labels")}${tab("/categories", "nav.categories", "categories")}${tab("/blocklist", "nav.blocklist", "blocklist")}
 </nav>`;
 }
 
@@ -756,7 +762,13 @@ export function noticeBox(notice?: Notice): Html | string {
 	return text ? html`<p class="${bad ? "notice bad" : "notice"}" role="${bad ? "alert" : "status"}">${text}</p>` : "";
 }
 
-export type ActivityItem = { kind: string; status: string; alias: string | null; detail: string | null; at: number };
+export type ActivityItem = { kind: string; status: string; alias: string | null; detail: string | null; at: number; categories?: string | null };
+
+/** The categories a message was found to belong to, with how sure the model was. */
+export function tagPills(t: Translate, stored: string | null | undefined): Html | string {
+	const tags = parseTags(stored);
+	return tags?.length ? html`<span class="tags">${tags.map((tag) => html`<span class="pill tag${tag.kind === "spam" ? " bad" : ""}">${tagName(t, tag)} ${Math.round(tag.p * 100)}%</span>`)}</span> ` : "";
+}
 
 /** How long ago, like "3 hours ago", in the page's language. */
 /** Whether a stored timestamp can be shown as a date (a broken import could store anything). */
@@ -1022,7 +1034,7 @@ function activityTable(t: Translate, items: ActivityItem[]): Html {
 ${items.map(
 	(item) => html`<tr><td class="a-when" data-label="${t("dash.colWhen")}"><time datetime="${isoTime(item.at)}" title="${when(item.at, t.locale)}">${ago(item.at, t.locale)}</time></td><td class="a-what" data-label="${t("dash.colWhat")}">${translated(t, `kind.${item.kind}`, item.kind)}</td>
 <td class="a-alias" data-label="${t("dash.colAlias")}">${item.alias ? html`<a href="/aliases/${encodeURIComponent(item.alias)}"><code>${item.alias}</code></a>` : ""}</td><td class="a-status" data-label="${t("dash.colStatus")}">${statusPill(t, item.status)}</td>
-<td class="a-detail muted" data-label="${t("dash.colDetail")}">${item.detail ?? ""}</td></tr>`,
+<td class="a-detail muted" data-label="${t("dash.colDetail")}">${tagPills(t, item.categories)}${item.detail ?? ""}</td></tr>`,
 )}
 </tbody></table></div>`;
 }
@@ -2160,6 +2172,72 @@ ${swatches(t, label.colour, label.id)}
 </section>
 </main>`,
 		{ t, nav: true, current: "/labels", path: "/labels" },
+	);
+}
+
+// ---------- mail categories ----------
+
+/** Empty rows below the categories there are, to add more without a script. */
+const SPARE_CATEGORY_ROWS = 3;
+
+export function categoriesPage(t: Translate, input: { settings: Settings; options: DecisionOptions; ready: boolean; hasBinding: boolean; fixed: Set<string>; notice?: Notice }): Html {
+	const { settings, options, ready, hasBinding, fixed, notice } = input;
+	const off = (key: string) => (fixed.has(key) ? "disabled" : "");
+	const fixedNote = (key: string) => (fixed.has(key) ? html`<p class="help">${t("conn.fixed")}</p>` : "");
+	const shown = (provider: boolean) => (provider ? "" : html` hidden disabled`);
+	const rows = [...settings.mailCategories, ...Array.from({ length: SPARE_CATEGORY_ROWS }, () => ({ name: "", description: "" }))].slice(0, MAX_CATEGORIES);
+	return page(
+		t("cat.title"),
+		html`<main>
+${organizeSubnav(t, "/categories")}
+${noticeBox(notice)}
+${ready ? "" : html`<p class="notice bad" role="alert">${options.problem ?? t(options.provider === "cloudflare" && !hasBinding ? "cat.noModel" : "cat.notReady")}</p>`}
+<form class="sections" method="post" action="/categories"${options.apiKey ? html` data-reauth="decisionProvider decisionBaseUrl decisionApiKey"` : html` data-reauth="decisionProvider decisionBaseUrl"`}>
+<section>
+<h2>${t("cat.title")}</h2>
+<p class="help">${t("cat.help")}</p>
+${checkbox("categorizeMail", settings.categorizeMail, t("cat.enable"), t("cat.enableHelp"))}
+${checkbox("categorizeSpam", settings.categorizeSpam, t("cat.spamOn"), "")}
+${checkbox("categorizeMarketing", settings.categorizeMarketing, t("cat.marketingOn"), "")}
+<label for="categorySpamAction">${t("cat.spamAction")}</label>
+<select id="categorySpamAction" name="categorySpamAction">
+${SPAM_ACTIONS.map((action) => html`<option value="${action}" ${settings.categorySpamAction === action ? "selected" : ""}>${t(`cat.action.${action}`)}</option>`)}
+</select>
+<p class="help">${t("cat.spamActionHelp")}</p>
+${checkbox("categorySubject", settings.categorySubject, t("cat.subject"), t("cat.subjectHelp"))}
+</section>
+<section>
+<h2>${t("cat.model")}</h2>
+<p class="help">${t("cat.modelHelp")}</p>
+<label for="decisionProvider">${t("cat.service")}</label>
+<select id="decisionProvider" name="decisionProvider" data-default-models="${JSON.stringify(DEFAULT_DECISION_MODELS)}" ${off("decisionProvider")}>
+${DECISION_PROVIDERS.map((provider) => html`<option value="${provider}" ${options.provider === provider ? "selected" : ""}>${provider === "systemone" ? t("cat.otherService") : DECISION_PROVIDER_NAMES[provider]}</option>`)}
+</select>${fixedNote("decisionProvider")}
+<fieldset class="plain" data-decision-for="systemone"${shown(options.provider === "systemone")}><label for="decisionBaseUrl">${t("ai.baseUrl")}</label>
+<input id="decisionBaseUrl" name="decisionBaseUrl" type="url" value="${options.baseUrl}" placeholder="https://api.example.com/v1/systemone" autocapitalize="none" spellcheck="false" ${off("decisionBaseUrl")} />
+<p class="help">${t("cat.otherServiceHelp")}</p>${fixedNote("decisionBaseUrl")}</fieldset>
+<fieldset class="plain" data-decision-for="key"${shown(options.provider !== "cloudflare")}><label for="decisionApiKey">${t("ai.apiKey")} ${options.apiKey ? html`<span class="pill ok">${t("conn.isSet")}</span>` : html`<span class="pill bad">${t("conn.notSet")}</span>`}</label>
+<input id="decisionApiKey" name="decisionApiKey" type="password" autocomplete="off" placeholder="${options.apiKey ? t("conn.keepCurrent") : ""}" ${off("decisionApiKey")} />${fixedNote("decisionApiKey")}</fieldset>
+<label for="decisionModel">${t("ai.model")}</label>
+<input id="decisionModel" name="decisionModel" type="text" value="${options.defaultModel ? "" : options.model}" placeholder="${DEFAULT_DECISION_MODELS[options.provider]}" maxlength="200" autocomplete="off" autocapitalize="none" spellcheck="false" ${off("decisionModel")} />
+<p class="help">${t("cat.modelNameHelp")}</p>${fixedNote("decisionModel")}
+${errorBox(t)}
+</section>
+<section>
+<h2>${t("cat.own")}</h2>
+<p class="help">${t("cat.ownHelp", { count: String(MAX_CATEGORIES) })}</p>
+${rows.map(
+	({ name, description }, index) => html`<div class="category-row">
+<input type="text" name="name_${index}" value="${name}" maxlength="${MAX_CATEGORY_NAME}" placeholder="${t("cat.name")}" aria-label="${t("cat.name")} ${index + 1}" />
+<input type="text" name="description_${index}" value="${description}" maxlength="${MAX_CATEGORY_DESCRIPTION}" placeholder="${t("cat.descriptionExample")}" aria-label="${t("cat.description")} ${index + 1}" />
+</div>`,
+)}
+<p class="mt12"><button class="primary">${t("common.save")}</button></p>
+</section>
+</form>
+${ready ? html`<section><form method="post" action="/categories/test"><p class="help m0">${t("cat.testHelp")}</p><p><button>${t("cat.test")}</button></p></form></section>` : ""}
+</main>`,
+		{ t, nav: true, script: true, current: "/categories", path: "/categories" },
 	);
 }
 

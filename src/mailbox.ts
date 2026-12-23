@@ -46,6 +46,8 @@ export type MailboxMessageRow = {
 	storage_kind: "r2" | "s3" | "d1" | "headers_only";
 	storage_key: string | null;
 	raw_headers: string | null;
+	/** See parseTags() in categories.ts. */
+	categories?: string | null;
 	created_at: number;
 	updated_at: number;
 };
@@ -527,6 +529,7 @@ export type StoreMessageInput = {
 	reason?: string | null;
 	reasonDetail?: string | null;
 	flags?: string[];
+	categories?: string | null;
 	raw?: Uint8Array | ArrayBuffer | null;
 	/** The header section and size of a message of which no more is kept (for a copy of it, without `raw`). */
 	rawHeaders?: string | null;
@@ -611,8 +614,8 @@ export async function storeMailboxMessage(
 	const insertMsg = (kind: typeof storageKind, key: string | null, headers: string | null) =>
 		env.DB
 			.prepare(
-				`INSERT INTO mailbox_messages (id, folder, uid, alias_address, forward_id, from_address, from_name, to_address, subject, snippet, reason, reason_detail, flags, size_bytes, storage_kind, storage_key, raw_headers, created_at, updated_at)
-				 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+				`INSERT INTO mailbox_messages (id, folder, uid, alias_address, forward_id, from_address, from_name, to_address, subject, snippet, reason, reason_detail, flags, size_bytes, storage_kind, storage_key, raw_headers, categories, created_at, updated_at)
+				 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			)
 			.bind(
 				id,
@@ -632,6 +635,7 @@ export async function storeMailboxMessage(
 				kind,
 				key,
 				headers,
+				input.categories ?? null,
 				ts,
 				ts,
 			);
@@ -797,7 +801,7 @@ export async function listMailboxMessages(
 	const [rowsRes, countRes] = await db.batch([
 		db
 			.prepare(
-				`SELECT id, folder, uid, alias_address, forward_id, from_address, from_name, to_address, subject, ${snippetCol}, reason, reason_detail, flags, size_bytes, storage_kind, storage_key, NULL AS raw_headers, created_at, updated_at
+				`SELECT id, folder, uid, alias_address, forward_id, from_address, from_name, to_address, subject, ${snippetCol}, reason, reason_detail, flags, size_bytes, storage_kind, storage_key, NULL AS raw_headers, categories, created_at, updated_at
 				 FROM mailbox_messages ${clause} ORDER BY created_at DESC, uid DESC LIMIT ? OFFSET ?`,
 			)
 			.bind(...params, query.limit, query.offset),

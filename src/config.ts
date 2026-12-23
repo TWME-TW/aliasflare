@@ -7,6 +7,7 @@ import { hostnameOf, randomToken, safeHttpsUrl } from "./format";
 import type { MessageKey } from "./i18n";
 import { isOutboundProvider, normalizeOutboundOptions, type OutboundOptions, type OutboundProvider } from "./outbound";
 import { AI_EFFORTS, AI_MAX_TOKENS_RANGE, AI_TIMEOUT_RANGE, DEFAULT_CLOUDFLARE_MODEL, DEFAULT_GATEWAY, effectiveBaseUrl, GATEWAY_PATTERN, isAiEffort, isAiProvider, MODEL_PATTERN, parseWithin, type AiOptions } from "./ai/provider";
+import { decisionEndpoint, DEFAULT_DECISION_MODELS, isDecisionModel, isDecisionProvider, type DecisionOptions } from "./decisions";
 import { DEFAULT_S3_OPTIONS, normalizeS3Bucket, normalizeS3Prefix, validS3Endpoint, type S3Options } from "./storage";
 
 export type AppConfig = {
@@ -39,6 +40,8 @@ export type AppConfig = {
 	mailboxS3: S3Options;
 	/** What answers in the AI assistant. */
 	ai: AiOptions;
+	/** What sorts mail into categories. */
+	decisions: DecisionOptions;
 };
 
 export const WORKERS_PLANS = ["free", "paid"] as const;
@@ -79,7 +82,11 @@ type StoredKey =
 	| "aiGateway"
 	| "aiEffort"
 	| "aiMaxTokens"
-	| "aiTimeout";
+	| "aiTimeout"
+	| "decisionProvider"
+	| "decisionBaseUrl"
+	| "decisionApiKey"
+	| "decisionModel";
 
 const ENV_OVERRIDES: Record<StoredKey, keyof Env> = {
 	mailflareUrl: "MAILFLARE_URL",
@@ -108,6 +115,10 @@ const ENV_OVERRIDES: Record<StoredKey, keyof Env> = {
 	aiEffort: "AI_EFFORT",
 	aiMaxTokens: "AI_MAX_TOKENS",
 	aiTimeout: "AI_TIMEOUT",
+	decisionProvider: "DECISION_PROVIDER",
+	decisionBaseUrl: "DECISION_BASE_URL",
+	decisionApiKey: "DECISION_API_KEY",
+	decisionModel: "DECISION_MODEL",
 };
 
 /** Which values come from the environment, so the dashboard can show them as fixed. */
@@ -180,6 +191,12 @@ export function redirectsMailCopies(config: AppConfig, values: Partial<Record<St
 export function redirectsAssistant(config: AppConfig, values: Partial<Record<StoredKey, string>>): boolean {
 	const next = { provider: isAiProvider(values.aiProvider) ? values.aiProvider : config.ai.provider, baseUrl: values.aiBaseUrl ?? config.ai.baseUrl };
 	return next.provider !== "cloudflare" && (next.provider !== config.ai.provider || effectiveBaseUrl(next) !== effectiveBaseUrl(config.ai));
+}
+
+/** True when saving these values would send the mail that is sorted into categories, and the key, to another service. */
+export function redirectsDecisions(config: AppConfig, values: Partial<Record<StoredKey, string>>): boolean {
+	const next = { provider: isDecisionProvider(values.decisionProvider) ? values.decisionProvider : config.decisions.provider, baseUrl: values.decisionBaseUrl ?? config.decisions.baseUrl };
+	return next.provider !== "cloudflare" && (next.provider !== config.decisions.provider || decisionEndpoint(next) !== decisionEndpoint(config.decisions));
 }
 
 /**
@@ -285,6 +302,23 @@ function parseJson(text: string): unknown {
 	}
 }
 
+/** An unusable environment value stops the sorting: another service than the one meant must not get the mail instead. */
+function decisionOptions(pick: (key: StoredKey) => string, fixed: Set<StoredKey>): DecisionOptions {
+	const [wanted, model, baseUrl] = [pick("decisionProvider").toLowerCase(), pick("decisionModel"), pick("decisionBaseUrl")];
+	const provider = isDecisionProvider(wanted) ? wanted : "cloudflare";
+	const chosen = isDecisionModel(provider, model);
+	const url = baseUrl ? safeHttpsUrl(baseUrl) : null;
+	const problem =
+		fixed.has("decisionProvider") && !isDecisionProvider(wanted)
+			? "DECISION_PROVIDER is not a known service"
+			: fixed.has("decisionBaseUrl") && (!url || url.search || url.hash)
+				? "DECISION_BASE_URL must be a public https:// URL without a query or fragment"
+				: fixed.has("decisionModel") && !chosen
+					? "DECISION_MODEL is not a model of this service"
+					: undefined;
+	return { provider, baseUrl, apiKey: pick("decisionApiKey"), model: chosen ? model : DEFAULT_DECISION_MODELS[provider], ...(chosen ? {} : { defaultModel: true }), ...(problem ? { problem } : {}) };
+}
+
 /** The configuration; `rows` are the config table's rows when they were read already (in a batch). */
 export async function loadConfig(env: Env, rows?: { key: string; value: string }[]): Promise<AppConfig> {
 	checkEnv(env);
@@ -357,6 +391,7 @@ export async function loadConfig(env: Env, rows?: { key: string; value: string }
 		mailflareService: env.MAILFLARE_SERVICE,
 		mailboxS3,
 		ai,
+		decisions: decisionOptions(pick, envOverrides(env)),
 	};
 }
 

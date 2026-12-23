@@ -9,7 +9,7 @@ import type { Email } from "postal-mime";
 import type { Translate } from "./i18n";
 import { MAILBOX_FOLDERS, type MailboxFolder, type MailboxFolderStats, type MailboxMessage } from "./mailbox";
 import type { MailflareEmailSummary } from "./mailflare";
-import { ALIAS_PAGE_SIZES, noticeBox, page, type Notice } from "./ui";
+import { ALIAS_PAGE_SIZES, noticeBox, page, tagPills, type Notice } from "./ui";
 
 /** Messages per page in the mailbox list when the URL does not choose one. */
 export const DEFAULT_MAILBOX_PAGE_SIZE = 50;
@@ -126,7 +126,7 @@ ${messages.map((msg) => {
 	const unread = !msg.flags.includes("\\Seen");
 	return html`<tr>
 <td class="mb-from" data-label="${t("mb.colFrom")}">${unread ? html`<b>${msg.from_name || msg.from_address || "—"}</b>` : (msg.from_name || msg.from_address || "—")}</td>
-<td class="mb-subject" data-label="${t("mb.colSubject")}"><div class="mb-subj"><div class="mb-subj-head"><a class="mb-subj-link" href="/mailbox/${encodeURIComponent(msg.id)}">${unread ? html`<b>${msg.subject}</b>` : msg.subject}</a>${msg.reason_detail ? html`<span class="pill mb-reason ${msg.folder === "Failed" ? "bad" : ""}" title="${msg.reason_detail}">${msg.reason_detail.slice(0, 80)}</span>` : ""}</div>${msg.snippet ? html`<div class="muted mb-snippet">${msg.snippet.slice(0, 120)}</div>` : ""}</div></td>
+<td class="mb-subject" data-label="${t("mb.colSubject")}"><div class="mb-subj"><div class="mb-subj-head"><a class="mb-subj-link" href="/mailbox/${encodeURIComponent(msg.id)}">${unread ? html`<b>${msg.subject}</b>` : msg.subject}</a>${tagPills(t, msg.categories)}${msg.reason_detail ? html`<span class="pill mb-reason ${msg.folder === "Failed" ? "bad" : ""}" title="${msg.reason_detail}">${msg.reason_detail.slice(0, 80)}</span>` : ""}</div>${msg.snippet ? html`<div class="muted mb-snippet">${msg.snippet.slice(0, 120)}</div>` : ""}</div></td>
 <td class="mb-alias" data-label="${t("mb.colAlias")}">${msg.alias_address ? html`<code>${msg.alias_address}</code>` : "—"}</td>
 <td class="mb-folder" data-label="${t("mb.colFolder")}"><span class="pill">${t(`mb.folder.${msg.folder}`)}</span></td>
 <td class="mb-when" data-label="${t("dash.colWhen")}">${fmtTime(msg.created_at, t.locale)}</td>
@@ -177,6 +177,7 @@ ${noticeBox(notice)}
 <b>${t("dash.colWhen")}:</b> ${fmtTime(message.created_at, t.locale)} ·
 <b>${fmtBytes(message.size_bytes)}</b> (${message.storage_kind})
 </p>
+${message.categories && message.categories !== "[]" ? html`<p>${tagPills(t, message.categories)}</p>` : ""}
 ${message.reason_detail ? html`<p class="notice ${message.folder === "Failed" ? "bad" : ""}">${t(`mb.folder.${message.folder}`)}: ${message.reason_detail}</p>` : ""}
 
 <div class="row mt12">

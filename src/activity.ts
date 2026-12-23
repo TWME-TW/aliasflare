@@ -13,9 +13,9 @@ export function activityPageStmt(db: D1Database, limit: number, offset: number, 
 					CASE WHEN error IS NOT NULL THEN error
 						WHEN trackers_removed > 0 THEN COALESCE(subject, '') || ' · ' || trackers_removed || ' tracker(s)'
 						ELSE subject END AS detail,
-					updated_at AS at FROM forwards
+					updated_at AS at, categories FROM forwards
 				UNION ALL
-				SELECT kind, status, alias_address AS alias, detail, created_at AS at FROM events
+				SELECT kind, status, alias_address AS alias, detail, created_at AS at, NULL AS categories FROM events
 				ORDER BY at DESC LIMIT ? OFFSET ?`,
 			)
 			.bind(limit, offset);
@@ -27,10 +27,10 @@ export function activityPageStmt(db: D1Database, limit: number, offset: number, 
 				CASE WHEN error IS NOT NULL THEN error
 					WHEN trackers_removed > 0 THEN COALESCE(subject, '') || ' · ' || trackers_removed || ' tracker(s)'
 					ELSE subject END AS detail,
-				updated_at AS at FROM forwards
+				updated_at AS at, categories FROM forwards
 				WHERE 'forward' LIKE ? ESCAPE '!' OR status LIKE ? ESCAPE '!' OR alias_address LIKE ? ESCAPE '!' OR COALESCE(subject, '') LIKE ? ESCAPE '!' OR COALESCE(error, '') LIKE ? ESCAPE '!'
 			UNION ALL
-			SELECT kind, status, alias_address AS alias, detail, created_at AS at FROM events
+			SELECT kind, status, alias_address AS alias, detail, created_at AS at, NULL AS categories FROM events
 				WHERE kind LIKE ? ESCAPE '!' OR status LIKE ? ESCAPE '!' OR COALESCE(alias_address, '') LIKE ? ESCAPE '!' OR COALESCE(detail, '') LIKE ? ESCAPE '!'
 			ORDER BY at DESC LIMIT ? OFFSET ?`,
 		)

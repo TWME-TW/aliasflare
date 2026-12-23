@@ -87,6 +87,8 @@ export type ForwardRow = {
 	attempts?: number;
 	recipient_email?: string | null;
 	mailbox_message_id?: string | null;
+	/** See parseTags() in categories.ts. */
+	categories?: string | null;
 	created_at: number;
 	updated_at: number;
 };
