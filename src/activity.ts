@@ -1,5 +1,6 @@
 /** The activity list: what happened to mail, and other events. */
 import { likePattern } from "./format";
+
 /**
  * Forwards and other events, newest first. Without a search term, both halves read an index
  * in time order (forwards_updated_idx, events_created_idx), so a page never sorts the whole history.
