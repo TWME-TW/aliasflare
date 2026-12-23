@@ -13,6 +13,9 @@ import { drained, loginDeadline, loginLimiter, MAX_LOGIN_FAILURES, MAX_PREAUTH_B
 
 export { matchSequenceSet };
 
+/** The Worker has the message, but its store does not give it out right now. */
+const isUnreadable = (error: unknown) => error instanceof GatewayError && error.status === 503;
+
 export type BridgeTlsOptions = {
 	cert: Buffer;
 	key: Buffer;
@@ -317,7 +320,12 @@ export function attachImapSession(socket: Duplex, opts: ImapServerOptions, initi
 		const newest = cachedMessages.slice(-MESSAGE_ID_LOOKUPS).reverse();
 		for (const msg of newest) {
 			if (closing || activeSocket.destroyed) return null;
-			const [, value] = bodyItem(MESSAGE_ID_HEADER, await readRaw(as, msg.id, true, false));
+			const raw = await readRaw(as, msg.id, true, false).catch((error) => {
+				if (!isUnreadable(error)) throw error;
+				return null;
+			});
+			if (!raw) continue;
+			const [, value] = bodyItem(MESSAGE_ID_HEADER, raw);
 			if (value.toString("latin1").toLowerCase().includes(wanted)) return msg.id;
 		}
 		if (newest.length < cachedMessages.length) throw new SearchError(`Not among the newest ${MESSAGE_ID_LOOKUPS} messages, and older ones are not looked through`);
@@ -377,13 +385,17 @@ export function attachImapSession(socket: Duplex, opts: ImapServerOptions, initi
 				write(`* CAPABILITY ${capabilities()}\r\n${tag} OK CAPABILITY completed\r\n`);
 				return;
 			}
-			if (cmd === "NOOP") {
+			if (cmd === "CHECK" && !selectedFolder) {
+				write(`${tag} BAD Select a mailbox first\r\n`);
+				return;
+			}
+			if (cmd === "NOOP" || cmd === "CHECK") {
 				if (creds && selectedFolder) {
 					// An explicit NOOP refreshes fully, so flag changes made elsewhere reach the client;
 					// only the IDLE timer uses the lighter counter check.
 					await refreshSelected();
 				}
-				write(`${tag} OK NOOP completed\r\n`);
+				write(`${tag} OK ${cmd} completed\r\n`);
 				return;
 			}
 			if (cmd === "LOGOUT") {
@@ -618,12 +630,23 @@ export function attachImapSession(socket: Duplex, opts: ImapServerOptions, initi
 				const partial = items.bodies.some((item) => item.partial);
 
 				const as = creds;
+				let unreadable = 0;
 				for (const msg of matchSequenceSet(setStr, cachedMessages, isUid)) {
 					// Nobody is left to read the rest, and each message is a request to the Worker.
 					if (closing || activeSocket.destroyed) return;
 					const parts: string[] = [];
 					if (isUid || items.uid) parts.push(`UID ${msg.uid}`);
-					const raw = items.bodies.length ? await readRaw(creds, msg.id, headersOnly, partial) : null;
+					let raw: Buffer | null = null;
+					if (items.bodies.length) {
+						try {
+							raw = await readRaw(creds, msg.id, headersOnly, partial);
+						} catch (error) {
+							if (!isUnreadable(error)) throw error;
+							// One message whose store does not answer must not keep the others from the app.
+							unreadable += 1;
+							continue;
+						}
+					}
 					if (closing) return;
 					if (raw && !readOnly && items.bodies.some((item) => item.marksSeen) && !msg.flags.includes("\\Seen")) {
 						msg.flags = await patiently(() => opts.gateway.imapFlags(as, msg.id, { add: ["\\Seen"] }));
@@ -647,7 +670,7 @@ export function attachImapSession(socket: Duplex, opts: ImapServerOptions, initi
 					write(")\r\n");
 					await drained(activeSocket);
 				}
-				write(`${tag} OK FETCH completed\r\n`);
+				write(unreadable ? `${tag} NO ${unreadable} of the messages cannot be read right now\r\n` : `${tag} OK FETCH completed\r\n`);
 				return;
 			}
 

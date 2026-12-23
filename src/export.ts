@@ -8,7 +8,10 @@ import type { AliasRow } from "./db";
 export const EXPORT_COLUMNS = ["email", "description", "from_name", "active", "forward_mode", "pinned", "recipients", "labels", "created_at", "last_used_at", "deleted_at"] as const;
 
 /** Separates label names in the labels column. */
-export const LABEL_SEPARATOR = ";";
+const LABEL_SEPARATOR = ";";
+/** Label names in one cell. One that has the separator in it gets a backslash before that, and stays one label. */
+export const joinLabels = (names: string[]): string => names.map((name) => name.replace(/[\\;]/g, "\\$&")).join(LABEL_SEPARATOR);
+export const splitLabels = (cell: string): string[] => (cell.match(/(?:\\[\\;]|[^;])+/g) ?? []).map((name) => name.replace(/\\([\\;])/g, "$1"));
 
 type ExportRow = Pick<AliasRow, "address" | "note" | "name" | "forward_mode" | "pinned" | "destination" | "created_at" | "last_used_at" | "deleted_at">;
 
@@ -35,7 +38,7 @@ export function aliasesCsv(aliases: ExportRow[], labels: Map<string, string[]>):
 				alias.forward_mode,
 				alias.pinned ? "true" : "false",
 				alias.destination ?? "",
-				(labels.get(alias.address) ?? []).join(LABEL_SEPARATOR),
+				joinLabels(labels.get(alias.address) ?? []),
 				date(alias.created_at),
 				date(alias.last_used_at),
 				date(alias.deleted_at),

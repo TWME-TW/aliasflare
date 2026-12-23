@@ -58,8 +58,8 @@ const APPROVAL = "The owner has to approve it, with their passkey if the rule fo
 export const RULE_TOOLS: ToolSpec[] = [
 	{
 		name: "list_rules",
-		description: "The owner's rules for mail, in the order they run: conditions, actions, how often each applied. Of a webhook only the host is shown.",
-		parameters: { type: "object", properties: {}, additionalProperties: false },
+		description: "The owner's rules for mail, in the order they run: conditions, actions, how often each applied. Of a webhook only the host is shown. Long rules come in several pages.",
+		parameters: { type: "object", properties: { page: { type: "integer", minimum: 1, description: "Page number, from 1." } }, additionalProperties: false },
 	},
 	{
 		name: "create_rule",
@@ -87,11 +87,16 @@ const hostOf = (address: string) => (URL.canParse(address) ? new URL(address).ho
 export const contents = ({ name, operator, conditions, actions, forwards, replies, sends, active }: Rule): RuleInput => ({ name, operator, conditions, actions, forwards: !!forwards, replies: !!replies, sends: !!sends, active: !!active });
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 
-/** The rules in the form the tools take them. A webhook's address can hold a key, so only its host is told. */
-export async function rulesForModel(db: D1Database): Promise<Json> {
+/**
+ * The rules in the form the tools take them, as many on a page as fit in `maxLength` characters. A webhook's
+ * address can hold a key, so only its host is told.
+ */
+export async function rulesForModel(db: D1Database, page: unknown, maxLength: number): Promise<Json> {
 	const rules = await listRules(db);
-	return {
-		rules: rules.map((rule, index) => ({
+	const pages: Json[][] = [[]];
+	let length = 0;
+	for (const [index, rule] of rules.entries()) {
+		let shown: Json = {
 			id: rule.id,
 			position: index + 1,
 			name: rule.name,
@@ -104,8 +109,21 @@ export async function rulesForModel(db: D1Database): Promise<Json> {
 			times_applied: rule.applied,
 			last_applied: rule.last_applied ? new Date(rule.last_applied * 1000).toISOString() : null,
 			...(hasUnusableRegex(rule) ? { problem: "A regular expression in it cannot be used, so the rule never applies." } : {}),
-		})),
-	};
+		};
+		if (JSON.stringify(shown).length > maxLength) {
+			const { conditions: _conditions, actions: _actions, ...rest } = shown;
+			shown = { ...rest, too_long: "Its conditions and actions are too long to show here. The owner sees them on the Rules page." };
+		}
+		const size = JSON.stringify(shown).length + 1;
+		if (length && length + size > maxLength) {
+			pages.push([]);
+			length = 0;
+		}
+		pages.at(-1)!.push(shown);
+		length += size;
+	}
+	const at = Number.isInteger(page) ? Math.min(pages.length, Math.max(1, page as number)) : 1;
+	return { rules: pages[at - 1]!, ...(pages.length > 1 ? { page: at, pages: pages.length, total: rules.length } : {}) };
 }
 
 /** Mail goes only to the owner's own forwarding addresses, as on the dashboard. */
