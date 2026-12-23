@@ -1,22 +1,80 @@
 import PostalMime from "postal-mime";
+import { base64ToBytes } from "./crypto";
 import { isReverseDomainOf } from "./domains";
 import { cleanAttachment, cleanSubjectLine, domainOf, extractEmail, parseBareEmail, parseMessageIds, replaceAddresses, sanitizeDisplayName, type Replacement } from "./format";
 import { buildMime } from "./mime";
 import { siteOf } from "./unsubscribe";
 
-export type AddressPart = "calendar" | "message" | "report";
+export type AddressPart = "calendar" | "card" | "message" | "report";
 
 /**
  * Attachments that name people by address in plain text: calendar invitations (ORGANIZER,
- * ATTENDEE), attached messages (their headers) and reports about a message (delivery status, read
- * receipts, its headers alone). The rest of a message is rewritten so the owner's real address
+ * ATTENDEE), business cards (which some mail apps add to every message), attached messages (their
+ * headers) and reports about a message (delivery status, read receipts, its headers alone). The rest of a message is rewritten so the owner's real address
  * never reaches a correspondent; these parts need the same.
  */
 export function carriesAddresses(type: string, filename: string): AddressPart | null {
 	if (type === "text/calendar" || type === "application/ics" || /\.(ics|ifb|vcs)$/i.test(filename)) return "calendar";
+	if (/^text\/(?:x-)?vcard$/.test(type) || /\.(?:vcf|vcard)$/i.test(filename)) return "card";
 	if (type === "message/rfc822" || type === "message/global" || /\.eml$/i.test(filename)) return "message";
 	if (type.startsWith("message/") || type === "text/rfc822-headers") return "report";
 	return null;
+}
+
+/** The media type of a message as a whole, from its parsed headers. */
+export function topMediaType(headers: { key: string; value: string }[] | undefined): string {
+	const value = headers?.find(({ key }) => key.toLowerCase() === "content-type")?.value ?? "";
+	return value.split(";")[0]!.trim().toLowerCase();
+}
+
+/**
+ * True when the whole message is one signed S/MIME part: the text and the signer's certificate, which
+ * names the owner's address, are inside where nothing can be replaced.
+ */
+export function isOpaqueSigned(headers: { key: string; value: string }[] | undefined): boolean {
+	if (!/^application\/(?:x-)?pkcs7-mime$/.test(topMediaType(headers))) return false;
+	const value = headers!.find(({ key }) => key.toLowerCase() === "content-type")!.value;
+	return !/;\s*smime-type\s*=\s*"?(?:auth)?enveloped-data\b/i.test(value);
+}
+
+const SIGNATURE_TYPE = /^application\/(?:pgp-signature|(?:x-)?pkcs7-signature)$/;
+const KEY_BEGIN = "-----BEGIN PGP PUBLIC KEY BLOCK-----";
+const KEY_END = "-----END PGP PUBLIC KEY BLOCK-----";
+const MAX_KEY_BYTES = 1024 * 1024;
+
+/** The PGP public keys in a file as bytes in a string: the file itself when it is a binary key, or its armored blocks. */
+function publicKeys(file: string): string[] {
+	const first = file.charCodeAt(0);
+	// A public key packet (tag 6) in the old or the new packet format.
+	if ((first & 0xfc) === 0x98 || first === 0xc6) return [file];
+	const keys: string[] = [];
+	for (let at = file.indexOf(KEY_BEGIN); at >= 0; at = file.indexOf(KEY_BEGIN, at)) {
+		const end = file.indexOf(KEY_END, at);
+		if (end < 0) break;
+		const lines = file.slice(at + KEY_BEGIN.length, end).split(/\r?\n/).map((line) => line.trim());
+		// Armor headers end at the first empty line; the line with the checksum starts with "=".
+		const body = lines.slice(lines.indexOf("", 1) + 1).filter((line) => !line.startsWith("=")).join("").replace(/[^A-Za-z0-9+/]+/g, "");
+		const bytes = base64ToBytes(body.slice(0, body.length - (body.length % 4)));
+		if (bytes) keys.push(bytesToBinary(bytes));
+		at = end;
+	}
+	return keys;
+}
+
+/**
+ * Attachments of a reply that name the owner's real address in a form that cannot be rewritten:
+ * - the signature of a signed message. An S/MIME one holds the signer's certificate and a PGP one can
+ *   name its user ID, and neither fits the rewritten message any more. A signature file attached to a
+ *   message that is not signed is the owner's to send.
+ * - a PGP public key made for one of the owner's addresses, which Thunderbird adds by itself.
+ */
+export function namesOwner(attachment: { content: ArrayBuffer | Uint8Array | string }, type: string, filename: string, signed: boolean, owners: string[]): boolean {
+	if (signed && SIGNATURE_TYPE.test(type)) return true;
+	if (type !== "application/pgp-keys" && !/\.(?:asc|gpg|pgp)$/i.test(filename)) return false;
+	const bytes = typeof attachment.content === "string" ? new TextEncoder().encode(attachment.content) : new Uint8Array(attachment.content);
+	if (bytes.byteLength > MAX_KEY_BYTES) return false;
+	const keys = publicKeys(bytesToBinary(bytes)).map((key) => key.toLowerCase());
+	return owners.some((owner) => keys.some((key) => key.includes(owner.toLowerCase())));
 }
 
 /** Bytes as a string of one character per byte, so any charset survives the round trip unchanged. */
@@ -90,7 +148,7 @@ export function rewriteOrganizers(content: ArrayBuffer, answerTo: (organizer: st
 }
 
 /** Headers that name the servers a message went through, and so where the owner's mailbox is. */
-const TRANSPORT_HEADER = /^(?:x-)?(?:received|received-spf|delivered-to|original-to|return-path|authentication-results|arc-[\w-]+|google-[\w-]+):[^\r\n]*(?:\r?\n|$)/gim;
+const TRANSPORT_HEADER = /^(?:x-)?(?:received|received-spf|received-from-mta|reporting-mta|delivered-to|envelope-to|original-to|original-sender|originating-ip|forwarded-(?:for|to)|return-path|authentication-results|arc-[\w-]+|google-[\w-]+):[^\r\n]*(?:\r?\n|$)/gim;
 
 /**
  * The attachment with each address replaced and optional signed links stripped. A calendar is
@@ -105,11 +163,14 @@ export function rewriteAttachment(
 ): ArrayBuffer {
 	if (!replacements.length && !options.stripLinks) return content;
 	let text = bytesToBinary(new Uint8Array(content));
-	if (kind === "calendar") text = unfoldCalendar(text);
+	// Business cards fold their lines as calendars do.
+	if (kind === "calendar" || kind === "card") text = unfoldCalendar(text);
 	else text = kind === "report" ? text.replace(/\r?\n[ \t]+/g, " ").replace(TRANSPORT_HEADER, "") : unfoldHeaders(text);
 	let out = replacements.length ? replaceAddresses(text, replacements, { encodedPlus: true }) : text;
 	if (options.stripLinks) out = options.stripLinks(out);
-	return out === text && kind === "message" ? content : binaryToBytes(out);
+	// A card without any of these addresses stays as it was, folded lines and all.
+	if (out === text && (kind === "message" || kind === "card")) return content;
+	return binaryToBytes(out);
 }
 
 const MAX_EML_DEPTH = 5;
@@ -219,6 +280,8 @@ export type ScrubMessageOptions = {
 	reverseDomain?: string;
 	aliasDomains?: string[];
 	removeBanner?: (html: string) => Promise<string>;
+	/** The owner's addresses, for attachments that hold one where it cannot be replaced (see namesOwner). */
+	owners?: string[];
 	depth?: number;
 	budget?: EmlParseBudget;
 };
@@ -271,8 +334,10 @@ export async function scrubAttachedMessage(
 		let html = parsed.html ? (options.removeBanner ? await options.removeBanner(parsed.html) : parsed.html) : undefined;
 		const text = parsed.text ? scrub(parsed.text) : undefined;
 		const attachments = [];
+		const signed = topMediaType(parsed.headers) === "multipart/signed";
 		for (const [index, attachment] of parsed.attachments.entries()) {
 			const cleaned = cleanAttachment(attachment, index);
+			if (namesOwner(attachment, cleaned.type, cleaned.filename, signed, options.owners ?? [])) continue;
 			const nestedKind = carriesAddresses(cleaned.type, cleaned.filename);
 			const scrubbedFilename = cleanAttachment({ filename: scrub(cleaned.filename), mimeType: cleaned.type }, index).filename;
 			const scrubbedCid = scrubContentId(cleaned.contentId, ownSites, scrub, idScope);

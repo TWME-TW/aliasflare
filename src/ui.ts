@@ -657,7 +657,7 @@ ${link("/", "nav.aliases", "aliases")}${link("/mailbox", "nav.mailbox", "mailbox
 </div>${assistant ? assistantPanel(t) : ""}`
 	: html`<header class="topbar">${brand}<span class="spacer"></span>${themeToggle(t, options.path)}</header>${body}<footer class="page">${languageMenu(t, options.path)}</footer>`}
 <script src="/assets/app.js?v=${APP_SCRIPT_VERSION}"></script>
-${options.script || assistant ? html`<script src="/assets/passkey.js?v=${PASSKEY_SCRIPT_VERSION}"></script>` : ""}
+${options.script || options.nav ? html`<script src="/assets/passkey.js?v=${PASSKEY_SCRIPT_VERSION}"></script>` : ""}
 ${assistant ? html`<script src="/assets/assistant.js?v=${ASSISTANT_SCRIPT_VERSION}"></script>` : ""}
 <!-- The first paint waits for this mark (rel=expect above), so the page script has already put the
      page in place (a pager where it was, local times, copy buttons): nothing jumps once shown. -->
@@ -1321,7 +1321,7 @@ ${noticeBox(notice)}
 <section>
 <h2>${t("ai.title")}</h2>
 ${noticeBox({ text: options.problem ?? "", bad: true })}
-<form method="post" action="/settings/ai"${options.apiKey ? html` data-reauth` : ""}>
+<form method="post" action="/settings/ai"${options.apiKey ? html` data-reauth` : html` data-reauth="aiProvider aiBaseUrl"`}>
 ${checkbox("aiAssistant", enabled, t("ai.enable"), t("ai.enableHelp"))}
 <p class="notice">${t("ai.privacy")}</p>
 <label for="aiProvider">${t("ai.provider")}</label>
@@ -1533,7 +1533,7 @@ ${checkbox("wkdHost", false, t("cf.wkdHost"), t("cf.wkdHostHelp"))}
 </ol>
 </details>
 </section>
-<form method="post" action="/connection" class="sections"${hasOutboundKey || hasApiKey || hasS3Secret ? html` data-reauth` : html` data-reauth="mailboxS3Endpoint mailboxS3Bucket"`}>
+<form method="post" action="/connection" class="sections"${hasOutboundKey || hasApiKey || hasS3Secret ? html` data-reauth` : html` data-reauth="mailflareUrl outboundProvider outboundApiKey smtpHost smtpPort smtpSecurity customUrl customHeaders customBody mailboxS3Endpoint mailboxS3Bucket"`}>
 ${errorBox(t)}
 <section id="sending">
 <h2>${t("conn.sendingTitle")}</h2>
@@ -1842,6 +1842,24 @@ export function messagePage(t: Translate, title: string, body: Html, path = "/")
 	return page(title, html`<main class="center"><section><h1>${title}</h1>${body}</section></main>`, { t, path });
 }
 
+/** Asks for the passkey before a change that sends mail to a new place, then sends the same form again. */
+export function confirmPage(t: Translate, input: { path: string; fields: [string, string][]; places: string[] }): Html {
+	return page(
+		t("ai.approve"),
+		html`<main class="center"><section>
+<h1>${t("ai.approve")}</h1>
+<ul>${input.places.map((place) => html`<li><code>${place}</code></li>`)}</ul>
+<p>${t("ai.needsPasskey")}</p>
+<form method="post" action="${input.path}" data-reauth>
+${input.fields.map(([name, value]) => html`<input type="hidden" name="${name}" value="${value}" />`)}
+<p><button class="primary">${t("ai.approve")}</button></p>
+${errorBox(t)}
+</form>
+</section></main>`,
+		{ t, script: true, path: "/" },
+	);
+}
+
 export function apiKeysPage(
 	t: Translate,
 	input: {
@@ -1995,7 +2013,7 @@ ${result.newDestinations.length
 </section>
 <section>
 <h2>${t("imp.fromSimplelogin")}</h2>
-<form method="post" action="/import/simplelogin" data-import>
+<form method="post" action="/import/simplelogin" data-import data-reauth="destinations">${errorBox(t)}
 ${keyField("sl", "imp.slKeyHelp")}
 ${checkbox("contacts", true, t("imp.contacts"), t("imp.contactsHelp"))}
 ${serverField("sl", "https://app.simplelogin.io")}${domainsField}
@@ -2004,14 +2022,14 @@ ${serverField("sl", "https://app.simplelogin.io")}${domainsField}
 </section>
 <section>
 <h2>${t("imp.fromAddy")}</h2>
-<form method="post" action="/import/addy" data-import>
+<form method="post" action="/import/addy" data-import data-reauth>${errorBox(t)}
 ${keyField("addy", "imp.addyKeyHelp")}${serverField("addy", "https://app.addy.io")}${domainsField}
 <p><button class="primary">${t("imp.button")}</button></p>
 </form>
 </section>
 <section>
 <h2>${t("imp.fromCsv")}</h2>
-<form method="post" action="/import/csv" enctype="multipart/form-data" data-import>
+<form method="post" action="/import/csv" enctype="multipart/form-data" data-import data-reauth="destinations">${errorBox(t)}
 <label for="imp-file">${t("imp.file")}</label>
 <input id="imp-file" name="file" type="file" accept=".csv,text/csv" required />
 <p class="help">${t("imp.csvHelp")}</p>${domainsField}
@@ -2319,7 +2337,7 @@ ${cloudflare.setup
 <a class="btn-link" href="/onboarding?step=3">${t("onb.finish")}</a>
 </div>`
 	: ""}
-<form method="post" action="/onboarding/domains" data-busy${cloudflare.hasToken ? html` data-reauth` : ""}>
+<form method="post" action="/onboarding/domains" data-busy${cloudflare.hasToken ? html` data-reauth` : html` data-reauth="defaultDestination"`}>
 ${errorBox(t)}
 <label for="onb-domains">${t("set.aliasDomains")}</label>
 <input id="onb-domains" name="aliasDomains" type="text" value="${settings.aliasDomains.join(", ")}" placeholder="a.com, b.net" autocapitalize="none" spellcheck="false" required />
@@ -2401,7 +2419,7 @@ ${importResult.skippedDomains.length
 </section>
 <section>
 <h2>${t("imp.fromSimplelogin")}</h2>
-<form method="post" action="/onboarding/import/simplelogin" data-import>
+<form method="post" action="/onboarding/import/simplelogin" data-import data-reauth="destinations">${errorBox(t)}
 ${keyField("sl", "imp.slKeyHelp")}
 ${checkbox("contacts", true, t("imp.contacts"), t("imp.contactsHelp"))}
 ${serverField("https://app.simplelogin.io")}${domainsHidden}
@@ -2410,14 +2428,14 @@ ${serverField("https://app.simplelogin.io")}${domainsHidden}
 </section>
 <section>
 <h2>${t("imp.fromAddy")}</h2>
-<form method="post" action="/onboarding/import/addy" data-import>
+<form method="post" action="/onboarding/import/addy" data-import data-reauth>${errorBox(t)}
 ${keyField("addy", "imp.addyKeyHelp")}${serverField("https://app.addy.io")}${domainsHidden}
 <p><button class="primary">${t("imp.button")}</button></p>
 </form>
 </section>
 <section>
 <h2>${t("imp.fromCsv")}</h2>
-<form method="post" action="/onboarding/import/csv" enctype="multipart/form-data" data-import>
+<form method="post" action="/onboarding/import/csv" enctype="multipart/form-data" data-import data-reauth="destinations">${errorBox(t)}
 <label for="onb-imp-file">${t("imp.file")}</label>
 <input id="onb-imp-file" name="file" type="file" accept=".csv,text/csv" required />
 <p class="help">${t("imp.csvHelp")}</p>${domainsHidden}

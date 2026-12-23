@@ -1,5 +1,5 @@
-# Static files are served by Cloudflare without running the Worker, so they get its plain
-# headers here. Served from here: the manifest, the icons, and vendor/openpgp.min.mjs (copied in at
+# The Worker hands these files out (see run_worker_first in wrangler.jsonc) with the plain headers
+# set here. Served from here: the manifest, the icons, and vendor/openpgp.min.mjs (copied in at
 # build time), which the dashboard imports as a module; this CSP does not apply to a script the
 # page imports, only to documents, and none of these is framed.
 /*

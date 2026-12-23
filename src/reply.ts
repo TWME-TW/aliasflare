@@ -24,7 +24,7 @@ import { loadSettings, type Settings } from "./settings";
 import { MAX_MESSAGE_BYTES } from "./mailflare";
 import { FREE_PLAN_REWRITE_BYTES, LOOP_HEADER } from "./forward";
 import { headerSection, readLimited } from "./streams";
-import { attachmentSearchText, carriesAddresses, MAX_NESTED_EML_PARSES, rewriteAttachment, rewriteContentId, scrubAttachedMessage, scrubContentId } from "./attachments";
+import { attachmentSearchText, carriesAddresses, isOpaqueSigned, MAX_NESTED_EML_PARSES, namesOwner, rewriteAttachment, rewriteContentId, scrubAttachedMessage, scrubContentId, topMediaType } from "./attachments";
 import { listKnownDestinationEmails } from "./compat/aliases";
 import { getDomainRow } from "./domain-settings";
 import { effectiveAliasDestinations, recipientPolicy } from "./recipients";
@@ -103,8 +103,11 @@ export function dmarcPassedByCloudflare(value: string | null, fromDomain?: strin
 	return matches[0]![1]!.toLowerCase() === fromDomain.toLowerCase();
 }
 
-/** Strips RFC 5322 comments `(…)` (including nested comments) while respecting double-quoted strings and escapes. */
-function stripHeaderCommentsAndQuotes(raw: string): string {
+/**
+ * Strips RFC 5322 comments `(…)` (including nested comments) while respecting double-quoted strings and escapes.
+ * Null when one of them does not end: where the address is then depends on who reads it.
+ */
+function stripHeaderCommentsAndQuotes(raw: string): string | null {
 	let out = "";
 	let inQuote = false;
 	let commentDepth = 0;
@@ -133,7 +136,7 @@ function stripHeaderCommentsAndQuotes(raw: string): string {
 			out += ch;
 		}
 	}
-	return out;
+	return commentDepth > 0 || inQuote ? null : out;
 }
 
 function singleParsedMailbox(raw: string): string | null {
@@ -154,6 +157,7 @@ export function singleFromHeader(rawHeaders: string): string | null {
 	if (fromHeaders.length !== 1) return null;
 	const raw = fromHeaders[0]!.replace(/^from\s*:/i, "");
 	const stripped = stripHeaderCommentsAndQuotes(raw);
+	if (stripped === null) return null;
 	// A comma, semicolon or colon outside <...> means a list or a group.
 	const outsideAngles = stripped.split(/<[^<>]*>/);
 	if ((stripped.match(/@/g) ?? []).length !== 1 || outsideAngles.some((part) => /[,;:]/.test(part))) return null;
@@ -177,6 +181,8 @@ export function hasSingleFromHeader(rawHeaders: string): boolean {
  * header names the same address.
  */
 export function singleSender(rawHeaders: string, parsedFrom: string | undefined): string | null {
+	// A carriage return on its own ends a line for some servers and not for others.
+	if (/\r(?!\n)/.test(rawHeaders)) return null;
 	const unfolded = rawHeaders.replace(/\r?\n[ \t]+/g, " ").split(/\r?\n/);
 	const fromHeaders = unfolded.filter((line) => /^from\s*:/i.test(line));
 	if (fromHeaders.length !== 1) return null;
@@ -307,6 +313,45 @@ function isAutoReply(headers: { key: string; value: string }[]): boolean {
 	});
 }
 
+/**
+ * Whether the message says it is for this address. Anyone the owner once wrote to has a message signed
+ * by the owner's server; sent again to an address that sends as the alias it would pass, go out, and
+ * show whose alias it is. What it cannot do is name that address where it counts:
+ * - A second To or Cc header, put in front of the signed one, leaves the signature intact. Mail has one of each.
+ * - Not every server signs To and Cc (Microsoft 365 signs neither). One that is not signed counts only
+ *   when the message came straight from the owner's server, which SPF shows and a repeated message does not have.
+ * A message without anyone in To or Cc went to Bcc recipients only.
+ */
+export function addressedTo(rawHeaders: string, recipient: string, fromDomain: string): boolean {
+	const lines = rawHeaders.replace(/\r?\n[ \t]+/g, " ").split(/\r?\n/);
+	const valuesOf = (name: string) => lines.filter((line) => line.slice(0, Math.max(0, line.indexOf(":"))).trim().toLowerCase() === name).map((line) => line.slice(line.indexOf(":") + 1));
+	const [to, cc] = [valuesOf("to"), valuesOf("cc")];
+	if (to.length > 1 || cc.length > 1) return false;
+	const site = siteOf(fromDomain);
+	const signatures = valuesOf("dkim-signature")
+		.map((value) => new Map(value.split(";").map((tag) => [tag.slice(0, Math.max(0, tag.indexOf("="))).trim().toLowerCase(), tag.slice(tag.indexOf("=") + 1).replace(/\s+/g, "").toLowerCase()] as const)))
+		.filter((tags) => siteOf(tags.get("d") ?? "") === site);
+	const vouchedFor = (name: string) => signatures.every((tags) => (tags.get("h") ?? "").split(":").includes(name)) || spfPassedForSite(firstAuthenticationResults(rawHeaders), site);
+	const named = (values: string[]) => values.flatMap((value) => addressParser(value, { flatten: true })).map((entry) => normalizeEmail(entry.address ?? "")).filter(Boolean);
+	const wanted = normalizeEmail(recipient);
+	const [toNames, ccNames] = [named(to), named(cc)];
+	if (toNames.includes(wanted) && vouchedFor("to")) return true;
+	if (ccNames.includes(wanted) && vouchedFor("cc")) return true;
+	return !toNames.length && !ccNames.length && vouchedFor("to");
+}
+
+/** Whether Cloudflare's SPF check passed for a sending address of this site. */
+function spfPassedForSite(authResults: string | null, site: string): boolean {
+	const [authserv, ...results] = authResultClauses(authResults ?? "");
+	if (authserv?.split(/\s+/)[0]?.toLowerCase() !== "mx.cloudflare.net") return false;
+	return results.some((result) => {
+		const mailFrom = /^spf\s*=\s*pass\b/i.test(result) ? result.match(/(?:^|\s)smtp\.mailfrom\s*=\s*"?([^\s"]+)/i)?.[1] : undefined;
+		return !!mailFrom && siteOf(mailFrom.slice(mailFrom.lastIndexOf("@") + 1)) === site;
+	});
+}
+
+export const NOT_ADDRESSED = "this address is not in To or Cc, or your mail server did not sign those";
+
 /** A send addressed inline (`alias+recipient=domain@alias-domain`): the alias it goes out from and who it goes to. */
 export type InlineSend = { aliasAddress: string; recipient: string };
 
@@ -369,9 +414,12 @@ export async function handleReverseAliasMail(message: ForwardableEmailMessage, e
 	}
 	// The owner writes from one of the alias's destination addresses (or contact.destination / rule target unless attached_recipients_only).
 	const attachedOnly = alias ? !!alias.attached_recipients_only : !!domainRow?.default_attached_recipients_only;
-	const knownDestinations = await listKnownDestinationEmails(db, settings);
-	const attachedTargets = await effectiveAliasDestinations(db, alias ?? { address: contact.alias_address, destination: null }, settings, domainRow?.default_recipient);
-	const ruleOwners = attachedOnly ? [] : (await ruleForwardAddresses(db)).filter((address) => knownDestinations.has(normalizeEmail(address)));
+	const [knownDestinations, attachedTargets, ruleTargets] = await Promise.all([
+		listKnownDestinationEmails(db, settings),
+		effectiveAliasDestinations(db, alias ?? { address: contact.alias_address, destination: null }, settings, domainRow?.default_recipient),
+		attachedOnly ? [] : ruleForwardAddresses(db),
+	]);
+	const ruleOwners = ruleTargets.filter((address) => knownDestinations.has(normalizeEmail(address)));
 	const owners = [...new Set([...attachedTargets, ...(attachedOnly ? [] : [contact.destination]), ...ruleOwners].filter((value): value is string => !!value))];
 
 	// A reply always has to be rewritten (it goes out as the alias), so on the Free plan, with
@@ -398,7 +446,8 @@ export async function handleReverseAliasMail(message: ForwardableEmailMessage, e
 	// Only the alias owner may write through a reverse alias, or anyone could send as the alias.
 	const destination = owners.find((owner) => normalizeEmail(owner) === headerFrom) ?? owners[0] ?? "";
 	const dmarcPass = !!destination && dmarcPassedByCloudflare(authResults, domainOf(destination));
-	if (!destination || headerFrom !== normalizeEmail(destination) || !dmarcPass) {
+	const namedHere = headers === null || addressedTo(headers, recipient, domainOf(destination));
+	if (!destination || headerFrom !== normalizeEmail(destination) || !dmarcPass || !namedHere) {
 		const claimedOwner = !!headerFrom && owners.some((owner) => normalizeEmail(owner) === headerFrom);
 		// Inline sends carry no secret token, so skip D1 event writes for strangers and nonexistent aliases.
 		if (!inlineTarget || (alias && claimedOwner)) {
@@ -407,7 +456,7 @@ export async function handleReverseAliasMail(message: ForwardableEmailMessage, e
 				contactId: contact.id || null,
 				aliasAddress: contact.alias_address,
 				status: "rejected",
-				detail: `Not accepted from ${headerFrom ?? "unknown sender"} (DMARC: ${dmarcPass ? "pass" : "not pass"})`,
+				detail: `Not accepted from ${headerFrom ?? "unknown sender"} (DMARC: ${dmarcPass ? "pass" : "not pass"}${namedHere ? "" : `; ${NOT_ADDRESSED}`})`,
 			});
 		}
 		message.setReject("Only the owner of this alias can send through this address");
@@ -496,10 +545,25 @@ export async function handleReverseAliasMail(message: ForwardableEmailMessage, e
 		// Drop the raw buffer before transforms and MIME serialization so GC can reclaim it.
 		raw = null;
 	}
+	if (isOpaqueSigned(email.headers)) {
+		const why = "an S/MIME message signed as a whole names your real address. Turn signing off, or choose clear-text signing, and send it again";
+		await recordEvent(db, { kind: "reply", contactId: contact.id || null, aliasAddress: contact.alias_address, status: "rejected", detail: `Not sent: ${why}` });
+		message.setReject(`Not sent: ${why}`);
+		return;
+	}
 	if (rules.removeAttachments) email.attachments = [];
 	// An alias Mailflare receives also sends through Mailflare, so the reply is kept in its
 	// mailbox there. Every other alias sends with the provider chosen on the Connection page.
 	const viaMailflare = !!alias?.mailbox_id && mailflareReady(config);
+	const ownerAddresses = [...new Set([...owners, ...knownDestinations].map(normalizeEmail))].filter((address) => address !== contactEmail);
+	const signed = topMediaType(email.headers) === "multipart/signed";
+	const leftOut: string[] = [];
+	email.attachments = email.attachments.filter((attachment, index) => {
+		const { filename, type } = cleanAttachment(attachment, index);
+		if (!namesOwner(attachment, type, filename, signed, ownerAddresses)) return true;
+		leftOut.push(filename);
+		return false;
+	});
 	const limit = viaMailflare ? MAX_ATTACHMENTS : Math.min(MAX_SENDING_ATTACHMENTS, OUTBOUND_ATTACHMENT_LIMITS[config.outboundProvider]);
 	if (email.attachments.length > limit) {
 		await recordEvent(db, { kind: "reply", contactId: contact.id || null, aliasAddress: contact.alias_address, status: "rejected", detail: `${email.attachments.length} attachments; at most ${limit}` });
@@ -542,7 +606,6 @@ export async function handleReverseAliasMail(message: ForwardableEmailMessage, e
 		}
 	}
 	// Always scrub the owner's own forwarding addresses from quoted replies, even when reverse-alias replacement is off.
-	const ownerAddresses = [...new Set([...owners, ...knownDestinations].map(normalizeEmail))].filter((address) => address !== contactEmail);
 	for (const owner of ownerAddresses) replacements.push({ from: owner, to: contact.alias_address });
 	const scrubText = (value: string) => {
 		let out = stripSignedLinks(value);
@@ -584,6 +647,7 @@ export async function handleReverseAliasMail(message: ForwardableEmailMessage, e
 							reverseDomain,
 							aliasDomains: allAliasDomains,
 							removeBanner,
+							owners: ownerAddresses,
 							budget: scrubBudget,
 						})
 					: addressParts[index]
@@ -690,7 +754,7 @@ export async function handleReverseAliasMail(message: ForwardableEmailMessage, e
 			? db.prepare("UPDATE contacts SET reply_count = reply_count + 1, last_reply_at = ? WHERE id = ?").bind(repliedAt, contact.id)
 			: db.prepare("UPDATE contacts SET sent_count = sent_count + 1, last_sent_at = ? WHERE id = ?").bind(repliedAt, contact.id);
 		await db.batch([contactUpdate, db.prepare("UPDATE aliases SET last_used_at = ? WHERE address = ?").bind(repliedAt, contact.alias_address)]);
-		await recordEvent(db, { kind: isReply ? "reply" : "send", contactId: contact.id, aliasAddress: contact.alias_address, status: "sent" });
+		await recordEvent(db, { kind: isReply ? "reply" : "send", contactId: contact.id, aliasAddress: contact.alias_address, status: "sent", detail: leftOut.length ? `Left out, because it names your real address: ${leftOut.join(", ")}` : undefined });
 	} catch (error) {
 		console.error("Reply sent, but recording it failed", contact.id, error instanceof Error ? error.message : error);
 	}

@@ -70,11 +70,16 @@ describe("stored keys on the Connection page", () => {
 		expect(await save({ mailflareUrl: "https://attacker.example.org" }, false)).toBe("notice.reauth");
 	});
 
-	it("takes the key typed again instead, each key only for its own address", async () => {
-		expect(await save({ mailflareUrl: "https://new.example.com", outboundApiKey: "typed" }, false)).toBe("notice.reauth");
-		expect(await save({ mailflareUrl: "https://new.example.com", mailflareApiKey: "typed" }, false)).toBe("notice.connectionSaved");
-		expect(await save({ customUrl: "https://new.example.net/send", mailflareApiKey: "typed" }, false)).toBe("notice.reauth");
-		expect(await save({ customUrl: "https://new.example.org/send", outboundApiKey: "typed" }, false)).toBe("notice.connectionSaved");
+	it("asks as well when the key is typed again: whoever runs the new address reads the mail", async () => {
+		const before = await loadConfig(env);
+		expect(await save({ mailflareUrl: "https://new.example.com", mailflareApiKey: "typed" }, false)).toBe("notice.reauth");
+		expect(await save({ customUrl: "https://new.example.org/send", outboundApiKey: "typed" }, false)).toBe("notice.reauth");
+		// The same provider, but another account of it.
+		expect(await save({ outboundApiKey: "typed" }, false)).toBe("notice.reauth");
+		expect(await loadConfig(env)).toEqual(before);
+		// Cloudflare's own binding is no one else.
+		expect(await save({ outboundProvider: "cloudflare", outboundApiKey: "typed" }, false)).toBe("notice.connectionSaved");
+		expect(await save({ outboundProvider: "resend", outboundApiKey: "attackers-account" }, false)).toBe("notice.reauth");
 	});
 
 	it("does not count a key typed for one that the environment fixes", async () => {
@@ -95,12 +100,12 @@ describe("stored keys on the Connection page", () => {
 		expect(await save({ ...unchanged, workersPlan: "free", publicUrl: "https://links.example.com" }, false)).toBe("notice.connectionSaved");
 	});
 
-	it("asks in the browser once a key is stored, and before that only for a new S3 address", async () => {
+	it("asks in the browser once a key is stored, and before that only for what sends mail elsewhere", async () => {
 		const html = async () => (await app.fetch(new Request(`${ORIGIN}/connection`, { headers: { cookie: await signIn(db) } }), env)).text();
 		const withKeys = await html();
 		expect(withKeys).toMatch(/<form method="post" action="\/connection" class="sections" data-reauth>/);
 		expect(withKeys).toContain("/assets/passkey.js");
 		await saveConfig(db, { mailflareApiKey: "", outboundApiKey: "" });
-		expect(await html()).toContain('<form method="post" action="/connection" class="sections" data-reauth="mailboxS3Endpoint mailboxS3Bucket">');
+		expect(await html()).toContain('<form method="post" action="/connection" class="sections" data-reauth="mailflareUrl outboundProvider outboundApiKey smtpHost smtpPort smtpSecurity customUrl customHeaders customBody mailboxS3Endpoint mailboxS3Bucket">');
 	});
 });

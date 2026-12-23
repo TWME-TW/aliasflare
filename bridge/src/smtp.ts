@@ -8,6 +8,7 @@ import tls from "node:tls";
 import type { Duplex } from "node:stream";
 import { cleanProtocolText, GatewayError, type GatewayCredentials, type MailGatewayClient } from "./gateway.js";
 import type { BridgeTlsOptions } from "./imap.js";
+import { drained, MAX_LOGIN_FAILURES, MAX_PREAUTH_BYTES, PREAUTH_TIMEOUT_MS } from "./session.js";
 
 export type SmtpServerOptions = {
 	gateway: MailGatewayClient;
@@ -21,6 +22,8 @@ const MAX_MESSAGE_BYTES = 10 * 1024 * 1024;
 const MAX_DATA_LINES = 200_000;
 /** Bytes a client may send without a line break before the session is closed. */
 const MAX_LINE_BYTES = 64 * 1024;
+/** RFC 5321 4.5.3.1.4 allows a command 512 octets, and extensions add to that. */
+const MAX_COMMAND_CHARS = 4096;
 /** An idle session is closed after this long (RFC 5321 4.5.3.2 suggests 5 minutes per command). */
 const IDLE_TIMEOUT_MS = 10 * 60_000;
 
@@ -28,7 +31,7 @@ const IDLE_TIMEOUT_MS = 10 * 60_000;
 const CRLF = Buffer.from("\r\n", "ascii");
 
 function extractBracketedAddress(arg: string): string | null {
-	const match = arg.match(/<([^<>\s]+@[^<>\s]+)>/);
+	const match = arg.match(/<([^<>\s@]+@[^<>\s@]+)>/);
 	if (match) return match[1]!.trim().toLowerCase();
 	const bare = arg.split(/\s+/)[0]?.trim().toLowerCase();
 	return bare && bare.includes("@") ? bare : null;
@@ -56,11 +59,13 @@ export function attachSmtpSession(socket: Duplex, opts: SmtpServerOptions, initi
 	let pendingBytes = 0;
 	let processing = Promise.resolve();
 	let pendingLines = 0;
+	let queuedBytes = 0;
 	let paused = false;
 	let closing = false;
 	// Raised by STARTTLS: lines that arrived in the clear behind it are dropped, not run under TLS.
 	let generation = 0;
-	if (socket instanceof net.Socket) socket.setTimeout(IDLE_TIMEOUT_MS, () => socket.destroy());
+	let loginFailures = 0;
+	if (socket instanceof net.Socket) socket.setTimeout(PREAUTH_TIMEOUT_MS, () => socket.destroy());
 
 	const clearBuffer = () => {
 		buffer = Buffer.alloc(0);
@@ -90,6 +95,7 @@ export function attachSmtpSession(socket: Duplex, opts: SmtpServerOptions, initi
 				return;
 			}
 			creds = candidate;
+			if (socket instanceof net.Socket) socket.setTimeout(IDLE_TIMEOUT_MS);
 			write("235 2.7.0 Authentication successful\r\n");
 		} catch (error) {
 			// Distinguish temporary gateway failures from bad credentials so clients can back off
@@ -99,7 +105,12 @@ export function attachSmtpSession(socket: Duplex, opts: SmtpServerOptions, initi
 			} else if (error instanceof GatewayError && error.status >= 500) {
 				write("451 4.3.0 Temporary failure, try again later\r\n");
 			} else {
+				loginFailures += 1;
 				write("535 5.7.8 Authentication credentials invalid\r\n");
+				if (loginFailures >= MAX_LOGIN_FAILURES) {
+					closing = true;
+					activeSocket.end("421 4.7.0 Too many failed logins\r\n");
+				}
 			}
 		}
 	};
@@ -306,7 +317,8 @@ export function attachSmtpSession(socket: Duplex, opts: SmtpServerOptions, initi
 		sock.on("data", (chunk: Buffer | string) => {
 			if (closing) return;
 			const incoming = typeof chunk === "string" ? Buffer.from(chunk, "utf8") : chunk;
-			if (buffer.length + pendingBytes + incoming.length > MAX_LINE_BYTES && incoming.indexOf(0x0a) < 0) {
+			const held = buffer.length + pendingBytes + incoming.length;
+			if ((held > MAX_LINE_BYTES && incoming.indexOf(0x0a) < 0) || (!creds && held + queuedBytes > MAX_PREAUTH_BYTES)) {
 				write("500 5.5.6 Line too long\r\n");
 				closing = true;
 				clearBuffer();
@@ -330,6 +342,7 @@ export function attachSmtpSession(socket: Duplex, opts: SmtpServerOptions, initi
 				if (crlf) line = line.subarray(0, line.length - 1);
 				const gen = generation;
 				pendingLines += 1;
+				queuedBytes += nl + 1;
 				if (!paused && pendingLines >= 512 && typeof sock.pause === "function") {
 					paused = true;
 					sock.pause();
@@ -343,11 +356,15 @@ export function attachSmtpSession(socket: Duplex, opts: SmtpServerOptions, initi
 							if (startsLine && crlf && line.length === 1 && line[0] === 0x2e) return handleLine(".");
 							return handleDataLine(line, startsLine);
 						}
+						if (!activeSocket.writable) return;
+						if (line.length > MAX_COMMAND_CHARS) return write("500 5.5.6 Line too long\r\n");
 						return handleLine(line.toString("utf8"));
 					})
 					.catch(() => undefined)
+					.then(() => drained(activeSocket))
 					.then(() => {
 						pendingLines = Math.max(0, pendingLines - 1);
+						queuedBytes -= nl + 1;
 						if (paused && pendingLines < 128 && typeof sock.resume === "function") {
 							paused = false;
 							sock.resume();

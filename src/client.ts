@@ -112,7 +112,10 @@ export const PASSKEY_SCRIPT = `
       const fields = form.dataset.reauth ? form.dataset.reauth.split(" ") : [];
       if (fields.length && !fields.some((name) => {
         const field = form.elements[name];
-        return field && field.value.trim() && field.value !== field.defaultValue;
+        if (!field) return false;
+        if (field.type === "checkbox") return field.checked;
+        if (field.options) return !Array.from(field.options).some((option) => option.selected && option.defaultSelected);
+        return field.value.trim() && field.value !== field.defaultValue;
       })) return;
       event.preventDefault();
       show(form, "");
@@ -684,14 +687,22 @@ export const APP_SCRIPT = `(() => {
       queue = queue.then(() => send(id, body));
     };
     const send = async (id, body) => {
-      try {
+      const post = async () => {
         const response = await fetch(form.action, {
           method: "POST",
           body: new URLSearchParams(body),
           headers: { "X-Autosave": "1", Accept: "application/json" },
           credentials: "same-origin",
         });
-        const result = await response.json().catch(() => null);
+        return { response, result: await response.json().catch(() => null) };
+      };
+      try {
+        let { response, result } = await post();
+        // Mail to an address that got none before: the passkey first, then the same change again.
+        if (response.status === 403 && result && result.reauth && window.aliasflareReauth) {
+          const confirmed = await window.aliasflareReauth().then(() => true, () => false);
+          if (confirmed) ({ response, result } = await post());
+        }
         if (result && result.theme) applyTheme(result.theme);
         if (result && result.reload) pendingReload = true;
         if (id !== latest) return; // a newer change is already on its way

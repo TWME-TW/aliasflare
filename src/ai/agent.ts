@@ -283,6 +283,7 @@ export async function searchChats(db: D1Database, words: string): Promise<FoundM
 	return results;
 }
 
+const MAYBE_DONE = "It may or may not have been done. Look it up.";
 const BRANCHED = "Not known here: this conversation was branched off before the answer. Look it up.";
 
 /**
@@ -322,21 +323,24 @@ export async function forkChat(db: D1Database, chatId: string, seq: number): Pro
 			const offset = i === 0 ? 1 : 0;
 			for (let j = offset; j < res.length; j += 1) newSeqs.push(res[j]!.results[0]!.seq);
 		}
+		const seqs = Object.fromEntries(copied.map((row, index) => [row.seq, newSeqs[index]!]));
+		// The cards come along for reading only: none can be approved in the copy. One that was approved and cut
+		// short is not shown as "not approved" there, as its change may have been made.
+		await db
+			.prepare(
+				`INSERT INTO ai_actions (id, chat_id, message_seq, call_id, tool, input, status, result, created_at, expires_at)
+				SELECT 'act_' || lower(hex(randomblob(16))), ?1, map.value, a.call_id, a.tool, a.input,
+					CASE a.status WHEN 'pending' THEN 'expired' WHEN 'running' THEN 'failed' ELSE a.status END,
+					CASE a.status WHEN 'running' THEN ?4 ELSE a.result END, a.created_at, a.expires_at
+				FROM ai_actions a JOIN json_each(?2) map ON CAST(map.key AS INTEGER) = a.message_seq WHERE a.chat_id = ?3 AND a.status != 'auto' ORDER BY a.rowid`,
+			)
+			.bind(id, JSON.stringify(seqs), chatId, MAYBE_DONE)
+			.run();
 	} catch (error) {
 		// No half copy is left in the list.
 		await deleteChat(db, id).catch(() => undefined);
 		throw error;
 	}
-	const seqs = Object.fromEntries(copied.map((row, index) => [row.seq, newSeqs[index]!]));
-	// The cards come along for reading only: open or interrupted proposals can never be re-run in the fork.
-	await db
-		.prepare(
-			`INSERT INTO ai_actions (id, chat_id, message_seq, call_id, tool, input, status, result, created_at, expires_at)
-			SELECT 'act_' || lower(hex(randomblob(16))), ?, map.value, a.call_id, a.tool, a.input, CASE WHEN a.status IN ('pending', 'running') THEN 'expired' ELSE a.status END, a.result, a.created_at, a.expires_at
-			FROM ai_actions a JOIN json_each(?) map ON CAST(map.key AS INTEGER) = a.message_seq WHERE a.chat_id = ? AND a.status != 'auto' ORDER BY a.rowid`,
-		)
-		.bind(id, JSON.stringify(seqs), chatId)
-		.run();
 	return { id, text };
 }
 
@@ -388,7 +392,7 @@ async function settle(db: D1Database, chatId: string, last: StoredMessage, giveU
 		if (!row) return { ...base, content: "Interrupted before it ran.", error: true };
 		if (row.status === "auto") return { ...base, ...(JSON.parse(row.result ?? "{}") as { content: string; error?: boolean }) };
 		if (row.status === "expired") return { ...base, ...(row.tool === ASK_TOOL ? { content: NOT_CHOSEN } : { content: NOT_APPROVED, error: true }) };
-		if (row.status === "running") return { ...base, content: "It may or may not have been done. Look it up.", error: true };
+		if (row.status === "running") return { ...base, content: MAYBE_DONE, error: true };
 		return { ...base, content: row.result ?? "", ...(row.status === "done" ? {} : { error: true }) };
 	});
 	return { role: "tool", results };

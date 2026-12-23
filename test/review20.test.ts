@@ -83,7 +83,7 @@ describe("Audit 20: blocklist candidate chunking (no 90-parameter bypass)", () =
 		const matchAny = await matchBlocklistAny(db, [deep1, deep2]);
 		expect(matchAny?.value).toBe("blocked.test");
 
-		const matchSenders = await matchBlockedSenders(db, "shop@a.test", deep1, deep2);
+		const matchSenders = await matchBlockedSenders(db, "shop@a.test", deep1, [deep2]);
 		expect(matchSenders.blocklist?.value).toBe("blocked.test");
 	});
 
@@ -333,7 +333,7 @@ describe("Audit 20: AI assistant hardening (deleteMail TOCTOU, list_mail search,
 		const forked = await forkChat(db, "chat_1", msg!.seq);
 		expect(forked?.id).toBeTruthy();
 		const forkedAction = await db.prepare("SELECT status FROM ai_actions WHERE chat_id = ?").bind(forked!.id).first<{ status: string }>();
-		expect(forkedAction?.status).toBe("expired");
+		expect(forkedAction?.status).toBe("failed");
 
 		// Empty chat resume does not call provider.
 		await db.prepare("INSERT INTO ai_chats (id, created_at, updated_at) VALUES ('chat_empty', ?, ?)").bind(ts, ts).run();

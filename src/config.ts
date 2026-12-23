@@ -141,11 +141,8 @@ const KEY_DESTINATION_OPTIONS = ["smtpHost", "smtpPort", "smtpSecurity", "custom
  */
 export function redirectsStoredKey(config: AppConfig, values: Partial<Record<StoredKey, string>>): boolean {
 	if (config.mailflareApiKey && !values.mailflareApiKey && values.mailflareUrl && values.mailflareUrl !== config.mailflareUrl) return true;
-	if (config.ai.apiKey && !values.aiApiKey) {
-		const next = { provider: isAiProvider(values.aiProvider) ? values.aiProvider : config.ai.provider, baseUrl: values.aiBaseUrl ?? config.ai.baseUrl };
-		// Cloudflare's binding takes no key, so a change to it sends nothing.
-		if (next.provider !== "cloudflare" && (next.provider !== config.ai.provider || effectiveBaseUrl(next) !== effectiveBaseUrl(config.ai))) return true;
-	}
+	// Cloudflare's binding takes no key, so a change to it sends nothing.
+	if (config.ai.apiKey && !values.aiApiKey && redirectsAssistant(config, values)) return true;
 	if (config.mailboxS3.secretAccessKey && !values.mailboxS3SecretAccessKey) {
 		// A new endpoint or bucket is redirectsMailCopies' business; the stored secret itself also moves
 		// when the URL style or signing region changes, since virtual-host style signs for the bucket's own host.
@@ -158,8 +155,11 @@ export function redirectsStoredKey(config: AppConfig, values: Partial<Record<Sto
 	}
 	if (!config.outboundApiKey || values.outboundApiKey) return false;
 	if (values.outboundProvider && values.outboundProvider !== config.outboundProvider) return true;
-	if (!values.outboundOptions) return false;
-	const next = normalizeOutboundOptions(JSON.parse(values.outboundOptions));
+	return !!values.outboundOptions && changesKeyDestination(config, values.outboundOptions);
+}
+
+function changesKeyDestination(config: AppConfig, outboundOptions: string): boolean {
+	const next = normalizeOutboundOptions(JSON.parse(outboundOptions));
 	// Browsers send line breaks as CRLF, whatever was stored.
 	const plain = (value: string | number) => String(value).replace(/\r\n?/g, "\n");
 	return KEY_DESTINATION_OPTIONS.some((key) => plain(next[key]) !== plain(config.outboundOptions[key]));
@@ -174,6 +174,25 @@ export function redirectsMailCopies(config: AppConfig, values: Partial<Record<St
 	const endpoint = values.mailboxS3Endpoint;
 	const bucket = normalizeS3Bucket(values.mailboxS3Bucket ?? "");
 	return (!!endpoint && endpoint !== config.mailboxS3.endpoint) || (!!bucket && bucket !== config.mailboxS3.bucket);
+}
+
+/** True when saving these values would send the assistant's conversations, and the mail read in them, to another service. */
+export function redirectsAssistant(config: AppConfig, values: Partial<Record<StoredKey, string>>): boolean {
+	const next = { provider: isAiProvider(values.aiProvider) ? values.aiProvider : config.ai.provider, baseUrl: values.aiBaseUrl ?? config.ai.baseUrl };
+	return next.provider !== "cloudflare" && (next.provider !== config.ai.provider || effectiveBaseUrl(next) !== effectiveBaseUrl(config.ai));
+}
+
+/**
+ * True when saving these values would hand the mail this Worker sends (forwarded mail included) to
+ * another provider, server or account, or to another Mailflare. Whoever runs that reads it, so a key
+ * typed along with the change does not make it safe either. Cloudflare's own binding is no one else.
+ */
+export function redirectsOutgoingMail(config: AppConfig, values: Partial<Record<StoredKey, string>>): boolean {
+	if (values.mailflareUrl && values.mailflareUrl !== config.mailflareUrl) return true;
+	const provider = values.outboundProvider ?? config.outboundProvider;
+	if (provider === "cloudflare") return false;
+	if (provider !== config.outboundProvider || (!!values.outboundApiKey && values.outboundApiKey !== config.outboundApiKey)) return true;
+	return !!values.outboundOptions && changesKeyDestination(config, values.outboundOptions);
 }
 
 export { DOMAIN_PATTERN } from "./format";
