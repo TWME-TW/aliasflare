@@ -409,6 +409,16 @@ async function askForPasskey(c: C, settings: Settings, reach: Reach): Promise<Re
 	return places.length ? passkeyAnswer(c, places) : null;
 }
 
+/** Whether a rule as another service gives it would, once imported, let mail out unencrypted. */
+function turnsEncryptionOff(raw: Record<string, unknown>): boolean {
+	try {
+		return weakensEncryption(null, cleanRule(raw));
+	} catch (error) {
+		if (error instanceof RuleError) return false;
+		throw error;
+	}
+}
+
 /** The same for a change that would let mail out unencrypted: `what` names the rule or address. */
 async function askBeforeWeaker(c: C, weaker: boolean, what: string): Promise<Response | null> {
 	return weaker && !(await recentlyVerified(c)) ? passkeyAnswer(c, [what]) : null;
@@ -2271,7 +2281,9 @@ async function executeImport(c: C, sourceName: string, options: { allowAutoDetec
 		addresses: keepDestinations ? selection.chosen.map((alias) => alias.destination) : [],
 		urls: (extras?.rules ?? []).flatMap((rule) => (Array.isArray(rule.actions) ? (rule.actions as { type?: unknown; value?: unknown }[]) : [])).filter((action) => action?.type === "webhook").map((action) => String(action.value)),
 	};
-	if ((await newPlaces(c, settings, imported)).length) return { domains, sourceLabel: source.label, error: t("err.reauth"), status: 400 };
+	// A rule that turns encryption off is asked about here as it is when it is made on the Rules page.
+	const weaker = (extras?.rules ?? []).some(turnsEncryptionOff) && !(await recentlyVerified(c));
+	if (weaker || (await newPlaces(c, settings, imported)).length) return { domains, sourceLabel: source.label, error: t("err.reauth"), status: 400 };
 
 	// Optionally register imported custom domains into aliasDomains so the user does not have to enter them twice.
 	const addedDomains: string[] = [];

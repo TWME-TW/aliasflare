@@ -93,6 +93,7 @@ async function post(path: string, fields: Record<string, string>, verified: bool
 }
 
 describe("a session without a recent passkey cannot turn encryption off", () => {
+	afterEach(() => vi.unstubAllGlobals());
 	const rule = (name: string, encryption: string | null, active = true): RuleInput => ({
 		name,
 		operator: "AND",
@@ -140,6 +141,32 @@ describe("a session without a recent passkey cannot turn encryption off", () => 
 		expect(await post(`/rules/${id}/active`, { active: "0" }, false)).toBe("notice.ruleSaved");
 		expect(await post(`/rules/${id}/active`, { active: "1" }, false)).toBe("notice.ruleSaved");
 		expect(await post(`/rules/${id}/delete`, {}, false)).toBe("notice.ruleDeleted");
+	});
+
+	it("with a rule that comes with an import from addy.io", async () => {
+		const given = (value: unknown, active: boolean) => ({ name: "plain", operator: "AND", conditions: [{ type: "alias", match: "contains", values: ["shop"] }], actions: [{ type: "encryption", value }], forwards: true, active });
+		let rules: unknown[] = [];
+		vi.stubGlobal("fetch", async (url: string) => {
+			const { pathname } = new URL(url);
+			if (pathname === "/api/v1/aliases") return Response.json({ data: [{ id: 1, email: "news@a.test", active: true }], meta: { last_page: 1 } });
+			return pathname === "/api/v1/rules" ? Response.json({ data: rules }) : new Response("not found", { status: 404 });
+		});
+		const load = async (verified: boolean) => {
+			const headers = { cookie: await signIn(db, TEST_SECRET, { verified }), Origin: ORIGIN, "Content-Type": "application/x-www-form-urlencoded" };
+			return (await app.fetch(new Request(`${ORIGIN}/import/addy`, { method: "POST", headers, body: "apiKey=k&domains=a.test" }), env)).status;
+		};
+		for (const value of [false, "0"]) {
+			rules = [given(value, true)];
+			expect(await load(false)).toBe(400);
+			expect(await names()).toEqual([]);
+		}
+		// One that is turned off, or turns encryption on, lets nothing out.
+		rules = [given(false, false), { ...given(true, true), name: "secret" }];
+		expect(await load(false)).toBe(200);
+		expect(await names()).toEqual(["plain:off", "secret:on"]);
+		rules = [{ ...given(false, true), name: "plain 2" }];
+		expect(await load(true)).toBe(200);
+		expect(await names()).toEqual(["plain:off", "secret:on", "plain 2:on"]);
 	});
 
 	it("nor delete a key, turn it off, or put another in its place", async () => {

@@ -368,9 +368,8 @@ export async function listDestinations(db: D1Database, settings: Settings): Prom
 	return out.sort((a, b) => Number(b.isDefault) - Number(a.isDefault) || a.email.localeCompare(b.email));
 }
 
-/** Resolves client-supplied destination ids to an address for aliases.destination (null = default). */
 /**
- * The forwarding address an app picked for an alias on this domain. The default one is stored as none, so the
+ * The forwarding address an app picked, by its id, for an alias on this domain. The default one is stored as none, so the
  * alias follows it, unless the domain has a default of its own, which would come first.
  */
 export async function resolveDestination(db: D1Database, settings: Settings, domain: string, id: number | string | null | undefined): Promise<string | null | undefined> {
