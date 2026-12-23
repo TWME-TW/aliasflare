@@ -709,14 +709,17 @@ describe("follow-up of the review", () => {
 		expect(html).toContain("/assets/passkey.js");
 	});
 
-	it("does not offer an alias that is off as a sender", async () => {
+	it("does not offer an alias that is off or on a deactivated domain as a sender", async () => {
 		await ensureAlias(db, "on@a.test", "", { forwardEnabled: true });
 		await ensureAlias(db, "off@a.test", "", { forwardEnabled: false });
+		await ensureAlias(db, "old@inactive.test", "", { forwardEnabled: true });
+		await db.prepare("INSERT OR REPLACE INTO domains (domain, active, created_at, updated_at) VALUES ('inactive.test', 0, 1, 1)").run();
 		const get = async (path: string) => (await app.fetch(new Request(`${ORIGIN}${path}`, { headers: { cookie: await signIn(db) } }), env)).text();
-		for (const path of ["/mailbox/senders?q=a.test", "/mailbox/compose"]) {
+		for (const path of ["/mailbox/senders?q=test", "/mailbox/compose"]) {
 			const body = await get(path);
 			expect(body, path).toContain("on@a.test");
 			expect(body, path).not.toContain("off@a.test");
+			expect(body, path).not.toContain("old@inactive.test");
 		}
 	});
 

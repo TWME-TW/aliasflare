@@ -857,13 +857,15 @@ app.get("/mailbox/recipients", async (c) => {
 	return c.json({ recipients });
 });
 
-/** From suggestions for Compose: every alias that is on (not only the most recent), matched on address, name or note. */
+/** From suggestions for Compose: every alias that is on and whose domain is active, matched on address, name or note. */
 app.get("/mailbox/senders", async (c) => {
 	const q = (c.req.query("q") ?? "").trim().slice(0, 100);
 	const like = likePattern(q, "\\");
 	const { results } = await c.env.DB.prepare(
 		`SELECT address, name, note FROM aliases
-		 WHERE deleted_at IS NULL AND forward_mode != 'none' AND (address LIKE ?1 ESCAPE '\\' OR LOWER(COALESCE(name, '')) LIKE ?1 ESCAPE '\\' OR LOWER(COALESCE(note, '')) LIKE ?1 ESCAPE '\\')
+		 WHERE deleted_at IS NULL AND forward_mode != 'none'
+		   AND NOT EXISTS (SELECT 1 FROM domains d WHERE d.domain = substr(aliases.address, instr(aliases.address, '@') + 1) AND d.active = 0)
+		   AND (address LIKE ?1 ESCAPE '\\' OR LOWER(COALESCE(name, '')) LIKE ?1 ESCAPE '\\' OR LOWER(COALESCE(note, '')) LIKE ?1 ESCAPE '\\')
 		 ORDER BY created_at DESC LIMIT 20`,
 	)
 		.bind(like)
@@ -873,7 +875,12 @@ app.get("/mailbox/senders", async (c) => {
 });
 
 app.get("/mailbox/compose", async (c) => {
-	const { results } = await c.env.DB.prepare("SELECT address FROM aliases WHERE deleted_at IS NULL AND forward_mode != 'none' ORDER BY created_at DESC LIMIT 200").all<{ address: string }>();
+	const { results } = await c.env.DB.prepare(
+		`SELECT address FROM aliases
+		 WHERE deleted_at IS NULL AND forward_mode != 'none'
+		   AND NOT EXISTS (SELECT 1 FROM domains d WHERE d.domain = substr(aliases.address, instr(aliases.address, '@') + 1) AND d.active = 0)
+		 ORDER BY created_at DESC LIMIT 200`,
+	).all<{ address: string }>();
 	const aliases = results.map((r) => r.address);
 	return c.html(
 		mailboxComposePage(c.get("t"), {
