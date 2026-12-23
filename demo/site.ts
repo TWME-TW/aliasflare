@@ -2,13 +2,13 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { app } from "../src/index";
-import { LANG_COOKIE, LOCALE_LIST, LOCALE_NAMES, type Locale } from "../src/i18n";
+import { LANG_COOKIE, loadLocale, LOCALE_LIST, LOCALE_NAMES, translator, type Locale } from "../src/i18n";
 import { testDb } from "../test/helpers/d1";
 import { signIn, TEST_SECRET } from "../test/helpers/session";
 import { DEMO_ORIGIN, fillDemo } from "./data";
 import messages from "./messages.json";
 
-type Messages = { note: string; blocked: string; source: string };
+type Messages = { note: string; blocked: string; source: string; close: string };
 const REPOSITORY = "https://github.com/TWME-TW/aliasflare";
 /** Files at the top, shared by all languages. */
 const SHARED: Record<string, string> = { "/assets/app.css": "app.css", "/assets/app.js": "app.js", "/assets/passkey.js": "passkey.js", "/assets/assistant.js": "assistant.js", "/favicon.svg": "favicon.svg" };
@@ -51,7 +51,8 @@ export async function writeSite(out: string, locales: readonly Locale[] = LOCALE
 	for (const locale of locales) {
 		const dir = join(out, locale);
 		mkdirSync(dir, { recursive: true });
-		const said = (messages as Record<string, Messages>)[locale] ?? messages.en;
+		await loadLocale(locale);
+		const said: Messages = { ...((messages as Record<string, Omit<Messages, "close">>)[locale] ?? messages.en), close: translator(locale)("ai.close") };
 		const names = new Map<string, string>();
 		const queue = ["/", "/login"];
 		const want = (link: string): string | null => {
@@ -100,7 +101,7 @@ function demoPage(html: string, said: Messages, current: Locale, want: (link: st
 			}),
 		)
 		.replace("<head>", () => `<head>\n<meta http-equiv="Content-Security-Policy" content="${POLICY}" />\n<script src="../demo.js"></script>`)
-		.replace(/<body([^>]*)>/, (body) => `${body}\n<div class="demo-note" role="note" data-demo-blocked="${escape(said.blocked)}"><span>${escape(said.note)}</span> <a href="${REPOSITORY}">${escape(said.source)}</a> <select data-demo-language aria-label="Language">${options(current)}</select></div>`);
+		.replace(/<body([^>]*)>/, (body) => `${body}\n<div class="demo-note" role="note" data-demo-blocked="${escape(said.blocked)}"><span>${escape(said.note)}</span> <a href="${REPOSITORY}">${escape(said.source)}</a> <select data-demo-language aria-label="Language">${options(current)}</select> <button type="button" class="ghost" data-demo-close aria-label="${escape(said.close)}" title="${escape(said.close)}">✕</button></div>`);
 	const left = / (?:href|src|action)="\/[^"]*"/.exec(replaced);
 	if (left) throw new Error(`A link still leads to the server: ${left[0]}`);
 	return replaced;
@@ -112,6 +113,8 @@ const escape = (text: string) => text.replace(/[&<>"]/g, (sign) => `&#${sign.cha
 const DEMO_STYLE = `
 .demo-note { display:flex; flex-wrap:wrap; align-items:center; justify-content:center; gap:4px 14px; padding:8px 16px; background:var(--nav-active); color:var(--nav-active-text); font-size:14px; text-align:center; }
 .demo-note a { color:inherit; font-weight:600; text-decoration:underline; }
+.demo-note button { min-height:32px; padding:0 10px; color:inherit; }
+[data-demo-note="closed"] .demo-note { display:none; }
 .demo-note select { width:auto; min-height:32px; padding:3px 10px; border-radius:10px; font-size:14px; }
 `;
 
