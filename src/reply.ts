@@ -30,7 +30,7 @@ import { domainRowStatement, type DomainRow } from "./domain-settings";
 import { effectiveAliasDestinations, recipientPolicy } from "./recipients";
 import { ruleForwardAddresses, runRules } from "./rules";
 import { OUTBOUND_ATTACHMENT_LIMITS, sendOutbound, unsendableAttachments } from "./outbound";
-import { storeMailboxMessage } from "./mailbox";
+import { extractHeaderBlock, maxMailboxMessageBytes, storeMailboxMessage } from "./mailbox";
 
 /** Mailflare's limit per message. */
 const MAX_ATTACHMENTS = 10;
@@ -331,13 +331,17 @@ export function addressedTo(rawHeaders: string, recipient: string, fromDomain: s
 	const signatures = valuesOf("dkim-signature")
 		.map((value) => new Map(value.split(";").map((tag) => [tag.slice(0, Math.max(0, tag.indexOf("="))).trim().toLowerCase(), tag.slice(tag.indexOf("=") + 1).replace(/\s+/g, "").toLowerCase()] as const)))
 		.filter((tags) => siteOf(tags.get("d") ?? "") === site);
-	const vouchedFor = (name: string) => signatures.every((tags) => (tags.get("h") ?? "").split(":").includes(name)) || spfPassedForSite(firstAuthenticationResults(rawHeaders), site);
+	const directFromSite = spfPassedForSite(firstAuthenticationResults(rawHeaders), site);
+	const vouchedFor = (name: string) =>
+		(signatures.length > 0 ? signatures.every((tags) => (tags.get("h") ?? "").split(":").includes(name)) : true) || directFromSite;
 	const named = (values: string[]) => values.flatMap((value) => addressParser(value, { flatten: true })).map((entry) => normalizeEmail(entry.address ?? "")).filter(Boolean);
 	const wanted = normalizeEmail(recipient);
 	const [toNames, ccNames] = [named(to), named(cc)];
 	if (toNames.includes(wanted) && vouchedFor("to")) return true;
 	if (ccNames.includes(wanted) && vouchedFor("cc")) return true;
-	return !toNames.length && !ccNames.length && vouchedFor("to");
+	// A Bcc-only message names no recipient in To/Cc for DKIM to sign: a DKIM-signed one is
+	// accepted only when SPF confirms it came straight from the owner's server, not a replay.
+	return !toNames.length && !ccNames.length && (signatures.length === 0 || directFromSite);
 }
 
 /** Whether Cloudflare's SPF check passed for a sending address of this site. */
@@ -533,7 +537,12 @@ export async function handleReverseAliasMail(message: ForwardableEmailMessage, e
 	}
 
 	// Parsing only reads it, so the message itself is kept rather than a second copy of up to 25 MB.
-	let rawForFailed: Uint8Array | null = settings.mailboxEnabled && settings.storeFailed ? raw : null;
+	// When the message exceeds the mailbox cap, keep only its 32 KiB header block so the raw buffer can be freed early.
+	const keepFailed = settings.mailboxEnabled && settings.storeFailed;
+	const failedFits = keepFailed && raw.byteLength <= maxMailboxMessageBytes(env, config, settings);
+	let rawForFailed: Uint8Array | null = failedFits ? raw : null;
+	const rawHeadersForFailed = keepFailed && !failedFits ? extractHeaderBlock(raw) : null;
+	const rawSizeForFailed = keepFailed && !failedFits ? raw.byteLength : undefined;
 	let email: Email;
 	try {
 		email = await PostalMime.parse(raw, { attachmentEncoding: "arraybuffer" });
@@ -739,6 +748,7 @@ export async function handleReverseAliasMail(message: ForwardableEmailMessage, e
 				reason: "failed",
 				reasonDetail: detail,
 				raw: rawForFailed,
+				...(rawForFailed === null && rawHeadersForFailed !== null ? { rawHeaders: rawHeadersForFailed, sizeBytes: rawSizeForFailed } : {}),
 			}).catch(() => undefined);
 		}
 		// Rejecting bounces the message back to the user, who learns it was not delivered.

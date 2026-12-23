@@ -100,25 +100,31 @@ export async function ensureRecipientRow(db: D1Database, rawEmail: string, descr
 /**
  * Lists every known recipient: rows in `recipients`, the default destination, any address in
  * `aliases.destination` / `alias_recipients`, and any address in `pgp_keys`.
+ * Pass `includeCounts: false` when `aliasCount` is unused to skip full-table alias/domain joins.
  */
-export async function listRecipients(db: D1Database, settings: Settings): Promise<RecipientView[]> {
+export async function listRecipients(db: D1Database, settings: Settings, options: { includeCounts?: boolean } = {}): Promise<RecipientView[]> {
+	const includeCounts = options.includeCounts !== false;
 	const [recRes, attachCountsRes, fallbackCountsRes, pgpRes, domainRes] = await db.batch([
 		db.prepare("SELECT * FROM recipients"),
-		db.prepare(
-			`SELECT lower(ar.recipient_email) AS email, COUNT(*) AS cnt
-			 FROM alias_recipients ar
-			 JOIN aliases a ON a.address = ar.alias_address
-			 WHERE a.deleted_at IS NULL
-			 GROUP BY lower(ar.recipient_email)`,
-		),
-		db.prepare(
-			`SELECT lower(COALESCE(NULLIF(a.destination, ''), NULLIF(d.default_recipient, ''), '')) AS email, COUNT(*) AS cnt
-			 FROM aliases a
-			 LEFT JOIN domains d ON d.domain = lower(substr(a.address, instr(a.address, '@') + 1))
-			 WHERE a.deleted_at IS NULL
-			   AND NOT EXISTS (SELECT 1 FROM alias_recipients ar WHERE ar.alias_address = a.address)
-			 GROUP BY lower(COALESCE(NULLIF(a.destination, ''), NULLIF(d.default_recipient, ''), ''))`,
-		),
+		includeCounts
+			? db.prepare(
+					`SELECT lower(ar.recipient_email) AS email, COUNT(*) AS cnt
+					 FROM alias_recipients ar
+					 JOIN aliases a ON a.address = ar.alias_address
+					 WHERE a.deleted_at IS NULL
+					 GROUP BY lower(ar.recipient_email)`,
+				)
+			: db.prepare("SELECT DISTINCT lower(recipient_email) AS email, 0 AS cnt FROM alias_recipients"),
+		includeCounts
+			? db.prepare(
+					`SELECT lower(COALESCE(NULLIF(a.destination, ''), NULLIF(d.default_recipient, ''), '')) AS email, COUNT(*) AS cnt
+					 FROM aliases a
+					 LEFT JOIN domains d ON d.domain = lower(substr(a.address, instr(a.address, '@') + 1))
+					 WHERE a.deleted_at IS NULL
+					   AND NOT EXISTS (SELECT 1 FROM alias_recipients ar WHERE ar.alias_address = a.address)
+					 GROUP BY lower(COALESCE(NULLIF(a.destination, ''), NULLIF(d.default_recipient, ''), ''))`,
+				)
+			: db.prepare("SELECT DISTINCT lower(destination) AS email, 0 AS cnt FROM aliases WHERE deleted_at IS NULL AND destination IS NOT NULL AND destination != ''"),
 		db.prepare("SELECT * FROM pgp_keys"),
 		db.prepare("SELECT domain, default_recipient FROM domains WHERE default_recipient IS NOT NULL AND default_recipient != ''"),
 	]);

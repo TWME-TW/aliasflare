@@ -219,18 +219,31 @@ export async function latestContact(db: D1Database, address: string): Promise<Co
 		.first<ContactRow>();
 }
 
-/** Batch version of latestContact for a page of aliases (one D1 batch instead of N queries). */
+/** Batch version of latestContact for a page of aliases (one SQL window query instead of N queries). */
 export async function latestContacts(db: D1Database, addresses: string[]): Promise<Map<string, ContactRow>> {
 	const map = new Map<string, ContactRow>();
-	if (!addresses.length) return map;
-	const stmt = db.prepare(
-		"SELECT * FROM contacts WHERE alias_address = ? AND COALESCE(last_forward_at, last_reply_at) IS NOT NULL ORDER BY MAX(COALESCE(last_forward_at, 0), COALESCE(last_reply_at, 0)) DESC LIMIT 1",
-	);
-	const results = await db.batch(addresses.map((address) => stmt.bind(address)));
-	addresses.forEach((address, index) => {
-		const row = (results[index]?.results?.[0] as ContactRow | undefined) ?? null;
-		if (row) map.set(address, row);
-	});
+	const unique = [...new Set(addresses)];
+	if (!unique.length) return map;
+	for (let i = 0; i < unique.length; i += 200) {
+		const chunk = unique.slice(i, i + 200);
+		const { results } = await db
+			.prepare(
+				`SELECT id, alias_address, email, name, reverse_local, blocked, destination, forward_count, reply_count, sent_count, last_forward_at, last_reply_at, num_id, created_at
+				 FROM (
+				   SELECT c.*, ROW_NUMBER() OVER (
+				     PARTITION BY c.alias_address
+				     ORDER BY MAX(COALESCE(c.last_forward_at, 0), COALESCE(c.last_reply_at, 0)) DESC, c.rowid ASC
+				   ) AS rn
+				   FROM contacts c
+				   WHERE c.alias_address IN (SELECT value FROM json_each(?))
+				     AND COALESCE(c.last_forward_at, c.last_reply_at) IS NOT NULL
+				 )
+				 WHERE rn = 1`,
+			)
+			.bind(JSON.stringify(chunk))
+			.all<ContactRow>();
+		for (const row of results) map.set(row.alias_address, row);
+	}
 	return map;
 }
 
