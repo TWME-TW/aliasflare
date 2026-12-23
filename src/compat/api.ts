@@ -1054,7 +1054,8 @@ api.delete("/v1/aliases/:id", async (c) => {
 
 api.patch("/v1/aliases/:id/restore", async (c) => {
 	const alias = await addyFind(c, c.req.param("id"), true);
-	await restoreAlias(c.env.DB, alias.address);
+	// Restoring turns forwarding on. An alias that is only off was turned off on purpose.
+	if (alias.deleted_at) await restoreAlias(c.env.DB, alias.address);
 	return c.json({ data: await addyAlias(c, await addyFind(c, alias.uid)) });
 });
 

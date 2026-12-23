@@ -328,10 +328,10 @@ export function blocklistCandidates(email: string): string[] {
 }
 
 function blocklistStatement(db: D1Database, emails: string[]): D1PreparedStatement | null {
-	const candidates = boundedList(emails.flatMap((email) => blocklistCandidates(email)), 90);
+	// One parameter however many there are: a list cut to D1's limit would leave the last senders unchecked.
+	const candidates = [...new Set(emails.flatMap((email) => blocklistCandidates(email)).filter(Boolean))];
 	if (!candidates.length) return null;
-	const placeholders = candidates.map(() => "?").join(", ");
-	return db.prepare(`SELECT * FROM blocklist WHERE value IN (${placeholders}) ORDER BY kind = 'address' DESC, length(value) DESC LIMIT 1`).bind(...candidates);
+	return db.prepare("SELECT * FROM blocklist WHERE value IN (SELECT value FROM json_each(?)) ORDER BY kind = 'address' DESC, length(value) DESC LIMIT 1").bind(JSON.stringify(candidates));
 }
 
 const countBlocked = (db: D1Database, row: BlocklistRow) => db.prepare("UPDATE blocklist SET hits = hits + 1, last_blocked_at = ? WHERE id = ?").bind(now(), row.id).run();
@@ -344,13 +344,15 @@ export async function matchBlocklistAny(db: D1Database, emails: string[]): Promi
 }
 
 /**
- * The same for a message's From and envelope sender, and whether the envelope sender is a blocked
- * contact of the alias: one round trip for both.
+ * The same for everyone a message names as its sender (the From address it is taken to be from, any
+ * others, and the envelope sender), and whether one of the others is a blocked contact of the alias:
+ * one round trip for both.
  */
-export async function matchBlockedSenders(db: D1Database, aliasAddress: string, from: string, envelopeSender: string | null): Promise<{ blocklist: BlocklistRow | null; contact: boolean }> {
-	if (!envelopeSender || envelopeSender === from) return { blocklist: await matchBlocklistAny(db, [from]), contact: false };
-	const contact = db.prepare("SELECT 1 FROM contacts WHERE alias_address = ? AND email = ? AND blocked = 1").bind(aliasAddress, envelopeSender);
-	const listed = blocklistStatement(db, [from, envelopeSender]);
+export async function matchBlockedSenders(db: D1Database, aliasAddress: string, from: string, others: string[]): Promise<{ blocklist: BlocklistRow | null; contact: boolean }> {
+	const rest = [...new Set(others)].filter((email) => email !== from);
+	if (!rest.length) return { blocklist: await matchBlocklistAny(db, [from]), contact: false };
+	const contact = db.prepare("SELECT 1 FROM contacts WHERE alias_address = ? AND email IN (SELECT value FROM json_each(?)) AND blocked = 1 LIMIT 1").bind(aliasAddress, JSON.stringify(rest));
+	const listed = blocklistStatement(db, [from, ...rest]);
 	const [contacts, entries] = await db.batch<Record<string, unknown>>(listed ? [contact, listed] : [contact]);
 	const row = (entries?.results[0] as BlocklistRow | undefined) ?? null;
 	if (row) await countBlocked(db, row);

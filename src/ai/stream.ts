@@ -89,6 +89,7 @@ export async function readOpenAiStream(stream: ReadableStream<Uint8Array>, signa
 	const said: Record<string, string> = {};
 	const calls = new Map<unknown, { id: unknown; function: { name: string; arguments: string } }>();
 	let lastKey: unknown;
+	let lastIndex: unknown;
 	let usage: Json | undefined;
 	let finish: unknown;
 	let ended = false;
@@ -121,7 +122,12 @@ export async function readOpenAiStream(stream: ReadableStream<Uint8Array>, signa
 			const fn = isObject(part.function) ? part.function : {};
 			const args = typeof fn.arguments === "string" ? fn.arguments : isObject(fn.arguments) ? JSON.stringify(fn.arguments) : "";
 			// Without an index, an id begins a new call and anything else belongs to the last one.
-			const key = part.index ?? (part.id ? `id:${String(part.id)}` : lastKey);
+			let key = part.index ?? (part.id ? `id:${String(part.id)}` : lastKey);
+			// Some services give calls made together the same index: one that names a tool under another id is
+			// a call of its own, and what follows without an id belongs to the last.
+			const same = calls.get(key);
+			if (same && part.id && same.id && part.id !== same.id && (fn.name || calls.has(`id:${String(part.id)}`))) key = `id:${String(part.id)}`;
+			else if (same && !part.id && typeof lastKey === "string" && calls.get(lastKey) && part.index === lastIndex) key = lastKey;
 			const known = calls.get(key);
 			if (known) {
 				known.function.arguments += args;
@@ -131,6 +137,7 @@ export async function readOpenAiStream(stream: ReadableStream<Uint8Array>, signa
 				const name = typeof fn.name === "string" ? fn.name : "";
 				calls.set(key, { id: part.id, function: { name, arguments: args } });
 				lastKey = key;
+				lastIndex = part.index;
 				const idLen = typeof part.id === "string" ? part.id.length : 0;
 				count.charge(64 + idLen);
 				count.add("tool", name + args, name);

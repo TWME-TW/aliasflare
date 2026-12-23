@@ -164,7 +164,8 @@ describe("addy.io recipients management, PGP options & multi-recipient forwardin
 		expect((await call(`/v1/allowed-recipients/${id}`, "DELETE")).status).toBe(204);
 		expect((await call(`/v1/recipients/${id}`)).json.data.can_reply_send).toBe(false);
 
-		// Inline PGP forwarding encrypts plain body as inline PGP armor.
+		// Inline PGP forwarding encrypts plain body as inline PGP armor, once the subject need not be hidden (inline cannot).
+		expect((await call(`/v1/protected-headers-recipients/${id}`, "DELETE")).status).toBe(204);
 		const alias = await call("/v1/aliases", "POST", { domain: "a.test", format: "custom", local_part: "secure", recipient_ids: [id] });
 		await deliver("secure@a.test", { text: "Top secret payload" });
 		expect(sent).toHaveLength(1);

@@ -8,7 +8,7 @@
 import { Hono, type Context } from "hono";
 import PostalMime from "postal-mime";
 import type { AppEnv } from "./auth";
-import { ensureAlias, newId, now, SMTP_AUTO_SOURCE, type AliasRow } from "./db";
+import { CATCH_ALL_NOTE, ensureAlias, newId, now, SMTP_AUTO_SOURCE, type AliasRow } from "./db";
 import { base64ToBytes, bytesToBase64 } from "./crypto";
 import { getDomainRow } from "./domain-settings";
 import { cleanAttachment, cleanDisplayName, cleanSubjectLine, domainOf, extractEmail, normalizeEmail, parseMessageIds } from "./format";
@@ -38,7 +38,7 @@ import { OUTBOUND_ATTACHMENT_LIMITS, sendOutbound, unsendableAttachments, type O
 import { activeRules, evaluateRules, recordRuleApplications } from "./rules";
 import { clientKey } from "./ratelimit";
 import { loadSettings, type Settings } from "./settings";
-import { readLimited, readTextLimited } from "./streams";
+import { headerBytes, readLimited, readTextLimited } from "./streams";
 
 const MAX_GATEWAY_RAW_BYTES = 10 * 1024 * 1024;
 const MAX_GATEWAY_JSON_BODY_BYTES = Math.ceil((MAX_GATEWAY_RAW_BYTES * 4) / 3) + 64 * 1024;
@@ -237,6 +237,13 @@ mailGateway.get("/imap/folders", async (c) => {
 	return c.json({ folders });
 });
 
+/** What an idle mail app is woken for. Counting the folder for each look would read all of it. */
+mailGateway.get("/imap/folders/:folder/state", async (c) => {
+	const folder = c.req.param("folder");
+	if (!isMailboxFolder(folder)) return c.json({ error: "Unknown folder" }, 404);
+	return c.json({ folder, ...(await folderUidState(c.env.DB, folder)) });
+});
+
 mailGateway.get("/imap/folders/:folder/messages", async (c) => {
 	const folder = c.req.param("folder");
 	if (!isMailboxFolder(folder)) return c.json({ error: "Unknown folder" }, 404);
@@ -293,7 +300,9 @@ mailGateway.get("/imap/messages/:id/raw", async (c) => {
 	const msg = await getMailboxMessage(c.env.DB, c.req.param("id"));
 	if (!msg) return c.json({ error: "Message not found" }, 404);
 	const raw = (await readMailboxRawBody(c.env, c.get("config"), msg)) ?? synthesizeHeadersOnlyRaw(msg);
-	return c.body(raw as ReadableStream<Uint8Array> | Uint8Array<ArrayBuffer>, 200, { "Content-Type": "message/rfc822" });
+	// Mail apps read the headers of a whole folder first.
+	const part = c.req.query("part") === "headers" ? await headerBytes(raw) : raw;
+	return c.body(part as ReadableStream<Uint8Array> | Uint8Array<ArrayBuffer>, 200, { "Content-Type": "message/rfc822" });
 });
 
 mailGateway.patch("/imap/messages/:id/flags", async (c) => {
@@ -321,6 +330,12 @@ mailGateway.post("/imap/messages/:id/move", async (c) => {
 	return c.json({ id: moved.id, folder: moved.folder, uid: moved.uid });
 });
 
+/** Takes back a copy or an upload of which only the headers could be kept, so the mail app keeps its own. */
+async function notKept(c: Context<GatewayEnv>, id: string) {
+	await deleteMailboxMessage(c.env, c.get("config"), id);
+	return c.json({ error: "[OVERQUOTA] The message is too large for the mailbox, or there is no room left" }, 507);
+}
+
 mailGateway.post("/imap/messages/:id/copy", async (c) => {
 	const parsed = await readGatewayJson<{ folder?: string }>(c, MAX_GATEWAY_CONTROL_JSON_BYTES);
 	if (!parsed.ok) return c.json({ error: parsed.error }, parsed.status);
@@ -329,6 +344,9 @@ mailGateway.post("/imap/messages/:id/copy", async (c) => {
 	const original = await getMailboxMessage(c.env.DB, c.req.param("id"));
 	if (!original) return c.json({ error: "Message not found" }, 404);
 	const raw = await readMailboxRaw(c.env, c.get("config"), original);
+	// Mail apps move a message by copying it and deleting the original: a copy without the body would lose it.
+	const whole = original.storage_kind !== "headers_only";
+	if (whole && !raw) return c.json({ error: "The message cannot be read right now" }, 503);
 	const copied = await storeMailboxMessage(c.env, c.get("config"), c.get("mailSettings"), {
 		folder: body.folder,
 		aliasAddress: original.alias_address,
@@ -344,6 +362,7 @@ mailGateway.post("/imap/messages/:id/copy", async (c) => {
 		skipParse: true,
 	});
 	if (!copied) return c.json({ error: "Failed to copy message" }, 500);
+	if (whole && copied.storage_kind === "headers_only") return notKept(c, copied.id);
 	return c.json({ id: copied.id, folder: copied.folder, uid: copied.uid });
 });
 
@@ -390,6 +409,7 @@ mailGateway.post("/imap/folders/:folder/append", async (c) => {
 		raw: rawBytes,
 	});
 	if (!stored) return c.json({ error: "Mailbox storage disabled" }, 403);
+	if (stored.storage_kind === "headers_only") return notKept(c, stored.id);
 	return c.json({ id: stored.id, folder: stored.folder, uid: stored.uid }, 201);
 });
 
@@ -505,13 +525,13 @@ mailGateway.post("/smtp/send", async (c) => {
 		if (settings.newAliasesPerDay > 0 && Number(createdToday?.n ?? 0) >= settings.newAliasesPerDay) {
 			return c.json({ error: "Daily alias creation limit exceeded" }, 429);
 		}
-		alias = await ensureAlias(db, mailFrom, "", { forwardEnabled: settings.autoForwardNewAliases, autoSource: SMTP_AUTO_SOURCE });
 	}
-	if (alias.forward_mode === "none") {
+	// A new alias starts out off when new aliases do not forward by themselves: it could not send either.
+	if (alias ? alias.forward_mode === "none" : !settings.autoForwardNewAliases) {
 		return c.json({ error: "Alias is disabled" }, 403);
 	}
 	// A deactivated domain neither receives nor sends, as for replies.
-	const domainRow = await getDomainRow(db, domainOf(alias.address));
+	const domainRow = await getDomainRow(db, fromDomain);
 	if (domainRow && domainRow.active === 0) return c.json({ error: "This domain is deactivated" }, 403);
 
 	let parsed;
@@ -523,8 +543,8 @@ mailGateway.post("/smtp/send", async (c) => {
 
 	const subject = cleanSubjectLine(parsed.subject).slice(0, 500) || "(no subject)";
 	// The name goes into a From header: control characters, quotes and brackets are cleaned out.
-	const displayName = cleanDisplayName(parsed.from?.name || alias.name || settings.defaultFromName) ?? "";
-	const fromHeader = displayName ? { name: displayName, email: alias.address } : alias.address;
+	const displayName = cleanDisplayName(parsed.from?.name || alias?.name || domainRow?.from_name || settings.defaultFromName) ?? "";
+	const fromHeader = displayName ? { name: displayName, email: mailFrom } : mailFrom;
 
 	// Apply rules configured for outgoing sends/replies across every recipient so secondary
 	// recipients cannot bypass a block rule, recording rule usage once per message.
@@ -534,12 +554,13 @@ mailGateway.post("/smtp/send", async (c) => {
 	const sendRules = await activeRules(db, "sends");
 	for (const rcpt of recipients) {
 		const rules = evaluateRules(sendRules, "sends", {
-			sender: alias.address,
-			senders: [alias.address],
+			// As for mail sent through a reverse alias: a rule about someone holds in both directions.
+			sender: rcpt,
+			senders: [rcpt, mailFrom],
 			displayFrom: displayName || null,
 			subject,
-			alias: alias.address,
-			aliasDescription: alias.note,
+			alias: mailFrom,
+			aliasDescription: alias ? alias.note : CATCH_ALL_NOTE,
 			recipient: rcpt,
 		});
 		if (rules.block) {
@@ -553,7 +574,7 @@ mailGateway.post("/smtp/send", async (c) => {
 	await recordRuleApplications(db, appliedRuleIds);
 	const effectiveSubject = cleanSubjectLine(ruleSubject ?? subject).slice(0, 500) || "(no subject)";
 
-	const viaMailflare = !!(alias.mailbox_id && mailflareReady(config));
+	const viaMailflare = !!(alias?.mailbox_id && mailflareReady(config));
 	const rawAttachments = removeAttachments ? [] : parsed.attachments;
 	const maxAttachments = viaMailflare ? 10 : Math.min(50, OUTBOUND_ATTACHMENT_LIMITS[config.outboundProvider]);
 	if (rawAttachments.length > maxAttachments) {
@@ -593,9 +614,11 @@ mailGateway.post("/smtp/send", async (c) => {
 			 ) AS used
 			 WHERE used.by_cred + ?7 <= ?8 AND used.total + ?7 <= ?9`,
 		)
-		.bind(alias.address, now(), JSON.stringify(sends), hourAgo, credPrefix.length, credPrefix, sends.length, settings.smtpRateLimitPerHour, globalLimit)
+		.bind(mailFrom, now(), JSON.stringify(sends), hourAgo, credPrefix.length, credPrefix, sends.length, settings.smtpRateLimitPerHour, globalLimit)
 		.run();
 	if (!reserved.meta.changes) return c.json({ error: "Hourly SMTP rate limit exceeded" }, 429);
+	// Only now: a message that is refused leaves no alias behind.
+	alias ??= await ensureAlias(db, mailFrom, "", { forwardEnabled: true, autoSource: SMTP_AUTO_SOURCE });
 
 	const sentIds: string[] = [];
 	const notSent: string[] = [];

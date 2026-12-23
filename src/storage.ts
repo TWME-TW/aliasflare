@@ -123,7 +123,8 @@ export async function signS3Request(input: {
 	if (input.s3.pathStyle) {
 		canonicalUri = `/${encodeS3Path(input.s3.bucket)}/${encodeS3Path(cleanKey)}`;
 	} else {
-		host = `${input.s3.bucket}.${base.host}`;
+		// As fetch sends it: the signature is over the host in lower case.
+		host = `${input.s3.bucket.toLowerCase()}.${base.host}`;
 		canonicalUri = `/${encodeS3Path(cleanKey)}`;
 	}
 	const url = `${base.protocol}//${host}${canonicalUri}`;
@@ -315,14 +316,17 @@ export async function getRawBlob(
 	return null;
 }
 
-/** Removes raw email bytes from R2, S3, or D1 (best-effort for external object stores). */
+/**
+ * Removes raw email bytes from R2, S3, or D1. An object store that fails is only logged: a message must
+ * be possible to delete while the store is unreachable or its key was withdrawn.
+ */
 export async function deleteRawBlob(
 	env: Env,
 	config: AppConfig,
 	record: { id: string; storage_kind: string; storage_key: string | null },
 ): Promise<void> {
 	if (record.storage_kind === "r2" && record.storage_key && env.MAILBOX_BUCKET) {
-		await env.MAILBOX_BUCKET.delete(record.storage_key).catch(() => undefined);
+		await env.MAILBOX_BUCKET.delete(record.storage_key).catch(() => console.warn("Left behind in R2, could not be deleted:", record.storage_key));
 		return;
 	}
 	if (record.storage_kind === "s3" && record.storage_key && s3Ready(config.mailboxS3)) {
@@ -331,6 +335,7 @@ export async function deleteRawBlob(
 		const { url, headers } = await signS3Request({ method: "DELETE", s3: config.mailboxS3, key: record.storage_key, blockedHosts });
 		const response = await fetch(url, { method: "DELETE", headers, redirect: "manual", signal: AbortSignal.timeout(10_000) }).catch(() => null);
 		await response?.body?.cancel().catch(() => undefined);
+		if (!response?.ok && response?.status !== 404) console.warn(`Left behind in S3, could not be deleted (${response ? `HTTP ${response.status}` : "no answer"}):`, record.storage_key);
 		return;
 	}
 	if (record.storage_kind === "d1") {
@@ -352,6 +357,7 @@ export async function testS3Connection(s3: S3Options, blockedHosts: string[] = [
 		const del = await signS3Request({ method: "DELETE", s3, key: probeKey, blockedHosts });
 		const delRes = await fetch(del.url, { method: "DELETE", headers: del.headers, redirect: "manual", signal: AbortSignal.timeout(10_000) });
 		await delRes.body?.cancel().catch(() => undefined);
+		if (!delRes.ok) return { ok: false, detail: `DELETE failed: HTTP ${delRes.status}` };
 		return { ok: true, detail: "Connected (PUT & DELETE succeeded)" };
 	} catch (error) {
 		return { ok: false, detail: error instanceof Error ? error.message : String(error) };

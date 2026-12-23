@@ -17,7 +17,7 @@ import { callWebhooks, runRules } from "./rules";
 import { anyPgpKeyFor, isPgpKeyAttachment, isPgpSignatureAttachment, sendEncrypted, sendInlineEncrypted, sendKept } from "./pgp";
 import { pgpKind, topEntity } from "./mime";
 import { domainRowStatement, matchesSafeRegex, type DomainRow } from "./domain-settings";
-import { attachedRecipientsStatement, effectiveAliasDestinations, recipientPolicies, recipientPolicy, type AttachedRecipient } from "./recipients";
+import { attachedRecipientsStatement, effectiveAliasDestinations, recipientPolicies, type AttachedRecipient, type RecipientPolicy } from "./recipients";
 import { listLabels, toggleAliasLabels } from "./labels";
 import { listKnownDestinationEmails } from "./compat/aliases";
 import type { Settings } from "./settings";
@@ -164,6 +164,18 @@ async function finish(db: D1Database, id: string, fields: Partial<ForwardRow>): 
 		.prepare(`UPDATE forwards SET ${entries.map(([key]) => `${key} = ?`).join(", ")} WHERE id = ?`)
 		.bind(...entries.map(([, value]) => value ?? null), id)
 		.run();
+}
+
+/** How many addresses a From header may name. */
+const MAX_FROM_ADDRESSES = 20;
+
+/**
+ * Every address in these From headers, for blocking. Also one written in a way that is not trusted as
+ * the sender (in a group, or with a dot after the domain): the owner's app may still show it.
+ */
+function namedSenders(headers: string[]): string[] {
+	const entries = headers.flatMap((value) => addressParser(value, { flatten: true }));
+	return [...new Set(entries.map((entry) => parseBareEmail((entry.address ?? "").trim().replace(/\.$/, ""))).filter((value): value is string => !!value))];
 }
 
 function headerValue(email: Email, name: string): string | null {
@@ -628,8 +640,9 @@ async function forwardMessage(env: Env, config: AppConfig, input: ForwardInput):
 			const parsedFrom = rawFromEntries
 				.map((entry) => parseBareEmail(entry.address))
 				.filter((value): value is string => !!value);
-			if (parsedFrom.length > 20) return await skip("too many From addresses");
-			const senders = [...new Set([envelopeSender, ...parsedFrom].filter((value): value is string => !!value))];
+			const named = namedSenders([headers.get("From") ?? ""]);
+			if (named.length > MAX_FROM_ADDRESSES) return await skip("too many From addresses");
+			const senders = [...new Set([envelopeSender, ...parsedFrom, ...named].filter((value): value is string => !!value))];
 			if (!senders.length || senders.some((sender) => isReverseDomainOf(domainOf(sender), [...settings.aliasDomains, aliasDomain]))) return await skip("no usable sender");
 			const blocked = await matchBlocklistAny(db, senders);
 			if (blocked) return await skip(`blocklist: ${blocked.value}`, "blocked_sender");
@@ -672,9 +685,13 @@ async function forwardMessage(env: Env, config: AppConfig, input: ForwardInput):
 				await attachRuleLabels(db, aliasAddress, rules.addLabels);
 			}
 			const ruleTarget = await ruleTargetOf(db, settings, rules.forwardTo, aliasDomain);
-			const target = ruleTarget ?? (redirect && !isOwnAddress(redirect, [...settings.aliasDomains, aliasDomain]) ? redirect : destination);
-			lastRecipientEmail = target;
-			if (rules.storeInMailbox || target === LOCAL_MAILBOX_ADDRESS) {
+			const targets = ruleTarget ? [ruleTarget] : redirect && !isOwnAddress(redirect, [...settings.aliasDomains, aliasDomain]) ? [redirect] : aliasTargets;
+			const externalTargets = targets.filter((address) => address !== LOCAL_MAILBOX_ADDRESS);
+			const alsoStoreLocal = externalTargets.length < targets.length;
+			lastRecipientEmail = externalTargets[0] ?? LOCAL_MAILBOX_ADDRESS;
+			const policies = rules.storeInMailbox ? new Map<string, RecipientPolicy>() : await recipientPolicies(db, externalTargets);
+			const activeTargets = externalTargets.filter((address) => policies.get(normalizeEmail(address))?.active);
+			if (rules.storeInMailbox || (alsoStoreLocal && !activeTargets.length)) {
 				const contact = await ensureContact(db, aliasAddress, primarySender, null, settings.includeSenderInReverseAlias);
 				const kept = await keepLocally();
 				const sentAt = now();
@@ -687,15 +704,17 @@ async function forwardMessage(env: Env, config: AppConfig, input: ForwardInput):
 				]);
 				return { status: 200, result: "stored in mailbox" };
 			}
-			const targetPolicy = await recipientPolicy(db, target);
-			if (!targetPolicy.active) return await skip("recipient is deactivated", "alias_off");
+			if (!activeTargets.length) return await skip("recipient is deactivated", "alias_off");
+			lastRecipientEmail = activeTargets[0]!;
 			// The sender is kept as a contact, so it can be blocked or redirected like any other.
 			// Mail to an address with encryption on is never passed on in the clear.
 			// Mail that is PGP encrypted already can go as it is only once the body itself is
 			// verified to be RFC 3156 PGP/MIME — never on an unverified Content-Type header alone.
-			const passWantsEncryption =
-				rules.encryption !== undefined ? rules.encryption : targetPolicy.shouldEncrypt || settings.pgpRecipients.includes(normalizeEmail(target));
-			if (passWantsEncryption) {
+			const wantsEncryption = (address: string) =>
+				rules.encryption !== undefined ? rules.encryption : !!policies.get(normalizeEmail(address))?.shouldEncrypt || settings.pgpRecipients.includes(normalizeEmail(address));
+			const partialFailures: string[] = [];
+			let sendTo = activeTargets;
+			if (activeTargets.some(wantsEncryption)) {
 				let verifiedEncrypted = false;
 				if (!tooLarge && pgpKind(`Content-Type: ${headers.get("Content-Type") ?? ""}`) === "encrypted") {
 					try {
@@ -711,28 +730,51 @@ async function forwardMessage(env: Env, config: AppConfig, input: ForwardInput):
 					}
 				}
 				if (!verifiedEncrypted) {
-					const errMsg = direct
-						? "not sent: this forwarding address has PGP encryption on, and receive-only mode cannot encrypt"
-						: `not sent: this forwarding address has PGP encryption on, and a message larger than ${FREE_PLAN_REWRITE_BYTES / 1024} KB cannot be encrypted on the Workers Free plan`;
-					const archivedId = settings.storeFailed ? await archive("Failed", "failed", errMsg, undefined, true) : null;
-					await finish(db, forwardId, {
-						status: "failed",
-						error: errMsg,
-						recipient_email: target,
-						...(archivedId ? { mailbox_message_id: archivedId } : {}),
-					});
-					return { status: 200, result: "not sent: cannot encrypt" };
+					const why = direct
+						? "this forwarding address has PGP encryption on, and receive-only mode cannot encrypt"
+						: `this forwarding address has PGP encryption on, and a message larger than ${FREE_PLAN_REWRITE_BYTES / 1024} KB cannot be encrypted on the Workers Free plan`;
+					sendTo = activeTargets.filter((address) => !wantsEncryption(address));
+					partialFailures.push(...activeTargets.filter(wantsEncryption).map((address) => `${address}: ${why}`));
+					const errMsg = `not sent: ${why}`;
+					if (!sendTo.length && !alsoStoreLocal) {
+						const archivedId = settings.storeFailed ? await archive("Failed", "failed", errMsg, undefined, true) : null;
+						await finish(db, forwardId, {
+							status: "failed",
+							error: errMsg,
+							recipient_email: lastRecipientEmail,
+							...(archivedId ? { mailbox_message_id: archivedId } : {}),
+						});
+						return { status: 200, result: "not sent: cannot encrypt" };
+					}
 				}
 			}
 			const contact = await ensureContact(db, aliasAddress, primarySender, null, settings.includeSenderInReverseAlias);
-			await passThrough(target);
+			let passedOn = false;
+			for (const target of sendTo) {
+				try {
+					await passThrough(target);
+					passedOn = true;
+				} catch (error) {
+					// As for rewritten mail: once one copy is out, trying again would send it twice.
+					if (!passedOn) throw error;
+					partialFailures.push(`${target}: ${error instanceof Error ? error.message : String(error)}`.slice(0, 300));
+				}
+			}
+			let keptId: string | null = null;
+			if (alsoStoreLocal) {
+				keptId = passedOn ? await archive("INBOX", "local_mailbox", "stored in built-in mailbox", undefined, true) : (await keepLocally()).id;
+				if (!keptId) partialFailures.push("the built-in mailbox");
+			}
+			if (partialFailures.length) console.error("Passed on to some recipients only", event.messageId, partialFailures.join("; "));
 			const sentAt = now();
 			const why = direct
 				? "forwarded unchanged (receive-only mode): replies go from your own address"
 				: `passed through unchanged: larger than ${FREE_PLAN_REWRITE_BYTES / 1024} KB on the Workers Free plan, so replies to it do not go through the alias`;
 			try {
 				await db.batch([
-					db.prepare("UPDATE forwards SET status = 'sent', error = ?, contact_id = ?, updated_at = ? WHERE id = ?").bind(why, contact.id, sentAt, forwardId),
+					db
+						.prepare("UPDATE forwards SET status = 'sent', error = ?, contact_id = ?, recipient_email = ?, mailbox_message_id = ?, updated_at = ? WHERE id = ?")
+						.bind([why, ...(partialFailures.length ? [`not sent to ${partialFailures.join("; ")}`] : [])].join("; ").slice(0, 1000), contact.id, sendTo[0] ?? LOCAL_MAILBOX_ADDRESS, keptId, sentAt, forwardId),
 					db.prepare("UPDATE aliases SET last_used_at = ? WHERE address = ?").bind(sentAt, aliasAddress),
 					db.prepare("UPDATE contacts SET forward_count = forward_count + 1, last_forward_at = ? WHERE id = ?").bind(sentAt, contact.id),
 				]);
@@ -781,9 +823,13 @@ async function forwardMessage(env: Env, config: AppConfig, input: ForwardInput):
 		pendingMeta.original_unsubscribe_post = /^\s*List-Unsubscribe=One-Click\s*$/i.test(headerValue(email, "List-Unsubscribe-Post") ?? "") ? 1 : 0;
 		pendingMeta.subject = email.subject?.slice(0, 500) ?? null;
 		// Filters run before a contact is made, so a blocked sender gets no reverse alias. The
-		// envelope sender is checked too: the From header alone is the sender's to choose.
+		// envelope sender is checked too: the From header alone is the sender's to choose. So is every
+		// other address in From, or a blocked sender would get through by naming someone else first.
 		const envelopeSender = parseBareEmail(event.from);
-		const blocked = await matchBlockedSenders(db, aliasAddress, senderEmail, envelopeSender);
+		const named = namedSenders(email.headers.filter((header) => header.key === "from").map((header) => header.value));
+		if (named.length > MAX_FROM_ADDRESSES) return await skip("too many From addresses", "other");
+		const otherSenders = [...named, ...(envelopeSender ? [envelopeSender] : [])];
+		const blocked = await matchBlockedSenders(db, aliasAddress, senderEmail, otherSenders);
 		if (blocked.blocklist) return await skip(`blocklist: ${blocked.blocklist.value}`, "blocked_sender");
 		if (blocked.contact) return await skip("sender is blocked", "blocked_sender");
 		if (alias.forward_mode === "no_promotions" && isPromotional(email.headers)) return await skip("promotional mail is blocked for this alias", "promotions");
@@ -796,7 +842,7 @@ async function forwardMessage(env: Env, config: AppConfig, input: ForwardInput):
 		pendingMeta.contact_id = contact.id;
 		if (contact.blocked) return await skip("sender is blocked", "blocked_sender");
 		// A sender can have an address of its own (set by an unsubscribe, say).
-		const ruleSenders = [senderEmail, ...(envelopeSender ? [envelopeSender] : [])];
+		const ruleSenders = [...new Set([senderEmail, ...otherSenders])];
 		const rules = await runRules(db, "forwards", {
 			sender: senderEmail,
 			senders: ruleSenders,
@@ -1010,8 +1056,9 @@ async function forwardMessage(env: Env, config: AppConfig, input: ForwardInput):
 						: { disposition: "attachment" as const, filename, type, content };
 				}),
 			};
-			// Inline PGP carries one text part only: with attachments, PGP/MIME keeps them.
-			const inline = !!pgpKey && policy.inlineEncryption && !targetKept && outgoing.attachments.length === 0;
+			// Inline PGP carries one text part only: with attachments, PGP/MIME keeps them. Nor can it hide a
+			// subject, which would go out in the clear for an address set to hide it.
+			const inline = !!pgpKey && policy.inlineEncryption && !policy.protectedHeaders && !pgpKey.hide_subject && !targetKept && outgoing.attachments.length === 0;
 			let result: { messageId?: string };
 			try {
 				result = pgpKey

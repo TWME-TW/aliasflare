@@ -1221,14 +1221,16 @@ describe("the provider settings", () => {
 	it("asks for the passkey before a stored key can go to another address", async () => {
 		const { env, cookie } = await setup(null, { verified: false });
 		await saveConfig(env.DB, { aiProvider: "openai", aiApiKey: "sk-secret", aiModel: "m1" });
-		const save = async (fields: Record<string, string>) => noticeOf((await postForm(env, "/settings/ai", cookie, { aiModel: "m1", ...fields })).headers.get("Location"));
+		const save = async (fields: Record<string, string>, as = cookie) => noticeOf((await postForm(env, "/settings/ai", as, { aiModel: "m1", ...fields })).headers.get("Location"));
 		expect(await save({ aiProvider: "openai", aiBaseUrl: "https://llm.attacker.com/v1" })).toContain("passkey");
 		expect(await save({ aiProvider: "anthropic" })).toContain("passkey");
 		expect((await loadConfig(env)).ai).toMatchObject({ provider: "openai", baseUrl: "" });
 		// By way of Cloudflare, which takes no key, it is no easier.
 		expect(await save({ aiProvider: "cloudflare", aiModel: "" })).toContain("saved");
 		expect(await save({ aiProvider: "openai", aiBaseUrl: "https://llm.attacker.com/v1" })).toContain("passkey");
-		expect(await save({ aiProvider: "openai", aiBaseUrl: "https://llm.attacker.com/v1", aiApiKey: "sk-new" })).toContain("saved");
+		// Nor with a key of one's own: the conversations, and the mail read in them, would go there.
+		expect(await save({ aiProvider: "openai", aiBaseUrl: "https://llm.attacker.com/v1", aiApiKey: "sk-new" })).toContain("passkey");
+		expect(await save({ aiProvider: "openai", aiBaseUrl: "https://llm.attacker.com/v1", aiApiKey: "sk-new" }, await signIn(env.DB))).toContain("saved");
 		const config = await loadConfig(env);
 		expect(redirectsStoredKey(config, { aiBaseUrl: "https://llm.attacker.com/v1/" })).toBe(false);
 		expect(effectiveBaseUrl({ provider: "openai", baseUrl: "https://x.example/v1/chat/completions/" })).toBe("https://x.example/v1");

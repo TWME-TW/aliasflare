@@ -65,12 +65,41 @@ export function headerSection(raw: Uint8Array): string | null {
 	return end >= 0 ? head.slice(0, end) : null;
 }
 
-/** Whether a blank line ends the header section in `bytes`, looking from `from` on. */
-function hasBlankLine(bytes: Uint8Array, from: number): boolean {
+/** Where the blank line that ends the header section in `bytes` ends, looking from `from` on, or -1. */
+function blankLineEnd(bytes: Uint8Array, from: number): number {
 	for (let i = bytes.indexOf(10, from); i >= 0 && i < bytes.length - 1; i = bytes.indexOf(10, i + 1)) {
-		if (bytes[i + 1] === 10 || (bytes[i + 1] === 13 && bytes[i + 2] === 10)) return true;
+		if (bytes[i + 1] === 10) return i + 2;
+		if (bytes[i + 1] === 13 && bytes[i + 2] === 10) return i + 3;
 	}
-	return false;
+	return -1;
+}
+
+/** A stored message's headers with the blank line after them. The rest is not read, nor headers past 1 MB. */
+export async function headerBytes(body: ReadableStream<Uint8Array> | Uint8Array): Promise<Uint8Array> {
+	if (body instanceof Uint8Array) {
+		const end = blankLineEnd(body, 0);
+		return end < 0 ? body : body.subarray(0, end);
+	}
+	const reader = body.getReader();
+	let held = new Uint8Array(MAX_HEADER_BYTES);
+	let length = 0;
+	for (;;) {
+		const { done, value } = await reader.read();
+		if (done) return held.slice(0, length);
+		if (length + value.byteLength > held.byteLength) {
+			const larger = new Uint8Array(Math.max(held.byteLength * 2, length + value.byteLength));
+			larger.set(held.subarray(0, length));
+			held = larger;
+		}
+		held.set(value, length);
+		const searched = Math.max(0, length - 3);
+		length += value.byteLength;
+		const end = blankLineEnd(held.subarray(0, length), searched);
+		if (end >= 0 || length >= 1024 * 1024) {
+			await reader.cancel().catch(() => undefined);
+			return held.slice(0, end >= 0 ? end : length);
+		}
+	}
 }
 
 /**
@@ -99,7 +128,7 @@ export function rawMessage(message: { readonly raw: ReadableStream<Uint8Array> }
 			start.set(part, length);
 			const searched = Math.max(0, length - 3);
 			length += part.byteLength;
-			if (hasBlankLine(start.subarray(0, length), searched)) break;
+			if (blankLineEnd(start.subarray(0, length), searched) >= 0) break;
 		}
 		return headerSection(start.subarray(0, length));
 	};

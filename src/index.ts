@@ -33,11 +33,11 @@ import { mcp } from "./mcp";
 import { setUpCloudflare, type DomainSetup } from "./cloudflare";
 import { api, apiThrottled } from "./compat/api";
 import { ClientError, cleanPrefix, createAlias, createRandomAlias, forgetStatements, listDestinations, listKnownDestinationEmails } from "./compat/aliases";
-import { ConfigError, DOMAIN_PATTERN, envOverrides, isWorkersPlan, loadConfig, mailflareReady, missingConnection, ownHosts, redirectsMailCopies, redirectsStoredKey, saveConfig, validOrigin, WORKER_NAME_PATTERN, type AppConfig } from "./config";
+import { ConfigError, DOMAIN_PATTERN, envOverrides, isWorkersPlan, loadConfig, mailflareReady, missingConnection, ownHosts, redirectsAssistant, redirectsMailCopies, redirectsOutgoingMail, redirectsStoredKey, saveConfig, validOrigin, WORKER_NAME_PATTERN, type AppConfig } from "./config";
 import { customValues, fillTemplate, isOutboundProvider, normalizeOutboundOptions, parseHeaderLines, SES_REGION, type OutboundOptions } from "./outbound";
 import { aliasDomainOfReverse, clashingDomain, contactReverseAddress, isOwnAddress } from "./domains";
 import { verifyWebhookSignature } from "./crypto";
-import { deleteAliasStatement, restoreAliasStatement, ensureAlias, ensureContact, getAlias, isForwardMode, newId, now, setDestinationStatements, setForwardMode, type AliasRow, type BlocklistRow, type ContactRow } from "./db";
+import { deleteAliasStatement, restoreAliasStatement, ensureAlias, ensureContact, getAlias, isForwardMode, newId, now, recordEvent, setDestinationStatements, setForwardMode, type AliasRow, type BlocklistRow, type ContactRow } from "./db";
 import { domainRowStatement, getDomainRow, type DomainRow } from "./domain-settings";
 import { parseBareEmail, parseInlineSend, cleanAttachment, cleanDisplayName, cleanSubjectLine, domainOf, extractEmail, hostnameOf, isPublicHost, likePattern, MAX_NOTE_LENGTH, normalizeEmail, pageParam } from "./format";
 import { dmarcVerifiedSender, handleDirectInbound, handleInbound, resendMailboxMessage, type InboundEvent } from "./forward";
@@ -97,11 +97,11 @@ import {
 } from "./passkeys";
 import { checkRecoveryCode, endRecoveryCode, mailRecoveryNotice, makeRecoveryCode, recordSecurityEvent, recoveryState, turnOffRecovery } from "./recovery";
 import { deviceLabel, listSessions, sessionHandle } from "./sessions";
-import { handleReverseAliasMail } from "./reply";
+import { addressedTo, handleReverseAliasMail, NOT_ADDRESSED } from "./reply";
 import { blockStatement, parseBlockEntries } from "./blocklist";
 import { createLabel, deleteLabel, LabelError, labelsOf, listLabels, MAX_LABELS, setAliasLabels, toggleAliasLabels, updateLabel } from "./labels";
 import { ruleNotice } from "./rule-text";
-import { cleanRule, createRule, deleteRule, getRule, listRules, MAX_CONDITIONS, MAX_RULES, MAX_VALUE_LENGTH, MAX_VALUES, moveRule, RuleError, setRuleActive, unusableRules, updateRule, webhookKey, type Rule } from "./rules";
+import { cleanRule, createRule, deleteRule, getRule, listRules, MAX_CONDITIONS, MAX_RULES, MAX_VALUE_LENGTH, MAX_VALUES, moveRule, RuleError, runRules, setRuleActive, unusableRules, updateRule, webhookKey, type Rule } from "./rules";
 import { isRandomAliasFormat, loadSettings, MAX_ALIAS_DOMAINS, normalizeSettings, saveSettingKeys, settingsFromRows, type Settings } from "./settings";
 import {
 	aiSettingsPage,
@@ -119,6 +119,7 @@ import {
 	importPage,
 	loginPage,
 	mailboxSettingsPage,
+	confirmPage,
 	messagePage,
 	onboardingPage,
 	passkeysPage,
@@ -353,6 +354,40 @@ function redirectWithNotice(c: C, path: string, key: MessageKey, params?: Record
 function savedNotice(c: C, path: string, key: MessageKey, ok: boolean, params?: Record<string, string>) {
 	if (c.req.header("X-Autosave") === "1") return c.json({ ok, message: c.get("t")(key, params) }, ok ? 200 : 400);
 	return redirectWithNotice(c, path, key, params);
+}
+
+type Reach = { addresses?: (string | null | undefined)[]; urls?: string[] };
+
+/**
+ * The places among these that mail, or word of it, does not go to yet, unless the passkey was confirmed
+ * just now. What a stolen session sets up there would still go on when the session has long ended.
+ */
+async function newPlaces(c: C, settings: Settings, { addresses = [], urls = [] }: Reach): Promise<string[]> {
+	const wanted = [...new Set(addresses.map((address) => extractEmail(address ?? "")?.toLowerCase()).filter((address): address is string => !!address))];
+	if ((!wanted.length && !urls.length) || (await recentlyVerified(c))) return [];
+	const known = wanted.length ? await listKnownDestinationEmails(c.env.DB, settings) : new Set<string>();
+	for (const redirect of [settings.unsubscribeRedirect, ...Object.values(settings.unsubscribeDomains).map((rule) => rule.redirect)]) if (redirect) known.add(normalizeEmail(redirect));
+	let places = wanted.filter((address) => !known.has(address));
+	if (places.length) {
+		const { results } = await c.env.DB.prepare("SELECT DISTINCT lower(destination) AS email FROM contacts WHERE lower(destination) IN (SELECT value FROM json_each(?))").bind(JSON.stringify(places)).all<{ email: string }>();
+		places = places.filter((address) => !results.some((row) => row.email === address));
+	}
+	const called = new Set(urls.length ? (await listRules(c.env.DB)).filter((rule) => rule.active).flatMap(webhookUrls) : []);
+	return [...places, ...[...new Set(urls)].filter((url) => !called.has(url))];
+}
+
+const webhookUrls = (rule: Pick<Rule, "actions">): string[] => rule.actions.filter((action) => action.type === "webhook").map((action) => action.value);
+
+/**
+ * Null when a change may go on. Otherwise the answer to it: the dashboard's script asks for the passkey
+ * and saves again, and a form sent the plain way gets a page that does.
+ */
+async function askForPasskey(c: C, settings: Settings, reach: Reach): Promise<Response | null> {
+	const places = await newPlaces(c, settings, reach);
+	if (!places.length) return null;
+	if (c.req.header("X-Autosave") === "1") return c.json({ ok: false, reauth: true, message: c.get("t")("err.reauth") }, 403);
+	const fields = [...(await c.req.formData()).entries()].filter((entry): entry is [string, string] => typeof entry[1] === "string");
+	return c.html(confirmPage(c.get("t"), { path: new URL(c.req.url).pathname, fields, places }), 403);
 }
 
 /** The notice named in the URL, translated, or nothing for an unknown key. */
@@ -948,7 +983,7 @@ app.post("/mailbox/compose", async (c) => {
 	const form = await c.req.parseBody();
 	const fromAddr = parseBareEmail(typeof form.from === "string" ? form.from : "");
 	const toAddr = extractEmail(typeof form.to === "string" ? form.to : "");
-	const subject = cleanSubjectLine(typeof form.subject === "string" ? form.subject : "").slice(0, 500) || "(no subject)";
+	const writtenSubject = cleanSubjectLine(typeof form.subject === "string" ? form.subject : "").slice(0, 500) || "(no subject)";
 	const text = typeof form.text === "string" ? form.text : "";
 	const config = c.get("config");
 	const settings = c.get("settings") ?? (await loadSettings(c.env.DB));
@@ -961,9 +996,20 @@ app.post("/mailbox/compose", async (c) => {
 	if (!alias) {
 		// A new From address on one of our alias domains creates that alias, then sends from it.
 		if (!settings.aliasDomains.includes(domain)) return redirectWithNotice(c, "/mailbox/compose", "notice.mbSendFailed");
-		alias = await ensureAlias(c.env.DB, fromAddr, "", { forwardEnabled: settings.autoForwardNewAliases, note: "Created from compose" });
 	}
-	const displayName = cleanDisplayName(alias.name || settings.defaultFromName) ?? "";
+	// The same rules as for mail sent by a mail app or through a reverse alias.
+	const rules = await runRules(c.env.DB, "sends", {
+		sender: toAddr,
+		senders: [toAddr, fromAddr],
+		subject: writtenSubject,
+		alias: fromAddr,
+		aliasDescription: alias?.note ?? null,
+		recipient: toAddr,
+	});
+	if (rules.block) return redirectWithNotice(c, "/mailbox/compose", "notice.mbSendFailed");
+	const subject = cleanSubjectLine(rules.subject ?? writtenSubject).slice(0, 500) || "(no subject)";
+	alias ??= await ensureAlias(c.env.DB, fromAddr, "", { forwardEnabled: settings.autoForwardNewAliases, note: "Created from compose" });
+	const displayName = cleanDisplayName(alias.name || domainRow?.from_name || settings.defaultFromName) ?? "";
 	const fromHeader = displayName ? { name: displayName, email: alias.address } : alias.address;
 	try {
 		if (alias.mailbox_id && mailflareReady(config)) {
@@ -1257,6 +1303,8 @@ app.post("/settings", async (c) => {
 	const bannerLocation =
 		typeof form.bannerLocation === "string" ? form.bannerLocation : form.showBanner === "1" ? "top" : "off";
 	const currentSettings = c.get("settings") ?? (await loadSettings(c.env.DB));
+	const ask = await askForPasskey(c, currentSettings, { addresses: [destination, generalRedirect, ...rules.map((rule) => rule.redirect)] });
+	if (ask) return ask;
 	const mailboxShown = form.mailboxSettingsShown === "1";
 	const mailboxPatch = mailboxShown
 		? {
@@ -1455,7 +1503,7 @@ app.post("/settings/ai", async (c) => {
 	const { form, provider, values } = read;
 	// Only Cloudflare has a default model. With a bad environment value the assistant can still be turned off.
 	if (!config.ai.problem && provider !== "cloudflare" && !(values.aiModel ?? config.ai.model)) return redirectWithNotice(c, "/settings/ai", "notice.badAi");
-	if (redirectsStoredKey(config, values) && !(await recentlyVerified(c))) return redirectWithNotice(c, "/settings/ai", "notice.reauth");
+	if ((redirectsStoredKey(config, values) || redirectsAssistant(config, values)) && !(await recentlyVerified(c))) return redirectWithNotice(c, "/settings/ai", "notice.reauth");
 	await saveConfig(c.env.DB, values);
 	const current = await loadSettings(c.env.DB);
 	const { aiChatRetentionDays, aiInstructions } = normalizeSettings({ ...current, aiChatRetentionDays: form.aiChatRetentionDays ?? current.aiChatRetentionDays, aiInstructions: form.aiInstructions ?? current.aiInstructions });
@@ -1804,7 +1852,8 @@ app.post("/connection", async (c) => {
 	// A stored key sent to a new address outlives the session, so it takes a fresh passkey
 	// confirmation (or the key typed again), not just the cookie. Mail copied to a new S3 server or
 	// bucket does too, whoever's key signs it.
-	if ((redirectsStoredKey(config, values) || redirectsMailCopies(config, values)) && !(await recentlyVerified(c))) return redirectWithNotice(c, "/connection", "notice.reauth");
+	// The mail itself too, when another provider, account or server is to send it.
+	if ((redirectsStoredKey(config, values) || redirectsMailCopies(config, values) || redirectsOutgoingMail(config, values)) && !(await recentlyVerified(c))) return redirectWithNotice(c, "/connection", "notice.reauth");
 	await saveConfig(c.env.DB, values);
 	return redirectWithNotice(c, "/connection", "notice.connectionSaved");
 });
@@ -1968,6 +2017,8 @@ async function saveRule(c: C, id: string | null): Promise<Response> {
 			const allowed = await ruleDestinations(c);
 			if (forwardTos.some((action) => !allowed.includes(action.value))) return redirectWithNotice(c, back, "notice.ruleForwardTo");
 		}
+		const ask = input.active ? await askForPasskey(c, c.get("settings") ?? (await loadSettings(c.env.DB)), { urls: webhookUrls(input) }) : null;
+		if (ask) return ask;
 		if (id) await updateRule(c.env.DB, id, input);
 		else await createRule(c.env.DB, input);
 	} catch (error) {
@@ -1996,6 +2047,9 @@ app.get("/rules/:id", async (c) => {
 app.post("/rules/:id", (c) => saveRule(c, c.req.param("id")));
 app.post("/rules/:id/active", async (c) => {
 	const form = await c.req.parseBody();
+	const rule = form.active === "1" ? await getRule(c.env.DB, c.req.param("id")) : null;
+	const ask = rule && (await askForPasskey(c, c.get("settings") ?? (await loadSettings(c.env.DB)), { urls: webhookUrls(rule) }));
+	if (ask) return ask;
 	await setRuleActive(c.env.DB, c.req.param("id"), form.active === "1");
 	return redirectWithNotice(c, "/rules", "notice.ruleSaved");
 });
@@ -2133,6 +2187,13 @@ async function executeImport(c: C, sourceName: string, options: { allowAutoDetec
 		return { domains, sourceLabel: source.label, error: message, status: 400 };
 	}
 
+	const keepDestinations = form.destinations === "1";
+	const imported: Reach = {
+		addresses: keepDestinations ? selection.chosen.map((alias) => alias.destination) : [],
+		urls: (extras?.rules ?? []).flatMap((rule) => (Array.isArray(rule.actions) ? (rule.actions as { type?: unknown; value?: unknown }[]) : [])).filter((action) => action?.type === "webhook").map((action) => String(action.value)),
+	};
+	if ((await newPlaces(c, settings, imported)).length) return { domains, sourceLabel: source.label, error: t("err.reauth"), status: 400 };
+
 	// Optionally register imported custom domains into aliasDomains so the user does not have to enter them twice.
 	const addedDomains: string[] = [];
 	let effectiveSettings = settings;
@@ -2157,7 +2218,6 @@ async function executeImport(c: C, sourceName: string, options: { allowAutoDetec
 
 	// Labels first: importing the aliases labels them by name. Rules' forwardTo targets must be
 	// known owner destinations (plus any destinations being imported when keepDestinations is on).
-	const keepDestinations = form.destinations === "1";
 	const batchSize = c.get("config").workersPlan === "free" ? 500 : 100;
 	let extra: Partial<Awaited<ReturnType<typeof importAddyExtras>>> = {};
 	if (extras) {
@@ -2292,6 +2352,10 @@ app.post("/onboarding/domains", async (c) => {
 	const token = fixed.has("cloudflareApiToken") ? c.get("config").cloudflareApiToken : text("cloudflareApiToken");
 	const wantsCloudflare = text("intent") !== "save" && !!token;
 	if (wantsCloudflare && fixed.has("cloudflareApiToken") && !(await recentlyVerified(c))) {
+		return redirectWithNotice(c, "/onboarding?step=1", "notice.reauth");
+	}
+	// Not the page that sends the form again: this one may hold a Cloudflare token.
+	if ((await newPlaces(c, c.get("settings") ?? (await loadSettings(c.env.DB)), { addresses: [destination] })).length) {
 		return redirectWithNotice(c, "/onboarding?step=1", "notice.reauth");
 	}
 	await c.env.DB.prepare("DELETE FROM config WHERE key = 'cloudflareApiToken'").run();
@@ -2547,6 +2611,8 @@ app.post("/aliases/bulk", async (c) => {
 		if (value && !destination) return done("notice.badDestination");
 		const own = [...(c.get("settings") ?? (await loadSettings(db))).aliasDomains, ...ids.map(domainOf)];
 		if (destination && (isOwnAddress(destination, own) || ids.includes(destination))) return done("notice.loop");
+		const ask = await askForPasskey(c, c.get("settings") ?? (await loadSettings(db)), { addresses: [destination] });
+		if (ask) return ask;
 	}
 	const timestamp = now();
 	const statement = (sql: string, ...bind: unknown[]) => ids.map((id) => db.prepare(sql).bind(...bind, id));
@@ -2600,6 +2666,8 @@ app.post("/aliases/new", async (c) => {
 	if (destination && isOwnAddress(destination, settings.aliasDomains)) {
 		return redirectWithNotice(c, "/", "notice.loop");
 	}
+	const ask = await askForPasskey(c, settings, { addresses: [destination] });
+	if (ask) return ask;
 	const note = field("note", 500) || null;
 	// A random kind (words, characters or UUID) ignores any name; "custom" requires a name.
 	const kind = isRandomAliasFormat(form.kind) ? form.kind : null;
@@ -2630,9 +2698,12 @@ app.post("/aliases/:address/destination", async (c) => {
 	const raw = typeof form.destination === "string" ? form.destination.trim() : "";
 	const destination = raw ? extractEmail(raw) : null;
 	if (raw && !destination) return savedNotice(c, back, "notice.badDestination", false);
-	if (destination && (isOwnAddress(destination, [...(c.get("settings") ?? (await loadSettings(c.env.DB))).aliasDomains, domainOf(address)]) || destination === address)) {
+	const settings = c.get("settings") ?? (await loadSettings(c.env.DB));
+	if (destination && (isOwnAddress(destination, [...settings.aliasDomains, domainOf(address)]) || destination === address)) {
 		return savedNotice(c, back, "notice.loop", false);
 	}
+	const ask = await askForPasskey(c, settings, { addresses: [destination] });
+	if (ask) return ask;
 	const saved = await c.env.DB.batch(setDestinationStatements(c.env.DB, address, destination, now()));
 	if (!saved.at(-1)!.meta.changes) return savedNotice(c, back, "notice.aliasMissing", false);
 	return savedNotice(c, back, "notice.aliasDestinationSaved", true, { alias: address });
@@ -2733,6 +2804,8 @@ app.post("/aliases/:address/contacts/:id/destination", async (c) => {
 	if (raw && !destination) return redirectWithNotice(c, base, "notice.badDestination");
 	const settings = c.get("settings") ?? (await loadSettings(c.env.DB));
 	if (destination && isOwnAddress(destination, [...settings.aliasDomains, domainOf(address)])) return redirectWithNotice(c, base, "notice.destinationOnReverse");
+	const ask = await askForPasskey(c, settings, { addresses: [destination] });
+	if (ask) return ask;
 	const result = await c.env.DB
 		.prepare("UPDATE contacts SET destination = ? WHERE id = ? AND alias_address = ? AND EXISTS (SELECT 1 FROM aliases WHERE address = ? AND deleted_at IS NULL)")
 		.bind(destination?.toLowerCase() ?? null, c.req.param("id"), address, address)
@@ -2843,8 +2916,12 @@ export default {
 				]);
 				if (contactDest) ownerCandidates.add(normalizeEmail(contactDest));
 				if (ownerCandidates.has(sender)) {
-					await handleReverseAliasMail(message, env, config, settings, { aliasAddress, recipient: inline.recipient }, () => source.body());
-					return;
+					if (addressedTo((await source.head()) ?? "", address)) {
+						await handleReverseAliasMail(message, env, config, settings, { aliasAddress, recipient: inline.recipient }, () => source.body());
+						return;
+					}
+					// Perhaps an old message sent again by someone else, who must get the answer everyone gets.
+					await recordEvent(db, { kind: "send", aliasAddress, status: "rejected", detail: `Not sent to ${inline.recipient}: ${NOT_ADDRESSED}` });
 				}
 			}
 			const outcome = await handleDirectInbound(message, env, config, { settings, known, domainRow }, source);
