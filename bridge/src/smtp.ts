@@ -100,6 +100,12 @@ export function attachSmtpSession(socket: Duplex, opts: SmtpServerOptions, initi
 			countFailure();
 			return;
 		}
+		// Nobody has an empty name or password. Not asking the Worker, it does not count against the address either.
+		if (!username || !password) {
+			write("535 5.7.8 Authentication credentials invalid\r\n");
+			countFailure();
+			return;
+		}
 		try {
 			const candidate = { username, password };
 			const status = await opts.gateway.status(candidate);
@@ -183,16 +189,29 @@ export function attachSmtpSession(socket: Duplex, opts: SmtpServerOptions, initi
 
 		if (authStage === "plain") {
 			authStage = null;
-			const decoded = Buffer.from(line.trim(), "base64").toString("utf8");
+			const trimmed = line.trim();
+			if (trimmed === "*") {
+				write("501 5.7.0 Authentication canceled\r\n");
+				return;
+			}
+			const decoded = Buffer.from(trimmed, "base64").toString("utf8");
 			const parts = decoded.split("\0");
 			await verifyAuth(parts[1] ?? "", parts[2] ?? "");
 			return;
 		}
 		if (authStage === "login_user") {
-			loginUser = Buffer.from(line.trim(), "base64").toString("utf8").trim();
+			const trimmed = line.trim();
+			if (trimmed === "*") {
+				authStage = null;
+				loginUser = "";
+				write("501 5.7.0 Authentication canceled\r\n");
+				return;
+			}
+			loginUser = Buffer.from(trimmed, "base64").toString("utf8").trim();
 			if (!loginUser) {
 				authStage = null;
 				write("535 5.7.8 Authentication credentials invalid\r\n");
+				countFailure();
 				return;
 			}
 			authStage = "login_pass";
@@ -201,8 +220,15 @@ export function attachSmtpSession(socket: Duplex, opts: SmtpServerOptions, initi
 		}
 		if (authStage === "login_pass") {
 			authStage = null;
-			const pass = Buffer.from(line.trim(), "base64").toString("utf8");
-			await verifyAuth(loginUser, pass);
+			const user = loginUser;
+			loginUser = "";
+			const trimmed = line.trim();
+			if (trimmed === "*") {
+				write("501 5.7.0 Authentication canceled\r\n");
+				return;
+			}
+			const pass = Buffer.from(trimmed, "base64").toString("utf8");
+			await verifyAuth(user, pass);
 			return;
 		}
 
@@ -374,7 +400,11 @@ export function attachSmtpSession(socket: Duplex, opts: SmtpServerOptions, initi
 							return handleDataLine(line, startsLine);
 						}
 						if (!activeSocket.writable) return;
-						if (line.length > MAX_COMMAND_CHARS) return write("500 5.5.6 Line too long\r\n");
+						if (line.length > MAX_COMMAND_CHARS) {
+							authStage = null;
+							loginUser = "";
+							return write("500 5.5.6 Line too long\r\n");
+						}
 						return handleLine(line.toString("utf8"));
 					})
 					.catch(() => undefined)

@@ -458,11 +458,22 @@ export type RuleOutcome = {
  * for every sender that is not forged: a From that failed DMARC, or an envelope sender SPF did not
  * pass for, cannot exempt a message.
  */
-function protectiveRuleMatches(rule: Rule, message: NormalizedMessage, candidates: string[], negativeCandidates: string[]): boolean {
+function protectiveRuleMatches(
+	rule: Rule,
+	message: NormalizedMessage,
+	candidates: string[],
+	negativeCandidates: string[],
+	spoofed: boolean,
+): boolean {
 	if (!rule.conditions.length || hasUnusableRegex(rule)) return false;
 	const check = (condition: Condition) => {
-		if (condition.type !== "sender") return meets(condition, message);
 		const negative = condition.match.startsWith("is not") || condition.match.startsWith("does not");
+		if (condition.type === "displayFrom") {
+			// A forged From display name must not exempt a spoofed message from a negative displayFrom condition.
+			if (negative && spoofed) return true;
+			return meets(condition, message);
+		}
+		if (condition.type !== "sender") return meets(condition, message);
 		if (negative) {
 			return negativeCandidates.length === 0 || negativeCandidates.every((sender) => meets(condition, { ...message, sender }));
 		}
@@ -494,7 +505,7 @@ export function evaluateRules(rules: Rule[], kind: RuleKind, message: RuleMessag
 	for (const rule of rules) {
 		const actions = kind !== "forwards" ? rule.actions.filter((action) => REPLY_ACTIONS.includes(action.type)) : rule.actions;
 		if (!actions.length) continue;
-		const protectiveMatched = actions.some((action) => PROTECTIVE.includes(action.type)) && protectiveRuleMatches(rule, normalized, candidates, negativeCandidates);
+		const protectiveMatched = actions.some((action) => PROTECTIVE.includes(action.type)) && protectiveRuleMatches(rule, normalized, candidates, negativeCandidates, !!message.spoofed);
 		// A spoofed From address must not trigger positive sender/displayFrom rules (forwardTo, displayFrom, subject, banner, encryption).
 		const hasSenderCondition = rule.conditions.some((condition) => condition.type === "sender" || condition.type === "displayFrom");
 		const normalMatched = !(message.spoofed && hasSenderCondition) && ruleMatchesNormalized(rule, normalized);
@@ -508,8 +519,9 @@ export function evaluateRules(rules: Rule[], kind: RuleKind, message: RuleMessag
 				}
 				continue;
 			}
-			// On mail with a forged sender only what protects acts; elsewhere all of it, on the From address.
-			if (!normalMatched && !(message.spoofed && protectiveMatched && PROTECTIVE.includes(action.type))) continue;
+			// Protective actions (quarantine, removeAttachments) also match across envelope/secondary senders;
+			// non-protective actions only run on normal From matches (and never on forged sender/displayFrom).
+			if (!normalMatched && !(protectiveMatched && PROTECTIVE.includes(action.type))) continue;
 			applied = true;
 			if (action.type === "subject") outcome.subject = action.value;
 			else if (action.type === "displayFrom") outcome.displayFrom = action.value;

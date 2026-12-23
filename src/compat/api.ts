@@ -30,7 +30,7 @@ import {
 } from "../settings";
 import { createLabel, deleteLabel, getLabelWithCount, LabelError, labelsOf, listLabels, setAliasLabels, updateLabel, type LabelRow } from "../labels";
 import { cleanRule, createRule, deleteRule, getRule, listRules, reorderRules, RuleError, ruleOrder, setRuleActive, updateRule, webhookUrls, type Rule, type RuleInput } from "../rules";
-import { contents, freesOthers, orderLetsOut, weakensEncryption } from "../ai/rules";
+import { contents, freesOthers, orderLetsOut, releasesKept, weakensEncryption } from "../ai/rules";
 import { PgpError, readPublicKey } from "../pgp";
 import {
 	attachedRecipientsMap,
@@ -235,10 +235,12 @@ function slContact(c: C, contact: ContactRow, existed?: boolean) {
 	};
 }
 
-async function slAlias(c: C, alias: AliasView, preloadedContact?: ContactRow | null) {
+/** `ids` is shared by the aliases of a page: most go to the same few addresses. */
+async function slAlias(c: C, alias: AliasView, preloadedContact?: ContactRow | null, ids = new Map<string, ReturnType<typeof destinationIds>>()) {
 	const settings = c.get("settings");
 	const destination = destinationOf(alias, settings);
-	const mailbox = destination ? { id: (await destinationIds(destination)).numId, email: destination } : { id: 0, email: "" };
+	if (destination && !ids.has(destination)) ids.set(destination, destinationIds(destination));
+	const mailbox = destination ? { id: (await ids.get(destination)!).numId, email: destination } : { id: 0, email: "" };
 	const contact = preloadedContact !== undefined ? preloadedContact : await latestContact(c.env.DB, alias.address);
 	let latest = null;
 	if (contact) {
@@ -405,7 +407,8 @@ async function slListAliases(c: C) {
 	};
 	const { aliases } = await listAliasViews(c.env.DB, { ...filter, search: query, limit: SL_PAGE_SIZE, offset: pageId(c) * SL_PAGE_SIZE });
 	const latest = await latestContacts(c.env.DB, aliases.map((alias) => alias.address));
-	return c.json({ aliases: await Promise.all(aliases.map((alias) => slAlias(c, alias, latest.get(alias.address) ?? null))) });
+	const ids = new Map<string, ReturnType<typeof destinationIds>>();
+	return c.json({ aliases: await Promise.all(aliases.map((alias) => slAlias(c, alias, latest.get(alias.address) ?? null, ids))) });
 }
 api.get("/v2/aliases", slListAliases);
 api.post("/v2/aliases", slListAliases);
@@ -662,8 +665,8 @@ async function addyAlias(c: C, alias: AliasView, labels?: LabelRow[], preloadedR
 		labels !== undefined ? Promise.resolve(labels) : labelsOf(c.env.DB, [alias.address]).then((map) => map.get(alias.address) ?? []),
 	]);
 	const targetEmails = attached.length > 0 ? attached : alias.destination ? [alias.destination.toLowerCase()] : [];
-	// The list counts every alias: it is read only for an alias that has addresses of its own.
-	const loadedRecipients = preloadedRecipients ?? new Map((targetEmails.length ? await listRecipients(c.env.DB, settings) : []).map((r) => [r.email, r]));
+	// Skip full-table alias count aggregation: addyAlias sets aliasCount: 0 on nested recipients anyway.
+	const loadedRecipients = preloadedRecipients ?? new Map((targetEmails.length ? await listRecipients(c.env.DB, settings, { includeCounts: false }) : []).map((r) => [r.email, r]));
 	const recipients = targetEmails
 		.map((email) => loadedRecipients.get(email))
 		.filter((r): r is RecipientView => !!r)
@@ -997,7 +1000,7 @@ api.get("/v1/aliases", async (c) => {
 	const recipientId = c.req.query("recipient");
 	const [domainMatch, recipientsList] = await Promise.all([
 		domainId ? resolveDomainById(settings, domainId) : Promise.resolve(null),
-		listRecipients(c.env.DB, settings),
+		listRecipients(c.env.DB, settings, { includeCounts: false }),
 	]);
 	const domain = domainId ? (domainMatch ?? "\u0000") : undefined;
 	const recipient = recipientId ? recipientsList.find((r) => r.id === recipientId) : undefined;
@@ -1107,8 +1110,19 @@ api.patch("/v1/aliases/:id/restore", async (c) => {
 	return c.json({ data: await addyAlias(c, await addyFind(c, alias.uid)) });
 });
 
+/** Forgetting an alias removes any published WKD PGP key with it, which is sensitive when appSensitive is off. */
+async function requireNoWkdKey(c: C, addresses: string[]): Promise<void> {
+	if (c.get("settings").appSensitive || !addresses.length) return;
+	const row = await c.env.DB
+		.prepare("SELECT 1 AS found FROM wkd_keys WHERE alias_address IN (SELECT value FROM json_each(?)) LIMIT 1")
+		.bind(JSON.stringify(addresses))
+		.first<{ found: number }>();
+	requireSensitive(c, !!row);
+}
+
 api.delete("/v1/aliases/:id/forget", async (c) => {
 	const address = (await addyFind(c, c.req.param("id"), true)).address;
+	await requireNoWkdKey(c, [address]);
 	await forgetAlias(c.env.DB, address);
 	await deleteAliasMailboxMessages(c.env, c.get("config"), [address]);
 	return c.body(null, 204);
@@ -1450,7 +1464,7 @@ api.post("/v1/aliases/get/bulk", async (c) => {
 	const addresses = aliases.map((alias) => alias.address);
 	const [labels, recipientsList, attachedMap] = await Promise.all([
 		labelsOf(c.env.DB, addresses),
-		listRecipients(c.env.DB, c.get("settings")),
+		listRecipients(c.env.DB, c.get("settings"), { includeCounts: false }),
 		attachedRecipientsMap(c.env.DB, addresses),
 	]);
 	const recipientsMap = new Map(recipientsList.map((r) => [r.email, r]));
@@ -1472,6 +1486,7 @@ for (const [action, verb, includeDeleted, run] of [
 		const { aliases } = await bulkAliases(c, includeDeleted);
 		const changed = action === "restore" ? aliases.filter((alias) => alias.deleted_at) : aliases;
 		const addresses = changed.map((alias) => alias.address);
+		if (action === "forget") await requireNoWkdKey(c, addresses);
 		await run(c.env.DB, addresses);
 		if (action === "forget" && addresses.length) await deleteAliasMailboxMessages(c.env, c.get("config"), addresses);
 		return bulkDone(c, changed, verb);
@@ -1637,7 +1652,13 @@ async function checkRuleChange(c: C, id: string | null, change: (before: RuleInp
 	const before = at < 0 ? null : contents(rules[at]!);
 	const after = change(before);
 	const called = new Set(rules.filter((rule) => rule.active).flatMap(webhookUrls));
-	requireSensitive(c, (!!after?.active && webhookUrls(after).some((url) => !called.has(url))) || weakensEncryption(before, after) || (at >= 0 && freesOthers(rules, at, after)));
+	requireSensitive(
+		c,
+		(!!after?.active && webhookUrls(after).some((url) => !called.has(url))) ||
+			weakensEncryption(before, after) ||
+			releasesKept(before, after) ||
+			(at >= 0 && freesOthers(rules, at, after)),
+	);
 }
 
 api.get("/v1/rules", async (c) => {

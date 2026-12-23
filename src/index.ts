@@ -21,7 +21,7 @@ import {
 import { activityPageStmt, activityTotalStmt } from "./activity";
 import { chatState, decide, deleteChat, forkChat, listChats, MAX_CHAT_SEARCH_LENGTH, MAX_MESSAGE_LENGTH, runTurn, searchChats, stopChat, stopRequested, type TurnEvent } from "./ai/agent";
 import { readMail } from "./ai/mail";
-import { contents, encryptionDependsOnOrder, freesOthers, weakensEncryption } from "./ai/rules";
+import { contents, encryptionDependsOnOrder, freesOthers, releasesKept, weakensEncryption } from "./ai/rules";
 import { deleteAllMemories, deleteMemory, listMemories } from "./ai/memory";
 import { findModels } from "./ai/models";
 import { ASSISTANT_SCRIPT } from "./ai/client-script";
@@ -2092,7 +2092,8 @@ async function saveRule(c: C, id: string | null): Promise<Response> {
 		const rules = id ? await listRules(c.env.DB) : [];
 		const at = rules.findIndex((rule) => rule.id === id);
 		const freed = at >= 0 && freesOthers(rules, at, input);
-		const weaker = await askBeforeWeaker(c, weakensEncryption(existing && contents(existing), input) || freed, input.name);
+		const before = existing && contents(existing);
+		const weaker = await askBeforeWeaker(c, weakensEncryption(before, input) || releasesKept(before, input) || freed, input.name);
 		if (weaker) return weaker;
 		if (id) await updateRule(c.env.DB, id, input);
 		else await createRule(c.env.DB, input);
@@ -2128,8 +2129,10 @@ app.post("/rules/:id/active", async (c) => {
 	if (ask) return ask;
 	const rules = await listRules(c.env.DB);
 	const at = rules.findIndex((item) => item.id === c.req.param("id"));
-	const freed = !!rule && at >= 0 && freesOthers(rules, at, { ...contents(rule), active });
-	const weaker = rule && (await askBeforeWeaker(c, weakensEncryption(contents(rule), { ...contents(rule), active }) || freed, rule.name));
+	const before = rule ? contents(rule) : null;
+	const after = before ? { ...before, active } : null;
+	const freed = !!after && at >= 0 && freesOthers(rules, at, after);
+	const weaker = rule && (await askBeforeWeaker(c, weakensEncryption(before, after) || releasesKept(before, after) || freed, rule.name));
 	if (weaker) return weaker;
 	await setRuleActive(c.env.DB, c.req.param("id"), active);
 	return redirectWithNotice(c, "/rules", "notice.ruleSaved");
@@ -2150,8 +2153,9 @@ app.post("/rules/:id/delete", async (c) => {
 	const rules = await listRules(c.env.DB);
 	const at = rules.findIndex((item) => item.id === c.req.param("id"));
 	const rule = at >= 0 ? rules[at] : null;
+	const before = rule ? contents(rule) : null;
 	const freed = !!rule && freesOthers(rules, at, null);
-	const weaker = rule && (await askBeforeWeaker(c, weakensEncryption(contents(rule), null) || freed, rule.name));
+	const weaker = rule && (await askBeforeWeaker(c, weakensEncryption(before, null) || releasesKept(before, null) || freed, rule.name));
 	if (weaker) return weaker;
 	await deleteRule(c.env.DB, c.req.param("id"));
 	return redirectWithNotice(c, "/rules", "notice.ruleDeleted");

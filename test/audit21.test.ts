@@ -2,7 +2,7 @@ import { Duplex } from "node:stream";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { GatewayError, MailGatewayClient } from "../bridge/src/gateway";
 import { attachImapSession } from "../bridge/src/imap";
-import { attachPop3Session, dotStuff, topSlice } from "../bridge/src/pop3";
+import { attachPop3Session, dotStuffed, topSlice } from "../bridge/src/pop3";
 import { attachSmtpSession } from "../bridge/src/smtp";
 import { createApiKey } from "../src/apikeys";
 import { loadConfig } from "../src/config";
@@ -372,7 +372,7 @@ describe("the bridge", () => {
 		["a\r.\r\nb", "a\r..\r\nb\r\n.\r\n"],
 		["a.b\r", "a.b\r\r\n.\r\n"],
 	])("stuffs dots and ends lines for POP3: %j", (raw, stuffed) => {
-		expect(dotStuff(Buffer.from(raw, "latin1")).toString("latin1")).toBe(stuffed);
+		expect(Buffer.concat([...dotStuffed(Buffer.from(raw, "latin1"))]).toString("latin1")).toBe(stuffed);
 	});
 
 	it("TOP gives the headers and as many lines as asked for", () => {

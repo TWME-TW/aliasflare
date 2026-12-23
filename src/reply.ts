@@ -30,7 +30,7 @@ import { domainRowStatement, type DomainRow } from "./domain-settings";
 import { effectiveAliasDestinations, recipientPolicy } from "./recipients";
 import { ruleForwardAddresses, runRules } from "./rules";
 import { OUTBOUND_ATTACHMENT_LIMITS, sendOutbound, unsendableAttachments } from "./outbound";
-import { storeMailboxMessage } from "./mailbox";
+import { extractHeaderBlock, maxMailboxMessageBytes, storeMailboxMessage } from "./mailbox";
 
 /** Mailflare's limit per message. */
 const MAX_ATTACHMENTS = 10;
@@ -320,7 +320,8 @@ function isAutoReply(headers: { key: string; value: string }[]): boolean {
  * - A second To or Cc header, put in front of the signed one, leaves the signature intact. Mail has one of each.
  * - Not every server signs To and Cc (Microsoft 365 signs neither). One that is not signed counts only
  *   when the message came straight from the owner's server, which SPF shows and a repeated message does not have.
- * A message without anyone in To or Cc went to Bcc recipients only.
+ * A message without anyone in To or Cc went to Bcc recipients only. No signature says who they are, and each of
+ * them has the message, so it counts only when it came straight from the owner's server.
  */
 export function addressedTo(rawHeaders: string, recipient: string, fromDomain: string): boolean {
 	const lines = rawHeaders.replace(/\r?\n[ \t]+/g, " ").split(/\r?\n/);
@@ -331,13 +332,14 @@ export function addressedTo(rawHeaders: string, recipient: string, fromDomain: s
 	const signatures = valuesOf("dkim-signature")
 		.map((value) => new Map(value.split(";").map((tag) => [tag.slice(0, Math.max(0, tag.indexOf("="))).trim().toLowerCase(), tag.slice(tag.indexOf("=") + 1).replace(/\s+/g, "").toLowerCase()] as const)))
 		.filter((tags) => siteOf(tags.get("d") ?? "") === site);
-	const vouchedFor = (name: string) => signatures.every((tags) => (tags.get("h") ?? "").split(":").includes(name)) || spfPassedForSite(firstAuthenticationResults(rawHeaders), site);
+	const directFromSite = spfPassedForSite(firstAuthenticationResults(rawHeaders), site);
+	const vouchedFor = (name: string) => directFromSite || signatures.every((tags) => (tags.get("h") ?? "").split(":").includes(name));
 	const named = (values: string[]) => values.flatMap((value) => addressParser(value, { flatten: true })).map((entry) => normalizeEmail(entry.address ?? "")).filter(Boolean);
 	const wanted = normalizeEmail(recipient);
 	const [toNames, ccNames] = [named(to), named(cc)];
 	if (toNames.includes(wanted) && vouchedFor("to")) return true;
 	if (ccNames.includes(wanted) && vouchedFor("cc")) return true;
-	return !toNames.length && !ccNames.length && vouchedFor("to");
+	return !toNames.length && !ccNames.length && directFromSite;
 }
 
 /** Whether Cloudflare's SPF check passed for a sending address of this site. */
@@ -533,7 +535,12 @@ export async function handleReverseAliasMail(message: ForwardableEmailMessage, e
 	}
 
 	// Parsing only reads it, so the message itself is kept rather than a second copy of up to 25 MB.
-	let rawForFailed: Uint8Array | null = settings.mailboxEnabled && settings.storeFailed ? raw : null;
+	// When the message exceeds the mailbox cap, keep only its 32 KiB header block so the raw buffer can be freed early.
+	const keepFailed = settings.mailboxEnabled && settings.storeFailed;
+	const failedFits = keepFailed && raw.byteLength <= maxMailboxMessageBytes(env, config, settings);
+	let rawForFailed: Uint8Array | null = failedFits ? raw : null;
+	const rawHeadersForFailed = keepFailed && !failedFits ? extractHeaderBlock(raw) : null;
+	const rawSizeForFailed = keepFailed && !failedFits ? raw.byteLength : undefined;
 	let email: Email;
 	try {
 		email = await PostalMime.parse(raw, { attachmentEncoding: "arraybuffer" });
@@ -739,6 +746,8 @@ export async function handleReverseAliasMail(message: ForwardableEmailMessage, e
 				reason: "failed",
 				reasonDetail: detail,
 				raw: rawForFailed,
+				parsed: email,
+				...(rawForFailed === null && rawHeadersForFailed !== null ? { rawHeaders: rawHeadersForFailed, sizeBytes: rawSizeForFailed } : {}),
 			}).catch(() => undefined);
 		}
 		// Rejecting bounces the message back to the user, who learns it was not delivered.

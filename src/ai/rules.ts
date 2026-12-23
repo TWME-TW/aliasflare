@@ -263,11 +263,17 @@ export function orderLetsOut(rules: Rule[], order: string[]): boolean {
 	);
 }
 
+/** Whether deleting, turning off, or weakening an active store/quarantine rule lets locally kept mail start forwarding externally. */
+export function releasesKept(before: RuleInput | null, after: RuleInput | null): boolean {
+	if (!before || !keepsLocal(before)) return false;
+	return !after || weakensForwardRule(before, after);
+}
+
 /** Whether mail, or word of it, could reach someone it does not reach now, or go there unencrypted. */
 export function ruleNeedsPasskey(proposal: RuleProposal): boolean {
 	if (proposal.tool === "delete_rule") {
 		const { before } = proposal;
-		return !!proposal.frees || (before.active && forcesEncryption(before)) || keepsLocal(before) || redirectsForwards(before);
+		return !!proposal.frees || (before.active && forcesEncryption(before)) || releasesKept(before, null) || redirectsForwards(before);
 	}
 	const { after } = proposal;
 	if (proposal.tool === "create_rule") return sendsOut(after);
@@ -275,12 +281,12 @@ export function ruleNeedsPasskey(proposal: RuleProposal): boolean {
 	// Moving an active rule changes which later rule overrides forwardTo/encryption and whether a webhook runs before a block rule.
 	const weakensEncryption = before.active && forcesEncryption(before) && (!same({ ...before, name: "" }, { ...after, name: "" }) || !!place);
 	// Deleting, disabling, or weakening an active store/quarantine rule lets locally kept mail start forwarding externally.
-	const releasesKept = keepsLocal(before) && weakensForwardRule(before, after);
+	const released = releasesKept(before, after);
 	// Turning off or removing an active forwardTo rule redirects mail to an earlier rule or the default destination.
 	const dropsForwardOverride = redirectsForwards(before) && (!after.active || !after.forwards || !after.actions.some((a) => a.type === "forwardTo"));
 	// Another name, and turning it off (without weakening encryption/forwardTo), let nothing more out.
 	const sendsMore = sendsOut(after) && (!same({ ...before, name: "", active: after.active && before.active }, { ...after, name: "" }) || (after.active && !!place));
-	return weakensEncryption || releasesKept || dropsForwardOverride || sendsMore || !!proposal.frees;
+	return weakensEncryption || released || dropsForwardOverride || sendsMore || !!proposal.frees;
 }
 
 /** Saves an approved rule, unless it changed since it was proposed. */

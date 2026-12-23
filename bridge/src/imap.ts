@@ -271,7 +271,9 @@ export function attachImapSession(socket: Duplex, opts: ImapServerOptions, initi
 		selectedUidNext = data.uidnext;
 		if (cachedMessages.length > kept.length) write(`* ${cachedMessages.length} EXISTS\r\n`);
 		kept.forEach((msg, i) => {
-			const flags = formatFlags(now.get(msg.uid)!.flags);
+			const nextFlags = now.get(msg.uid)!.flags;
+			if (nextFlags.length === msg.flags.length && nextFlags.every((flag, idx) => flag === msg.flags[idx])) return;
+			const flags = formatFlags(nextFlags);
 			if (flags !== formatFlags(msg.flags)) write(`* ${i + 1} FETCH (UID ${msg.uid} FLAGS (${flags}))\r\n`);
 		});
 	};
@@ -820,6 +822,7 @@ export function attachImapSession(socket: Duplex, opts: ImapServerOptions, initi
 						}
 						try {
 							const raw = Buffer.concat(job.chunks);
+							job.chunks.length = 0;
 							await opts.gateway.imapAppend(creds, job.folder, raw, job.flags);
 							// The client looks for it at once, and this folder is not read again before that (RFC 3501 6.3.11).
 							if (job.folder === selectedFolder) await refreshSelected().catch(() => undefined);

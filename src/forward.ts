@@ -23,9 +23,11 @@ import { listKnownDestinationEmails } from "./compat/aliases";
 import type { Settings } from "./settings";
 import { transformForward, type BannerInfo } from "./transform";
 import {
+	extractHeaderBlock,
 	getMailboxMessage,
 	getMailboxMessageByForwardId,
 	LOCAL_MAILBOX_ADDRESS,
+	maxMailboxMessageBytes,
 	readMailboxRaw,
 	shouldStoreSkipped,
 	storeMailboxMessage,
@@ -430,14 +432,24 @@ async function catchAllBudgetExhausted(db: D1Database, settings: Settings, sourc
 	const { newAliasesPerDay, newAliasesPerSender } = settings;
 	if (!newAliasesPerDay && !newAliasesPerSender) return false;
 	const cutoff = now() - 86400;
-	const [total, bySource] = await db.batch<{ n: number }>([
-		db.prepare("SELECT COUNT(*) AS n FROM aliases WHERE note = ? AND created_at > ? AND auto_source IS NOT ?").bind(CATCH_ALL_NOTE, cutoff, SMTP_AUTO_SOURCE),
-		db.prepare("SELECT COUNT(*) AS n FROM aliases WHERE auto_source = ? AND created_at > ?").bind(source, cutoff),
-	]);
-	return (
-		(newAliasesPerDay > 0 && Number(total?.results[0]?.n ?? 0) >= newAliasesPerDay) ||
-		(newAliasesPerSender > 0 && Number(bySource?.results[0]?.n ?? 0) >= newAliasesPerSender)
-	);
+	const queries: { kind: "day" | "sender"; stmt: D1PreparedStatement }[] = [];
+	if (newAliasesPerDay > 0) {
+		queries.push({
+			kind: "day",
+			stmt: db.prepare("SELECT COUNT(*) AS n FROM aliases WHERE note = ? AND created_at > ? AND auto_source IS NOT ?").bind(CATCH_ALL_NOTE, cutoff, SMTP_AUTO_SOURCE),
+		});
+	}
+	if (newAliasesPerSender > 0) {
+		queries.push({
+			kind: "sender",
+			stmt: db.prepare("SELECT COUNT(*) AS n FROM aliases WHERE auto_source = ? AND created_at > ?").bind(source, cutoff),
+		});
+	}
+	const results = await db.batch<{ n: number }>(queries.map((q) => q.stmt));
+	return queries.some((q, index) => {
+		const count = Number(results[index]?.results[0]?.n ?? 0);
+		return q.kind === "day" ? count >= newAliasesPerDay : count >= newAliasesPerSender;
+	});
 }
 
 /** All of these in one D1 round trip. */
@@ -530,6 +542,8 @@ async function forwardMessage(env: Env, config: AppConfig, input: ForwardInput):
 
 	// Lazy single-read cache of raw bytes so skipped/failed/local-mailbox storage never double-reads the stream.
 	let cachedStored: StoredMessage | null = null;
+	let cachedHeaders: string | null = null;
+	let cachedSize: number | undefined;
 	let loadedOnce = false;
 	const loadOnce = async (): Promise<StoredMessage> => {
 		if (!loadedOnce) {
@@ -555,6 +569,7 @@ async function forwardMessage(env: Env, config: AppConfig, input: ForwardInput):
 			reason,
 			reasonDetail,
 			raw,
+			...(raw === null && cachedHeaders !== null ? { rawHeaders: cachedHeaders, sizeBytes: cachedSize } : {}),
 			parsed: parsedEmail,
 		});
 	/**
@@ -563,7 +578,10 @@ async function forwardMessage(env: Env, config: AppConfig, input: ForwardInput):
 	 */
 	const keepLocally = async (): Promise<{ id: string; note: string | null }> => {
 		if (!settings.mailboxEnabled) throw new Error("not stored: the built-in mailbox is turned off");
-		const stored = await store("INBOX", "local_mailbox", "stored in built-in mailbox", (await loadOnce()).raw);
+		// Too large to keep whole, it was let go with only its headers left. Otherwise there has to be a message here.
+		const raw = cachedHeaders === null ? (await loadOnce())?.raw : null;
+		if (raw === undefined) throw new Error("not stored: the message could not be read");
+		const stored = await store("INBOX", "local_mailbox", "stored in built-in mailbox", raw);
 		if (!stored) throw new Error("not stored: the built-in mailbox is turned off");
 		return { id: stored.id, note: stored.storage_kind === "headers_only" ? "stored in the built-in mailbox with its headers only: too large, or no room left" : null };
 	};
@@ -822,7 +840,13 @@ async function forwardMessage(env: Env, config: AppConfig, input: ForwardInput):
 			const detail = error instanceof Error ? error.message : String(error);
 			return await skip(`unreadable message: ${detail.slice(0, 200)}`, "other");
 		} finally {
-			// Drop local ref; drop cachedStored immediately if mailbox storage is off.
+			// Drop local ref; drop cachedStored immediately if mailbox storage is off or the message exceeds
+			// the mailbox cap (keep only its 32 KiB header block so up to 25 MiB can be reclaimed before rebuild/PGP).
+			if (settings.mailboxEnabled && stored && stored.raw.byteLength > maxMailboxMessageBytes(env, config, settings)) {
+				cachedHeaders = extractHeaderBlock(new Uint8Array(stored.raw));
+				cachedSize = stored.raw.byteLength;
+				cachedStored = null;
+			}
 			stored = null;
 			if (!settings.mailboxEnabled) cachedStored = null;
 		}

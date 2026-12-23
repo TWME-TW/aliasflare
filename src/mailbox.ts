@@ -163,7 +163,7 @@ export async function allFolderUidStates(db: D1Database): Promise<Record<Mailbox
 	>;
 }
 
-function extractHeaderBlock(raw: Uint8Array): string {
+export function extractHeaderBlock(raw: Uint8Array): string {
 	const slice = raw.subarray(0, Math.min(raw.byteLength, 32 * 1024));
 	const text = new TextDecoder("utf-8", { fatal: false, ignoreBOM: true }).decode(slice);
 	const sep = text.search(/\r?\n\r?\n/);
@@ -536,6 +536,14 @@ export type StoreMessageInput = {
 	skipParse?: boolean;
 };
 
+/** Maximum raw message size this storage backend and setting can keep whole (larger messages keep headers only). */
+export function maxMailboxMessageBytes(env: Env, config: AppConfig, settings: Settings): number {
+	const backend = resolveStorageBackend(env, config, settings.mailboxStorageBackend);
+	// On D1 fallback the blob is stored as base64 (4/3 the size, before any gzip gain), and D1 takes
+	// at most 2,000,000 bytes per value: 1,400 KiB of raw mail always fits.
+	return Math.min(settings.mailboxMaxMessageKb * 1024, backend === "d1" ? 1400 * 1024 : 25 * 1024 * 1024);
+}
+
 /** Stores a message in the built-in mailbox (raw blob in R2/S3/D1 if within size & quota limits, else headers_only). */
 export async function storeMailboxMessage(
 	env: Env,
@@ -568,9 +576,7 @@ export async function storeMailboxMessage(
 	const ts = now();
 
 	const backend = resolveStorageBackend(env, config, settings.mailboxStorageBackend);
-	// On D1 fallback the blob is stored as base64 (4/3 the size, before any gzip gain), and D1 takes
-	// at most 2,000,000 bytes per value: 1,400 KiB of raw mail always fits.
-	const maxBytes = Math.min(settings.mailboxMaxMessageKb * 1024, backend === "d1" ? 1400 * 1024 : 25 * 1024 * 1024);
+	const maxBytes = maxMailboxMessageBytes(env, config, settings);
 	let storageKind: "r2" | "s3" | "d1" | "headers_only" = "headers_only";
 	let storageKey: string | null = null;
 	let rawHeaders: string | null = rawBytes ? extractHeaderBlock(rawBytes) : (input.rawHeaders ?? null);
