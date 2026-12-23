@@ -5,7 +5,7 @@
  */
 import PostalMime from "postal-mime";
 import type { AppConfig } from "../config";
-import { deleteMailboxMessages, getMailboxMessage, isMailboxFolder, listMailboxMessages, MAILBOX_FOLDERS, moveMailboxMessages, readMailboxRaw, type MailboxFolder } from "../mailbox";
+import { deleteMailboxMessagesInFolder, getMailboxMessage, isMailboxFolder, listMailboxMessages, MAILBOX_FOLDERS, moveMailboxMessages, readMailboxRaw, type MailboxFolder } from "../mailbox";
 import { htmlToPlainText } from "../pgp";
 
 type Json = Record<string, unknown>;
@@ -23,6 +23,7 @@ export type MailRef = { id: string; folder: MailboxFolder; from: string; to: str
 
 export async function listMail(db: D1Database, args: Json): Promise<{ data: unknown } | { error: string }> {
 	if (args.search !== undefined && typeof args.search !== "string") return { error: "search must be a string." };
+	if (typeof args.search === "string" && args.search.length > 200) return { error: "search may have at most 200 characters." };
 	if (args.folder !== undefined && !isMailboxFolder(args.folder)) return { error: `folder must be one of: ${MAILBOX_FOLDERS.join(", ")}.` };
 	const limit = Number.isInteger(args.limit) ? Math.min(MAX_LISTED, Math.max(1, args.limit as number)) : 20;
 	const page = Number.isInteger(args.page) ? Math.min(10_000, Math.max(1, args.page as number)) : 1;
@@ -124,10 +125,11 @@ export const restoreMail = (db: D1Database, messages: MailRef[]): Promise<MailRe
 
 /** Deletes messages for good. Only those still in the folder the card showed; returns the ones that are gone. */
 export async function deleteMail(env: Env, config: AppConfig, messages: MailRef[]): Promise<MailRef[]> {
-	const { results } = await env.DB.prepare("SELECT id, folder, storage_kind, storage_key FROM mailbox_messages WHERE id IN (SELECT value FROM json_each(?))")
-		.bind(JSON.stringify(messages.map((message) => message.id)))
-		.all<{ id: string; folder: string; storage_kind: string; storage_key: string | null }>();
-	const shown = new Map(messages.map((message) => [message.id, message.folder as string]));
-	const { deletedIds } = await deleteMailboxMessages(env, config, results.filter((row) => shown.get(row.id) === row.folder));
-	return messages.filter((message) => deletedIds.includes(message.id));
+	const { deletedIds } = await deleteMailboxMessagesInFolder(
+		env,
+		config,
+		messages.map((message) => ({ id: message.id, folder: message.folder })),
+	);
+	const gone = new Set(deletedIds);
+	return messages.filter((message) => gone.has(message.id));
 }

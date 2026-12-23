@@ -42,6 +42,7 @@ import { domainRowStatement, getDomainRow, type DomainRow } from "./domain-setti
 import { parseBareEmail, parseInlineSend, cleanAttachment, cleanDisplayName, cleanSubjectLine, domainOf, extractEmail, hostnameOf, isPublicHost, likePattern, MAX_NOTE_LENGTH, normalizeEmail, pageParam } from "./format";
 import { dmarcVerifiedSender, handleDirectInbound, handleInbound, resendMailboxMessage, type InboundEvent } from "./forward";
 import {
+	deleteAliasMailboxMessages,
 	deleteMailboxMessage,
 	emptyMailboxFolder,
 	folderStats,
@@ -93,10 +94,11 @@ import {
 	relyingParty,
 	renamePasskey,
 	replaceAllPasskeys,
+	type PasskeyRow,
 	type ReplaceAuthority,
 } from "./passkeys";
 import { checkRecoveryCode, endRecoveryCode, mailRecoveryNotice, makeRecoveryCode, recordSecurityEvent, recoveryState, turnOffRecovery } from "./recovery";
-import { deviceLabel, listSessions, sessionHandle } from "./sessions";
+import { deviceLabel, listSessions, sessionHandle, type SessionRow } from "./sessions";
 import { handleReverseAliasMail } from "./reply";
 import { blockStatement, parseBlockEntries } from "./blocklist";
 import { createLabel, deleteLabel, LabelError, labelsOf, listLabels, MAX_LABELS, setAliasLabels, toggleAliasLabels, updateLabel } from "./labels";
@@ -167,11 +169,24 @@ const NO_STORE = /^\/(?:unsubscribe|action|setup|login|recover)(?:\/|$)/;
 
 /** Static files: they need neither the configuration (a D1 read) nor a language. */
 const STATIC_PATHS = new Set(["/assets/passkey.js", "/assets/assistant.js", "/assets/app.js", "/assets/app.css", "/favicon.svg"]);
+/** Static files in public/ served via env.ASSETS (fast-pathed on non-WKD hosts so they cost zero D1 reads). */
+const PUBLIC_ASSET_PATH = /^\/(?:manifest\.webmanifest|apple-touch-icon\.png|icon-(?:192|512|maskable-512)\.png|vendor\/[^/]+)$/;
+const PUBLIC_ASSET_CSP = "default-src 'none'; img-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 /** Paths allowed on a dedicated WKD host (openpgpkey.<aliasDomain>): advanced WKD lookups only. */
 const WKD_ADVANCED_PATH = /^\/\.well-known\/openpgpkey\/[^/]+\/(?:hu\/[^/]+|policy)$/;
 const normalizeHost = (value: string) => value.toLowerCase().replace(/\.$/, "");
 /** A year, for a versioned asset URL; an unversioned one is kept briefly so a deploy shows soon. */
 const assetCache = (c: C) => (c.req.query("v") ? "public, max-age=31536000, immutable" : "public, max-age=300");
+
+async function servePublicAsset(c: C): Promise<Response | null> {
+	if (!c.env.ASSETS) return null;
+	const asset = await c.env.ASSETS.fetch(c.req.raw);
+	if (asset.status === 404) return null;
+	const headers = new Headers(asset.headers);
+	if (!headers.has("Content-Security-Policy")) headers.set("Content-Security-Policy", PUBLIC_ASSET_CSP);
+	if (!headers.has("Cache-Control")) headers.set("Cache-Control", "public, max-age=86400");
+	return new Response(asset.body, { status: asset.status, statusText: asset.statusText, headers });
+}
 
 /** Machine-to-machine endpoints that never render localized dashboard HTML. */
 function isMachinePath(path: string): boolean {
@@ -191,7 +206,13 @@ function isMachinePath(path: string): boolean {
 app.use("*", async (c, next) => {
 	const reqHost = normalizeHost(new URL(c.req.url).hostname);
 	// Never bypass WKD host isolation on openpgpkey.<domain> for static assets.
-	if ((c.req.method === "GET" || c.req.method === "HEAD") && STATIC_PATHS.has(c.req.path) && !reqHost.startsWith(`${WKD_SUBDOMAIN}.`)) return next();
+	if ((c.req.method === "GET" || c.req.method === "HEAD") && !reqHost.startsWith(`${WKD_SUBDOMAIN}.`)) {
+		if (STATIC_PATHS.has(c.req.path)) return next();
+		if (PUBLIC_ASSET_PATH.test(c.req.path)) {
+			const asset = await servePublicAsset(c);
+			if (asset) return asset;
+		}
+	}
 	const machine = isMachinePath(c.req.path);
 	if (machine) {
 		c.set("t", translator("en"));
@@ -636,7 +657,10 @@ app.post("/setup/verify", async (c) => {
 		return null;
 	});
 	if (!passkey) return jsonError(c, "err.registerFailed", 400);
-	await c.env.DB.prepare("DELETE FROM auth_challenges WHERE purpose = 'setup'").run();
+	await c.env.DB.batch([
+		c.env.DB.prepare("DELETE FROM auth_challenges WHERE purpose = 'setup'"),
+		c.env.DB.prepare("DELETE FROM sessions"),
+	]);
 	// Passkeys reset from the Cloudflare account: a recovery code from before must not undo that.
 	await endRecoveryCode(c.env.DB);
 	// The language picked during setup also becomes the language of forwarded-mail banners.
@@ -952,7 +976,7 @@ app.post("/mailbox/compose", async (c) => {
 	const text = typeof form.text === "string" ? form.text : "";
 	const config = c.get("config");
 	const settings = c.get("settings") ?? (await loadSettings(c.env.DB));
-	if (!toAddr || !fromAddr) return redirectWithNotice(c, "/mailbox/compose", "notice.mbSendFailed");
+	if (!toAddr || !fromAddr || isOwnAddress(toAddr, settings.aliasDomains)) return redirectWithNotice(c, "/mailbox/compose", "notice.mbSendFailed");
 	let alias = await getAlias(c.env.DB, fromAddr);
 	if (alias?.deleted_at || alias?.forward_mode === "none") return redirectWithNotice(c, "/mailbox/compose", "notice.mbSendFailed");
 	const domain = domainOf(fromAddr);
@@ -1014,11 +1038,12 @@ app.post("/mailbox/empty", async (c) => {
 app.get("/mailbox/:id", async (c) => {
 	const msg = await getMailboxMessage(c.env.DB, c.req.param("id"));
 	if (!msg) return c.notFound();
-	if (!msg.flags.includes("\\Seen")) {
-		await updateMailboxFlags(c.env.DB, msg.id, { add: ["\\Seen"] });
-		msg.flags.push("\\Seen");
-	}
-	const raw = await readMailboxRaw(c.env, c.get("config"), msg);
+	const needsSeen = !msg.flags.includes("\\Seen");
+	const [raw] = await Promise.all([
+		readMailboxRaw(c.env, c.get("config"), msg),
+		needsSeen ? updateMailboxFlags(c.env.DB, msg.id, { add: ["\\Seen"] }, msg) : Promise.resolve(null),
+	]);
+	if (needsSeen) msg.flags.push("\\Seen");
 	const parsed = raw ? await PostalMime.parse(raw, { attachmentEncoding: "arraybuffer" }).catch(() => null) : null;
 	return c.html(mailboxDetailPage(c.get("t"), { message: msg, parsed, hasRaw: !!raw, notice: noticeFrom(c) }));
 });
@@ -1351,8 +1376,15 @@ app.post("/settings", async (c) => {
 		...mailboxPatch,
 	});
 	// Which addresses get encrypted mail is set on the Encryption page, not here.
-	const { pgpRecipients: _kept, ...changed } = settings;
-	await saveSettingKeys(c.env.DB, changed);
+	// Diff against currentSettings so single-toggle autosaves only write the keys that actually changed.
+	const { pgpRecipients: _kept, ...candidate } = settings;
+	const changed: Partial<Settings> = {};
+	for (const key of Object.keys(candidate) as (keyof typeof candidate)[]) {
+		if (JSON.stringify(candidate[key]) !== JSON.stringify(currentSettings[key])) {
+			(changed as Record<string, unknown>)[key] = candidate[key];
+		}
+	}
+	if (Object.keys(changed).length) await saveSettingKeys(c.env.DB, changed);
 	return reply("notice.settingsSaved", true);
 });
 
@@ -1670,8 +1702,12 @@ app.post("/connection/cloudflare", async (c) => {
 		values.workerName = name;
 	}
 	await saveConfig(c.env.DB, values);
-	const config = await loadConfig(c.env);
-	let settings = await loadSettings(c.env.DB);
+	const [configRows, settingsRows] = await c.env.DB.batch<{ key: string; value: string }>([
+		c.env.DB.prepare("SELECT key, value FROM config"),
+		c.env.DB.prepare("SELECT key, value FROM settings"),
+	]);
+	const config = await loadConfig(c.env, configRows!.results);
+	let settings = settingsFromRows(settingsRows!.results);
 	// Allow adding alias domains directly on the Connection page so setup is never blocked.
 	const addedDomains = [
 		...new Set(
@@ -2389,7 +2425,21 @@ app.post("/mail-passwords/:id/delete", async (c) => {
 });
 
 async function renderPasskeys(c: C, extra: { newRecoveryCode?: string } = {}) {
-	const [passkeys, sessions, recovery] = await Promise.all([listPasskeys(c.env.DB), listSessions(c.env.DB), recoveryState(c.env.DB)]);
+	const [passkeysRes, sessionsRes, recoveryRes] = await c.env.DB.batch([
+		c.env.DB.prepare("SELECT * FROM passkeys ORDER BY created_at ASC"),
+		c.env.DB
+			.prepare(
+				`SELECT s.id, p.name AS passkey_name, s.created_at, s.last_seen_at, s.user_agent, s.country
+				 FROM sessions s JOIN passkeys p ON p.id = s.passkey_id
+				 WHERE s.expires_at >= ? ORDER BY COALESCE(s.last_seen_at, s.created_at) DESC`,
+			)
+			.bind(now()),
+		c.env.DB.prepare("SELECT hash, created_at FROM recovery_code WHERE id = 1"),
+	]);
+	const passkeys = (passkeysRes?.results ?? []) as PasskeyRow[];
+	const sessions = (sessionsRes?.results ?? []) as SessionRow[];
+	const recRow = recoveryRes?.results?.[0] as { hash: string | null; created_at: number } | undefined;
+	const recovery = { on: !!recRow, ready: !!recRow?.hash, createdAt: recRow?.hash ? recRow.created_at : null };
 	const current = await sessionId(c);
 	const devices = await Promise.all(
 		sessions.map(async (row) => ({ ...row, handle: await sessionHandle(row.id), current: row.id === current, label: deviceLabel(row.user_agent) })),
@@ -2567,14 +2617,21 @@ app.post("/aliases/bulk", async (c) => {
 									// with everything recorded about them: contacts, forwards and other activity.
 									ids.flatMap((id) => forgetStatements(db, id));
 	// Only the last statement for each alias says whether that alias changed.
+	// Align batch slices to a multiple of perAlias so one alias's statements never split across transactions.
 	const perAlias = statements.length / ids.length;
+	const chunk = Math.max(perAlias, Math.floor(100 / perAlias) * perAlias);
 	let changed = 0;
-	for (let i = 0; i < statements.length; i += 100) {
-		const results = await db.batch(statements.slice(i, i + 100));
+	const forgotten: string[] = [];
+	for (let i = 0; i < statements.length; i += chunk) {
+		const results = await db.batch(statements.slice(i, i + chunk));
 		results.forEach((result, offset) => {
-			if ((i + offset) % perAlias === perAlias - 1) changed += result.meta.changes ?? 0;
+			if ((i + offset) % perAlias === perAlias - 1 && (result.meta.changes ?? 0) > 0) {
+				changed += result.meta.changes ?? 0;
+				if (action === "forget") forgotten.push(ids[Math.floor((i + offset) / perAlias)]!);
+			}
 		});
 	}
+	if (forgotten.length) await deleteAliasMailboxMessages(c.env, c.get("config"), forgotten);
 	return done("notice.bulkDone", { count: String(Math.min(changed, ids.length)) });
 });
 
@@ -2759,6 +2816,15 @@ app.post("/aliases/:address/contacts/:id/delete", async (c) => {
 	const address = normalizeEmail(c.req.param("address"));
 	const result = await c.env.DB.prepare("DELETE FROM contacts WHERE id = ? AND alias_address = ?").bind(c.req.param("id"), address).run();
 	return redirectWithNotice(c, `/aliases/${encodeURIComponent(address)}`, result.meta.changes > 0 ? "notice.contactDeleted" : "notice.contactMissing");
+});
+
+app.notFound(async (c) => {
+	// Serve any remaining public/ files only after the WKD host check above has passed.
+	if (c.req.method === "GET" || c.req.method === "HEAD") {
+		const asset = await servePublicAsset(c);
+		if (asset) return asset;
+	}
+	return c.text("Not found", 404);
 });
 
 export { app };

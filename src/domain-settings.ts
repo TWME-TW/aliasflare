@@ -167,12 +167,13 @@ export function isSafeRegex(pattern: string): boolean {
 }
 
 /**
- * Tests a string (capped at 1000 chars) against a safe regex, case-insensitively. False for a
- * pattern that is not safe: callers that negate the answer must check isSafeRegex() first.
+ * Tests a string (capped at 8192 chars, matching MAX_RULE_SUBJECT_LENGTH) against a safe regex,
+ * case-insensitively. Matching is guaranteed linear time (linear-regex.ts). False for a pattern
+ * that is not safe: callers that negate the answer must check isSafeRegex() first.
  */
 export function matchesSafeRegex(pattern: string, value: string): boolean {
 	const regex = safeRegex(pattern);
-	return regex !== null && testLinearRegex(regex, value.slice(0, 1000));
+	return regex !== null && testLinearRegex(regex, value.slice(0, 8192));
 }
 
 export const domainRowStatement = (db: D1Database, domain: string): D1PreparedStatement => db.prepare("SELECT * FROM domains WHERE domain = ?").bind(domain.toLowerCase());
@@ -205,11 +206,11 @@ export async function listDomainConfigs(db: D1Database, settings: Settings): Pro
 	const counts = new Map<string, number>();
 	for (const row of (aliasCounts?.results ?? []) as { domain: string; n: number }[]) counts.set(row.domain, Number(row.n));
 
-	const out: DomainView[] = [];
-	for (const domain of settings.aliasDomains) {
+	const uids = await Promise.all(settings.aliasDomains.map((domain) => domainUid(domain)));
+	return settings.aliasDomains.map((domain, index) => {
 		const row = byDomain.get(domain);
-		out.push({
-			id: await domainUid(domain),
+		return {
+			id: uids[index]!,
 			domain,
 			description: row?.description ?? null,
 			fromName: row?.from_name ?? null,
@@ -221,14 +222,45 @@ export async function listDomainConfigs(db: D1Database, settings: Settings): Pro
 			autoCreateRegex: row?.auto_create_regex ?? null,
 			createdAt: row?.created_at ?? 946684800,
 			updatedAt: row?.updated_at ?? 946684800,
-		});
-	}
-	return out;
+		};
+	});
+}
+
+/** Resolves a domain UUID to its configured domain name without hitting D1. */
+export async function resolveDomainById(settings: Settings, id: string): Promise<string | null> {
+	if (!settings.aliasDomains.length) return null;
+	const uids = await Promise.all(settings.aliasDomains.map((domain) => domainUid(domain)));
+	const index = uids.indexOf(id);
+	return index >= 0 ? settings.aliasDomains[index]! : null;
+}
+
+function buildDomainView(id: string, domain: string, settings: Settings, row: DomainRow | null, aliasesCount: number): DomainView {
+	return {
+		id,
+		domain,
+		description: row?.description ?? null,
+		fromName: row?.from_name ?? null,
+		defaultRecipient: row?.default_recipient ?? null,
+		aliasesCount,
+		active: row ? row.active === 1 : true,
+		catchAll: createsAliasesFromMail(settings, domain),
+		defaultAttachedRecipientsOnly: row ? row.default_attached_recipients_only === 1 : false,
+		autoCreateRegex: row?.auto_create_regex ?? null,
+		createdAt: row?.created_at ?? 946684800,
+		updatedAt: row?.updated_at ?? 946684800,
+	};
 }
 
 export async function findDomainById(db: D1Database, settings: Settings, id: string): Promise<DomainView | null> {
-	const all = await listDomainConfigs(db, settings);
-	return all.find((d) => d.id === id) ?? null;
+	const domain = await resolveDomainById(settings, id);
+	if (!domain) return null;
+	const [rowRes, countRes] = await db.batch([
+		domainRowStatement(db, domain),
+		db.prepare("SELECT COUNT(*) AS n FROM aliases WHERE deleted_at IS NULL AND lower(substr(address, instr(address, '@') + 1)) = ?").bind(domain),
+	]);
+	const row = ((rowRes?.results?.[0] as DomainRow | undefined) ?? null);
+	const count = Number((countRes?.results?.[0] as { n?: number } | undefined)?.n ?? 0);
+	return buildDomainView(id, domain, settings, row, count);
 }
 
 export async function updateDomainConfig(
@@ -237,23 +269,19 @@ export async function updateDomainConfig(
 	id: string,
 	input: { description?: string | null; fromName?: string | null; autoCreateRegex?: string | null; defaultRecipient?: string | null },
 ): Promise<DomainView> {
-	const match = await findDomainById(db, settings, id);
-	if (!match) throw new DomainError(404, "Not found");
-	await ensureDomainRow(db, match.domain);
+	const domain = await resolveDomainById(settings, id);
+	if (!domain) throw new DomainError(404, "Not found");
 	const sets: string[] = [];
 	const params: unknown[] = [];
-	const next: DomainView = { ...match };
 	if (input.description !== undefined) {
 		const desc = input.description === null ? null : input.description.trim().slice(0, MAX_NOTE_LENGTH) || null;
 		sets.push("description = ?");
 		params.push(desc);
-		next.description = desc;
 	}
 	if (input.fromName !== undefined) {
 		const name = input.fromName === null ? null : cleanDisplayName(input.fromName, 100);
 		sets.push("from_name = ?");
 		params.push(name);
-		next.fromName = name;
 	}
 	if (input.autoCreateRegex !== undefined) {
 		const raw = input.autoCreateRegex === null ? "" : input.autoCreateRegex.trim();
@@ -262,7 +290,6 @@ export async function updateDomainConfig(
 		}
 		sets.push("auto_create_regex = ?");
 		params.push(raw || null);
-		next.autoCreateRegex = raw || null;
 	}
 	if (input.defaultRecipient !== undefined) {
 		const raw = input.defaultRecipient === null ? "" : normalizeEmail(input.defaultRecipient);
@@ -271,16 +298,26 @@ export async function updateDomainConfig(
 		}
 		sets.push("default_recipient = ?");
 		params.push(raw || null);
-		next.defaultRecipient = raw || null;
 	}
+	const ts = now();
+	const stmts: D1PreparedStatement[] = [
+		db
+			.prepare("INSERT INTO domains (domain, active, default_attached_recipients_only, created_at, updated_at) VALUES (?, 1, 0, ?, ?) ON CONFLICT (domain) DO NOTHING")
+			.bind(domain, ts, ts),
+	];
 	if (sets.length) {
-		const ts = now();
 		sets.push("updated_at = ?");
 		params.push(ts);
-		next.updatedAt = ts;
-		await db.prepare(`UPDATE domains SET ${sets.join(", ")} WHERE domain = ?`).bind(...params, match.domain).run();
+		stmts.push(db.prepare(`UPDATE domains SET ${sets.join(", ")} WHERE domain = ?`).bind(...params, domain));
 	}
-	return next;
+	stmts.push(
+		domainRowStatement(db, domain),
+		db.prepare("SELECT COUNT(*) AS n FROM aliases WHERE deleted_at IS NULL AND lower(substr(address, instr(address, '@') + 1)) = ?").bind(domain),
+	);
+	const results = await db.batch(stmts);
+	const row = (results[results.length - 2]?.results?.[0] as DomainRow | undefined) ?? null;
+	const count = Number((results[results.length - 1]?.results?.[0] as { n?: number } | undefined)?.n ?? 0);
+	return buildDomainView(id, domain, settings, row, count);
 }
 
 export async function setDomainFlag(
@@ -290,16 +327,20 @@ export async function setDomainFlag(
 	flag: "active" | "default_attached_recipients_only",
 	value: boolean,
 ): Promise<DomainView> {
-	const match = await findDomainById(db, settings, id);
-	if (!match) throw new DomainError(404, "Not found");
-	await ensureDomainRow(db, match.domain);
+	const domain = await resolveDomainById(settings, id);
+	if (!domain) throw new DomainError(404, "Not found");
 	const ts = now();
-	await db.prepare(`UPDATE domains SET ${flag} = ?, updated_at = ? WHERE domain = ?`).bind(value ? 1 : 0, ts, match.domain).run();
-	return {
-		...match,
-		...(flag === "active" ? { active: value } : { defaultAttachedRecipientsOnly: value }),
-		updatedAt: ts,
-	};
+	const [, , rowRes, countRes] = await db.batch([
+		db
+			.prepare("INSERT INTO domains (domain, active, default_attached_recipients_only, created_at, updated_at) VALUES (?, 1, 0, ?, ?) ON CONFLICT (domain) DO NOTHING")
+			.bind(domain, ts, ts),
+		db.prepare(`UPDATE domains SET ${flag} = ?, updated_at = ? WHERE domain = ?`).bind(value ? 1 : 0, ts, domain),
+		domainRowStatement(db, domain),
+		db.prepare("SELECT COUNT(*) AS n FROM aliases WHERE deleted_at IS NULL AND lower(substr(address, instr(address, '@') + 1)) = ?").bind(domain),
+	]);
+	const row = (rowRes?.results?.[0] as DomainRow | undefined) ?? null;
+	const count = Number((countRes?.results?.[0] as { n?: number } | undefined)?.n ?? 0);
+	return buildDomainView(id, domain, settings, row, count);
 }
 
 export function validateNewDomain(domain: string, existingDomains: string[], defaultDestination?: string): string {

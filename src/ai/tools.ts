@@ -4,13 +4,13 @@
  */
 import { activityPageStmt } from "../activity";
 import { blockStatement, parseBlockEntries, type BlockEntry } from "../blocklist";
-import { cleanPrefix, ClientError, forgetStatements, getAliasView, listAliasViews } from "../compat/aliases";
+import { cleanPrefix, ClientError, forgetStatements, getAliasView, listAliasViews, LOCAL_PART } from "../compat/aliases";
 import type { AppConfig } from "../config";
 import { deleteAliasStatement, isForwardMode, now, restoreAliasStatement, type ForwardMode } from "../db";
 import { MAX_NOTE_LENGTH, normalizeEmail } from "../format";
 import { translator, type MessageKey, type Translate } from "../i18n";
 import { cleanLabelName, createLabel, LabelError, labelsOf, MAX_LABEL_NAME, MAX_LABELS, toggleAliasLabel } from "../labels";
-import { MAILBOX_FOLDERS } from "../mailbox";
+import { deleteAliasMailboxMessages, MAILBOX_FOLDERS } from "../mailbox";
 import { ALIAS_TOOLS, callAliasTool } from "../mcp";
 import { saveSettingKeys, type Settings } from "../settings";
 import { deleteMail, listMail, mailRefs, MAX_MAIL_MOVE, MAX_MAIL_READ, plainLine, readMail, restoreMail, trashMail, type MailRef } from "./mail";
@@ -232,9 +232,12 @@ export function lookupLabel(t: Translate, name: string, args: Json): string | nu
 /** Runs a lookup. Its text goes to the model only. */
 export async function runLookup(db: D1Database, settings: Settings, name: string, args: Json): Promise<{ content: string; error?: boolean }> {
 	let data: unknown;
-	// D1 refuses longer LIKE patterns; % on both ends, lowercasing (e.g. İ -> i̇) and escapes count too.
-	if (typeof args.search === "string" && new TextEncoder().encode(args.search.trim().toLowerCase().replace(/[!%_\\]/g, "!$&")).length > MAX_SEARCH_BYTES) return { content: `search may have at most ${MAX_SEARCH_BYTES} bytes.`, error: true };
 	if (!LOOKUPS.has(name)) return { content: `Unknown tool: ${name.slice(0, 60)}`, error: true };
+	// D1 refuses longer LIKE patterns; % on both ends, lowercasing (e.g. İ -> i̇) and escapes count too.
+	// list_mail tokenizes search and caps each token's LIKE pattern independently (validating overall length in listMail).
+	if (name !== "list_mail" && typeof args.search === "string" && new TextEncoder().encode(args.search.trim().toLowerCase().replace(/[!%_\\]/g, "!$&")).length > MAX_SEARCH_BYTES) {
+		return { content: `search may have at most ${MAX_SEARCH_BYTES} bytes.`, error: true };
+	}
 	if (name === "get_overview") data = await overview(db, settings);
 	else if (name === "list_rules") data = await rulesForModel(db);
 	else if (name === "list_blocklist") data = await blockedSenders(db, args);
@@ -345,7 +348,9 @@ export async function propose(db: D1Database, settings: Settings, tool: ChangeTo
 		if (!settings.aliasDomains.includes(domain)) return { error: `domain must be one of: ${settings.aliasDomains.join(", ") || "(none is set up yet)"}.` };
 		// Cleaned now, so the address the owner approves is the address that is made.
 		const localPart = typeof args.local_part === "string" && args.local_part.trim() ? cleanPrefix(args.local_part) : null;
-		if (localPart === "") return { error: "local_part needs letters or digits." };
+		if (localPart === "" || (localPart !== null && (!LOCAL_PART.test(localPart) || localPart.includes("..")))) {
+			return { error: "local_part needs letters or digits and cannot contain consecutive dots." };
+		}
 		if (localPart && (await db.prepare("SELECT 1 FROM aliases WHERE address = ?").bind(normalizeEmail(`${localPart}@${domain}`)).first())) return { error: "This alias already exists." };
 		return { proposal: { tool, localPart, domain, note } };
 	}
@@ -471,17 +476,19 @@ type Note = { key: MessageKey; params?: Record<string, string> };
 type Outcome = { ok: true; content: string; message?: Note; did?: Proposal } | { ok: false; content: string; message?: Note };
 
 /** Deletes aliases for good, each only if it is still deleted. Returns the ones that are gone. */
-async function forget(db: D1Database, addresses: string[]): Promise<string[]> {
+async function forget(env: Env, config: AppConfig, addresses: string[]): Promise<string[]> {
+	const db = env.DB;
 	const gone: string[] = [];
-	// All statements of an alias in one batch, so none is left half deleted.
-	for (let i = 0; i < addresses.length; i += 20) {
-		const some = addresses.slice(i, i + 20);
+	// All 6 statements of an alias stay in one batch (16 aliases = 96 <= 100 statements), so none is left half deleted.
+	for (let i = 0; i < addresses.length; i += 16) {
+		const some = addresses.slice(i, i + 16);
 		const statements = some.map((address) => forgetStatements(db, address));
 		const results = await db.batch(statements.flat());
 		let end = -1;
 		// The alias itself goes last.
 		some.forEach((address, index) => { if (results[(end += statements[index]!.length)]!.meta.changes > 0) gone.push(address); });
 	}
+	if (gone.length) await deleteAliasMailboxMessages(env, config, gone);
 	return gone;
 }
 
@@ -534,7 +541,7 @@ export async function runProposal({ env, config, settings }: { env: Env; config:
 	if ("aliases" in proposal) {
 		const all = proposal.aliases.map((alias) => alias.address);
 		let done: string[];
-		if (proposal.tool === "forget_aliases") done = await forget(db, all);
+		if (proposal.tool === "forget_aliases") done = await forget(env, config, all);
 		else if (proposal.tool === "label_aliases") {
 			const outcome = await label(db, proposal.label, proposal.add, all);
 			if ("message" in outcome) return { ok: false, content: `Not done: ${translator("en")(outcome.message.key, outcome.message.params)}`, message: outcome.message };

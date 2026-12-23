@@ -192,11 +192,31 @@ export class MailGatewayClient {
 		return res.flags;
 	}
 
+	async imapFlagsBatch(
+		creds: GatewayCredentials,
+		ids: string[],
+		body: { add?: string[]; remove?: string[]; set?: string[] },
+	): Promise<Record<string, string[]>> {
+		const res = await this.requestJson<{ updated: { id: string; flags: string[] }[] }>(creds, "/imap/messages/flags", {
+			method: "PATCH",
+			body: JSON.stringify({ ids, ...body }),
+		});
+		return Object.fromEntries(res.updated.map((item) => [item.id, item.flags]));
+	}
+
 	async imapMove(creds: GatewayCredentials, id: string, folder: string): Promise<{ id: string; folder: string; uid: number }> {
 		return this.requestJson(creds, `/imap/messages/${encodeURIComponent(id)}/move`, {
 			method: "POST",
 			body: JSON.stringify({ folder }),
 		});
+	}
+
+	async imapMoveBatch(creds: GatewayCredentials, ids: string[], folder: string): Promise<string[]> {
+		const res = await this.requestJson<{ moved: string[] }>(creds, "/imap/messages/move", {
+			method: "POST",
+			body: JSON.stringify({ ids, folder }),
+		});
+		return res.moved;
 	}
 
 	async imapCopy(creds: GatewayCredentials, id: string, folder: string): Promise<{ id: string; folder: string; uid: number }> {
@@ -239,6 +259,13 @@ export class MailGatewayClient {
 
 	async pop3Delete(creds: GatewayCredentials, id: string): Promise<void> {
 		await this.requestJson(creds, `/pop3/messages/${encodeURIComponent(id)}`, { method: "DELETE" });
+	}
+
+	async pop3DeleteBatch(creds: GatewayCredentials, ids: string[]): Promise<void> {
+		await this.requestJson(creds, "/pop3/messages/delete", {
+			method: "POST",
+			body: JSON.stringify({ ids }),
+		});
 	}
 
 	async smtpSend(creds: GatewayCredentials, mailFrom: string, rcptTo: string[], raw: Buffer): Promise<{ ok: boolean; messageIds: string[] }> {

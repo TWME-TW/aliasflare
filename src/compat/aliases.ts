@@ -413,7 +413,7 @@ export function randomLocalPart(format: RandomAliasFormat | "word" | "random_str
 }
 
 
-const LOCAL_PART = /^[a-z0-9](?:[a-z0-9._+-]{0,62}[a-z0-9])?$/;
+export const LOCAL_PART = /^[a-z0-9](?:[a-z0-9._+-]{0,62}[a-z0-9])?$/;
 
 export function cleanPrefix(prefix: string): string {
 	return prefix
@@ -553,7 +553,9 @@ export async function updateAliases(
 	sets.push("updated_at = ?"), params.push(ts);
 	const sql = `UPDATE aliases SET ${sets.join(", ")} WHERE address = ? AND deleted_at IS NULL`;
 	const statements = addresses.flatMap((address) => [db.prepare(sql).bind(...params, address), ...(destination === undefined ? [] : setDestinationStatements(db, address, destination, ts))]);
-	for (let i = 0; i < statements.length; i += 100) await db.batch(statements.slice(i, i + 100));
+	const perAlias = destination === undefined ? 1 : 3;
+	const chunk = Math.floor(100 / perAlias) * perAlias;
+	for (let i = 0; i < statements.length; i += chunk) await db.batch(statements.slice(i, i + chunk));
 }
 
 export async function deleteAlias(db: D1Database, address: string): Promise<void> {

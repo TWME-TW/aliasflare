@@ -51,13 +51,14 @@ import {
 	ensureDomainRow,
 	findDomainById,
 	listDomainConfigs,
+	resolveDomainById,
 	setDomainFlag,
 	updateDomainConfig,
 	validateNewDomain,
 	type DomainView,
 } from "../domain-settings";
 import { resendStoredForward } from "../forward";
-import { getMailboxMessageByForwardId, readMailboxRawBody } from "../mailbox";
+import { deleteAliasMailboxMessages, getMailboxMessageByForwardId, readMailboxRawBody } from "../mailbox";
 import {
 	ClientError,
 	cleanPrefix,
@@ -506,15 +507,21 @@ api.get("/mailboxes", slMailboxes);
 // ── Settings changed from apps ────────────────────────────────────────────────────────────────
 
 /** Saves only the settings keys an app changed, reloading first so concurrent admin changes are never clobbered. */
-async function changeSettings(c: C, update: Partial<Settings>): Promise<Settings> {
+async function changeSettings(c: C, update: Partial<Settings> | ((latest: Settings) => Partial<Settings>)): Promise<Settings> {
 	requireAppSettings(c);
 	const latest = await loadSettings(c.env.DB);
 	if (!latest.appSettings) {
 		throw new ClientError(403, "Changing settings from apps is turned off. Turn it on in the aliasflare settings.");
 	}
-	const next = normalizeSettings({ ...latest, ...update });
+	const patch = typeof update === "function" ? update(latest) : update;
+	const keys = Object.keys(patch) as (keyof Settings)[];
+	if (!keys.length) {
+		c.set("settings", latest);
+		return latest;
+	}
+	const next = normalizeSettings({ ...latest, ...patch });
 	const changed: Partial<Settings> = {};
-	for (const key of Object.keys(update) as (keyof Settings)[]) {
+	for (const key of keys) {
 		(changed as Record<string, unknown>)[key] = next[key];
 	}
 	await saveSettingKeys(c.env.DB, changed);
@@ -558,10 +565,11 @@ api.patch("/setting", async (c) => {
 		// Accepted for apps that send it, but there is no suffix to change.
 		if (body.random_alias_suffix !== "word" && body.random_alias_suffix !== "random_string") throw new ClientError(400, "Invalid random_alias_suffix");
 	}
+	let defaultDomain: string | undefined;
 	if (body.random_alias_default_domain !== undefined) {
 		const domain = typeof body.random_alias_default_domain === "string" ? body.random_alias_default_domain.trim().toLowerCase() : "";
 		if (!settings.aliasDomains.includes(domain)) throw new ClientError(400, "Invalid domain");
-		update.aliasDomains = [domain, ...settings.aliasDomains.filter((d) => d !== domain)];
+		defaultDomain = domain;
 	}
 	if (body.sender_format !== undefined) {
 		if (!isSenderFormat(body.sender_format)) throw new ClientError(400, "Invalid sender_format");
@@ -569,7 +577,20 @@ api.patch("/setting", async (c) => {
 	}
 	if (body.notification !== undefined && typeof body.notification !== "boolean") throw new ClientError(400, "Invalid notification");
 	// aliasflare sends no notification emails, so "notification" is accepted and stays off.
-	return c.json(slSetting(Object.keys(update).length ? await changeSettings(c, update) : settings));
+	const hasChanges = Object.keys(update).length > 0 || defaultDomain !== undefined;
+	return c.json(
+		slSetting(
+			hasChanges
+				? await changeSettings(c, (latest) => {
+						if (defaultDomain !== undefined) {
+							if (!latest.aliasDomains.includes(defaultDomain)) throw new ClientError(400, "Invalid domain");
+							return { ...update, aliasDomains: [defaultDomain, ...latest.aliasDomains.filter((d) => d !== defaultDomain)] };
+						}
+						return update;
+					})
+				: settings,
+		),
+	);
 });
 
 // Making a mailbox the default one sets the default forwarding address.
@@ -623,14 +644,16 @@ function addyRecipientFromView(r: RecipientView) {
 
 async function addyAlias(c: C, alias: AliasView, labels?: LabelRow[], preloadedRecipients?: Map<string, RecipientView>, preloadedAttached?: string[]) {
 	const settings = c.get("settings");
-	const attached = preloadedAttached ?? (await attachedRecipientsMap(c.env.DB, [alias.address])).get(alias.address) ?? [];
+	const [attached, resolvedLabels, loadedRecipients] = await Promise.all([
+		preloadedAttached !== undefined
+			? Promise.resolve(preloadedAttached)
+			: attachedRecipientsMap(c.env.DB, [alias.address]).then((map) => map.get(alias.address) ?? []),
+		labels !== undefined ? Promise.resolve(labels) : labelsOf(c.env.DB, [alias.address]).then((map) => map.get(alias.address) ?? []),
+		preloadedRecipients !== undefined ? Promise.resolve(preloadedRecipients) : listRecipients(c.env.DB, settings).then((list) => new Map(list.map((r) => [r.email, r]))),
+	]);
 	const targetEmails = attached.length > 0 ? attached : alias.destination ? [alias.destination.toLowerCase()] : [];
-	let recipientsMap = preloadedRecipients;
-	if (!recipientsMap && targetEmails.length > 0) {
-		recipientsMap = new Map((await listRecipients(c.env.DB, settings)).map((r) => [r.email, r]));
-	}
 	const recipients = targetEmails
-		.map((email) => recipientsMap?.get(email))
+		.map((email) => loadedRecipients.get(email))
 		.filter((r): r is RecipientView => !!r)
 		.map((r) => addyRecipientFromView({ ...r, aliasCount: 0 }));
 	const at = alias.address.lastIndexOf("@");
@@ -655,7 +678,7 @@ async function addyAlias(c: C, alias: AliasView, labels?: LabelRow[], preloadedR
 		emails_replied: Number(alias.nb_reply),
 		emails_sent: Number(alias.nb_sent),
 		recipients,
-		labels: (labels ?? (await labelsOf(c.env.DB, [alias.address])).get(alias.address) ?? []).map((label) => addyLabel(label)),
+		labels: resolvedLabels.map((label) => addyLabel(label)),
 		last_forwarded: addyDate(alias.last_forward_at),
 		last_blocked: addyDate(alias.last_block_at),
 		last_replied: addyDate(alias.last_reply_at),
@@ -748,10 +771,11 @@ const updateAccountDetails = async (c: C) => {
 		if (!match.active) throw new ClientError(422, "The default recipient must be active.");
 		update.defaultDestination = match.email;
 	}
+	let defaultAliasDomain: string | undefined;
 	if (input.default_alias_domain !== undefined) {
 		const domain = typeof input.default_alias_domain === "string" ? input.default_alias_domain.trim().toLowerCase() : "";
 		if (!settings.aliasDomains.includes(domain)) throw new ClientError(422, "The selected default alias domain is invalid.");
-		update.aliasDomains = [domain, ...settings.aliasDomains.filter((d) => d !== domain)];
+		defaultAliasDomain = domain;
 	}
 	if (input.default_alias_format !== undefined) {
 		if (!isRandomAliasFormat(input.default_alias_format)) throw new ClientError(422, "The selected default alias format is invalid.");
@@ -782,7 +806,16 @@ const updateAccountDetails = async (c: C) => {
 		update.wkdAutoEncrypt = input.wkd_auto_encrypt === true || input.wkd_auto_encrypt === 1 || input.wkd_auto_encrypt === "1";
 	}
 
-	const next = Object.keys(update).length ? await changeSettings(c, update) : settings;
+	const hasChanges = Object.keys(update).length > 0 || defaultAliasDomain !== undefined;
+	const next = hasChanges
+		? await changeSettings(c, (latest) => {
+				if (defaultAliasDomain !== undefined) {
+					if (!latest.aliasDomains.includes(defaultAliasDomain)) throw new ClientError(422, "The selected default alias domain is invalid.");
+					return { ...update, aliasDomains: [defaultAliasDomain, ...latest.aliasDomains.filter((d) => d !== defaultAliasDomain)] };
+				}
+				return update;
+			})
+		: settings;
 	return c.json({ data: await buildAccountDetails(c, next) });
 };
 api.patch("/v1/account-details", updateAccountDetails);
@@ -950,15 +983,19 @@ api.get("/v1/aliases", async (c) => {
 	// The apps filter by domain id and recipient id; an unknown one matches nothing.
 	const domainId = c.req.query("domain");
 	const recipientId = c.req.query("recipient");
-	const domain = domainId ? ((await findDomainById(c.env.DB, settings, domainId))?.domain ?? "\u0000") : undefined;
-	const recipient = recipientId ? (await listDestinations(c.env.DB, settings)).find((d) => d.uid === recipientId) : undefined;
+	const [domainMatch, recipientsList] = await Promise.all([
+		domainId ? resolveDomainById(settings, domainId) : Promise.resolve(null),
+		listRecipients(c.env.DB, settings),
+	]);
+	const domain = domainId ? (domainMatch ?? "\u0000") : undefined;
+	const recipient = recipientId ? recipientsList.find((r) => r.id === recipientId) : undefined;
 	const { aliases, total } = await listAliasViews(c.env.DB, {
 		deleted: deleted === "with" || deleted === "only" ? deleted : "without",
 		enabled: active === "true" ? true : active === "false" ? false : undefined,
 		pinned: pinned === "true" ? true : pinned === "false" ? false : undefined,
 		search: c.req.query("filter[search]")?.slice(0, 200),
 		domain,
-		destination: recipientId ? (recipient ?? { email: "\u0000", isDefault: false }) : undefined,
+		destination: recipientId ? (recipient ? { email: recipient.email, isDefault: recipient.isDefault } : { email: "\u0000", isDefault: false }) : undefined,
 		label: c.req.query("filter[label]") || undefined,
 		sort: sort ? { key: sort.replace(/^-/, ""), desc: sort.startsWith("-") } : undefined,
 		limit: size,
@@ -973,9 +1010,8 @@ api.get("/v1/aliases", async (c) => {
 	};
 	const from = aliases.length ? (page - 1) * size + 1 : null;
 	const addresses = aliases.map((alias) => alias.address);
-	const [labels, recipientsList, attachedMap] = await Promise.all([
+	const [labels, attachedMap] = await Promise.all([
 		labelsOf(c.env.DB, addresses),
-		listRecipients(c.env.DB, settings),
 		attachedRecipientsMap(c.env.DB, addresses),
 	]);
 	const recipientsMap = new Map(recipientsList.map((r) => [r.email, r]));
@@ -1059,7 +1095,9 @@ api.patch("/v1/aliases/:id/restore", async (c) => {
 });
 
 api.delete("/v1/aliases/:id/forget", async (c) => {
-	await forgetAlias(c.env.DB, (await addyFind(c, c.req.param("id"), true)).address);
+	const address = (await addyFind(c, c.req.param("id"), true)).address;
+	await forgetAlias(c.env.DB, address);
+	await deleteAliasMailboxMessages(c.env, c.get("config"), [address]);
 	return c.body(null, 204);
 });
 
@@ -1221,26 +1259,27 @@ function addyDomainFromView(d: DomainView, recipientsMap: Map<string, RecipientV
 
 api.get("/v1/domains", async (c) => {
 	const settings = c.get("settings");
-	const domains = await listDomainConfigs(c.env.DB, settings);
-	const recipients = await listRecipients(c.env.DB, settings);
+	const [domains, recipients] = await Promise.all([listDomainConfigs(c.env.DB, settings), listRecipients(c.env.DB, settings)]);
 	const recipientsMap = new Map(recipients.map((r) => [r.email, r]));
 	return c.json({ data: domains.map((d) => addyDomainFromView(d, recipientsMap)) });
 });
 
 api.get("/v1/domains/:id", async (c) => {
 	const settings = c.get("settings");
-	const match = await findDomainById(c.env.DB, settings, c.req.param("id"));
+	const [match, recipients] = await Promise.all([findDomainById(c.env.DB, settings, c.req.param("id")), listRecipients(c.env.DB, settings)]);
 	if (!match) throw new ClientError(404, "Not found");
-	const recipients = await listRecipients(c.env.DB, settings);
 	return c.json({ data: addyDomainFromView(match, new Map(recipients.map((r) => [r.email, r]))) });
 });
 
 api.post("/v1/domains", async (c) => {
 	requireAppSettings(c);
 	const input = await jsonBody(c);
-	const settings = c.get("settings");
-	const domain = validateNewDomain(str(input.domain, 253) ?? "", settings.aliasDomains, settings.defaultDestination);
-	const next = await changeSettings(c, { aliasDomains: [...settings.aliasDomains, domain] });
+	const rawDomain = str(input.domain, 253) ?? "";
+	let domain = "";
+	const next = await changeSettings(c, (latest) => {
+		domain = validateNewDomain(rawDomain, latest.aliasDomains, latest.defaultDestination);
+		return { aliasDomains: [...latest.aliasDomains, domain] };
+	});
 	await ensureDomainRow(c.env.DB, domain);
 	const [domains, recipients] = await Promise.all([listDomainConfigs(c.env.DB, next), listRecipients(c.env.DB, next)]);
 	const created = domains.find((d) => d.domain === domain)!;
@@ -1251,12 +1290,14 @@ const patchDomain = async (c: C) => {
 	requireAppSettings(c);
 	const input = await jsonBody(c);
 	const settings = c.get("settings");
-	const updated = await updateDomainConfig(c.env.DB, settings, c.req.param("id") ?? "", {
-		description: input.description === null ? null : str(input.description),
-		fromName: input.from_name === null ? null : str(input.from_name, 100),
-		autoCreateRegex: input.auto_create_regex === null ? null : str(input.auto_create_regex, 250),
-	});
-	const recipients = await listRecipients(c.env.DB, settings);
+	const [updated, recipients] = await Promise.all([
+		updateDomainConfig(c.env.DB, settings, c.req.param("id") ?? "", {
+			description: input.description === null ? null : str(input.description),
+			fromName: input.from_name === null ? null : str(input.from_name, 100),
+			autoCreateRegex: input.auto_create_regex === null ? null : str(input.auto_create_regex, 250),
+		}),
+		listRecipients(c.env.DB, settings),
+	]);
 	return c.json({ data: addyDomainFromView(updated, new Map(recipients.map((r) => [r.email, r]))) });
 };
 api.patch("/v1/domains/:id", patchDomain);
@@ -1267,10 +1308,10 @@ api.delete("/v1/domains/:id", async (c) => {
 	const settings = c.get("settings");
 	const match = await findDomainById(c.env.DB, settings, c.req.param("id"));
 	if (!match) throw new ClientError(404, "Not found");
-	await changeSettings(c, {
-		aliasDomains: settings.aliasDomains.filter((d) => d !== match.domain),
-		aliasesFromMailOff: settings.aliasesFromMailOff.filter((d) => d !== match.domain),
-	});
+	await changeSettings(c, (latest) => ({
+		aliasDomains: latest.aliasDomains.filter((d) => d !== match.domain),
+		aliasesFromMailOff: latest.aliasesFromMailOff.filter((d) => d !== match.domain),
+	}));
 	// Keep deactivated domains rows if aliases still exist so removing a deactivated domain does not re-enable them.
 	if (match.active || match.aliasesCount === 0) {
 		await c.env.DB.prepare("DELETE FROM domains WHERE domain = ?").bind(match.domain).run();
@@ -1286,22 +1327,22 @@ api.patch("/v1/domains/:id/default-recipient", async (c) => {
 		throw new ClientError(422, "The default_recipient field must be a string or null.");
 	}
 	const recId = input.default_recipient === null || input.default_recipient === "" ? null : str(input.default_recipient, 64);
+	const recipients = await listRecipients(c.env.DB, settings);
 	let recipientEmail: string | null = null;
 	if (recId) {
-		const rec = await findRecipientById(c.env.DB, settings, recId);
+		const rec = recipients.find((r) => r.id === recId || String(r.numId) === recId);
 		if (!rec) throw new ClientError(422, "The selected default recipient is invalid.");
 		recipientEmail = rec.email;
 	}
 	const updated = await updateDomainConfig(c.env.DB, settings, c.req.param("id"), { defaultRecipient: recipientEmail });
-	const recipients = await listRecipients(c.env.DB, settings);
 	return c.json({ data: addyDomainFromView(updated, new Map(recipients.map((r) => [r.email, r]))) });
 });
 
 api.post("/v1/active-domains", async (c) => {
 	requireAppSettings(c);
 	const settings = c.get("settings");
-	const updated = await setDomainFlag(c.env.DB, settings, str((await jsonBody(c)).id, 64) ?? "", "active", true);
-	const recipients = await listRecipients(c.env.DB, settings);
+	const id = str((await jsonBody(c)).id, 64) ?? "";
+	const [updated, recipients] = await Promise.all([setDomainFlag(c.env.DB, settings, id, "active", true), listRecipients(c.env.DB, settings)]);
 	return c.json({ data: addyDomainFromView(updated, new Map(recipients.map((r) => [r.email, r]))) });
 });
 api.delete("/v1/active-domains/:id", async (c) => {
@@ -1313,8 +1354,11 @@ api.delete("/v1/active-domains/:id", async (c) => {
 api.post("/v1/default-attached-recipients-only-domains", async (c) => {
 	requireAppSettings(c);
 	const settings = c.get("settings");
-	const updated = await setDomainFlag(c.env.DB, settings, str((await jsonBody(c)).id, 64) ?? "", "default_attached_recipients_only", true);
-	const recipients = await listRecipients(c.env.DB, settings);
+	const id = str((await jsonBody(c)).id, 64) ?? "";
+	const [updated, recipients] = await Promise.all([
+		setDomainFlag(c.env.DB, settings, id, "default_attached_recipients_only", true),
+		listRecipients(c.env.DB, settings),
+	]);
 	return c.json({ data: addyDomainFromView(updated, new Map(recipients.map((r) => [r.email, r]))) });
 });
 api.delete("/v1/default-attached-recipients-only-domains/:id", async (c) => {
@@ -1325,9 +1369,8 @@ api.delete("/v1/default-attached-recipients-only-domains/:id", async (c) => {
 
 const checkDomainSending = async (c: C) => {
 	const settings = c.get("settings");
-	const match = await findDomainById(c.env.DB, settings, c.req.param("id") ?? "");
+	const [match, recipients] = await Promise.all([findDomainById(c.env.DB, settings, c.req.param("id") ?? ""), listRecipients(c.env.DB, settings)]);
 	if (!match) throw new ClientError(404, "Not found");
-	const recipients = await listRecipients(c.env.DB, settings);
 	return c.json({ data: addyDomainFromView(match, new Map(recipients.map((r) => [r.email, r]))), message: "Domain is configured in aliasflare." });
 };
 api.get("/v1/domains/:id/check-sending", checkDomainSending);
@@ -1337,18 +1380,20 @@ api.post("/v1/domains/:id/check-sending", checkDomainSending);
 // creates it. It is a setting, so it needs "apps may change settings".
 async function setCatchAll(c: C, id: unknown, on: boolean) {
 	const settings = c.get("settings");
-	const match = typeof id === "string" ? await findDomainById(c.env.DB, settings, id) : null;
-	if (!match) throw new ClientError(404, "Not found");
-	const domain = match.domain;
-	const off = settings.aliasesFromMailOff.filter((other) => other !== domain);
-	const nextOff = [...off, domain];
-	const update: Partial<Settings> = on
-		? { aliasesFromMailOff: settings.createAliasesFromMail ? off : settings.aliasDomains.filter((other) => other !== domain), createAliasesFromMail: true }
-		: settings.aliasDomains.every((entry) => nextOff.includes(entry))
-			? { createAliasesFromMail: false, aliasesFromMailOff: [] }
-			: { aliasesFromMailOff: nextOff };
-	const next = await changeSettings(c, update);
-	const [updated, recipients] = await Promise.all([findDomainById(c.env.DB, next, match.id), listRecipients(c.env.DB, next)]);
+	const domainId = typeof id === "string" ? id : "";
+	const domain = domainId ? await resolveDomainById(settings, domainId) : null;
+	if (!domain) throw new ClientError(404, "Not found");
+	const next = await changeSettings(c, (latest) => {
+		if (!latest.aliasDomains.includes(domain)) throw new ClientError(404, "Not found");
+		const off = latest.aliasesFromMailOff.filter((other) => other !== domain);
+		const nextOff = [...off, domain];
+		return on
+			? { aliasesFromMailOff: latest.createAliasesFromMail ? off : latest.aliasDomains.filter((other) => other !== domain), createAliasesFromMail: true }
+			: latest.aliasDomains.every((entry) => nextOff.includes(entry))
+				? { createAliasesFromMail: false, aliasesFromMailOff: [] }
+				: { aliasesFromMailOff: nextOff };
+	});
+	const [updated, recipients] = await Promise.all([findDomainById(c.env.DB, next, domainId), listRecipients(c.env.DB, next)]);
 	return addyDomainFromView(updated!, new Map(recipients.map((r) => [r.email, r])));
 }
 api.post("/v1/catch-all-domains", async (c) => c.json({ data: await setCatchAll(c, (await body(c)).id, true) }));
@@ -1397,7 +1442,9 @@ for (const [action, verb, includeDeleted, run] of [
 	api.post(`/v1/aliases/${action}/bulk`, async (c) => {
 		const { aliases } = await bulkAliases(c, includeDeleted);
 		const changed = action === "restore" ? aliases.filter((alias) => alias.deleted_at) : aliases;
-		await run(c.env.DB, changed.map((alias) => alias.address));
+		const addresses = changed.map((alias) => alias.address);
+		await run(c.env.DB, addresses);
+		if (action === "forget" && addresses.length) await deleteAliasMailboxMessages(c.env, c.get("config"), addresses);
 		return bulkDone(c, changed, verb);
 	});
 }

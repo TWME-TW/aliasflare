@@ -276,15 +276,19 @@ export async function replaceAllPasskeys(
 	const allowed = recovering
 		? "EXISTS (SELECT 1 FROM recovery_code WHERE hash = ?)"
 		: "EXISTS (SELECT 1 FROM sessions s JOIN passkeys p ON p.id = s.passkey_id WHERE s.id = ?)";
-	// Everything after the insert happens only if the insert did (binding both id and created_at so
-	// a colliding existing credential ID can never satisfy `added` when Statement 1 inserted 0 rows).
-	const added = "EXISTS (SELECT 1 FROM passkeys WHERE id = ? AND created_at = ?)";
+	// Mark the freshly inserted passkey with a sentinel last_used_at = -1 (normal rows only ever
+	// have NULL or > 0) so even a same-second credential ID collision can never satisfy `added`
+	// when Statement 1 inserted 0 rows, then clear the sentinel at the end of the same batch.
+	const added = "EXISTS (SELECT 1 FROM passkeys WHERE id = ? AND last_used_at = -1)";
 	const [inserted] = await db.batch([
-		db.prepare(`${INSERT_PASSKEY} WHERE ${allowed} AND NOT EXISTS (SELECT 1 FROM passkeys WHERE id = ?)`).bind(...passkeyValues(row), recovering ? authority.recoveryHash : authority.sessionId, row.id),
-		db.prepare(`DELETE FROM sessions WHERE ${added}`).bind(row.id, row.created_at),
-		db.prepare(`DELETE FROM passkeys WHERE id != ? AND ${added}`).bind(row.id, row.id, row.created_at),
-		db.prepare(`UPDATE recovery_code SET hash = NULL WHERE ${added}`).bind(row.id, row.created_at),
-		...(options.revokeKeys ? ["api_keys", "mail_passwords"].map((table) => db.prepare(`DELETE FROM ${table} WHERE ${added}`).bind(row.id, row.created_at)) : []),
+		db
+			.prepare(`INSERT INTO passkeys (id, public_key, counter, transports, name, created_at, last_used_at) SELECT ?, ?, ?, ?, ?, ?, -1 WHERE ${allowed} AND NOT EXISTS (SELECT 1 FROM passkeys WHERE id = ?)`)
+			.bind(...passkeyValues(row), recovering ? authority.recoveryHash : authority.sessionId, row.id),
+		db.prepare(`DELETE FROM sessions WHERE ${added}`).bind(row.id),
+		db.prepare(`DELETE FROM passkeys WHERE id != ? AND ${added}`).bind(row.id, row.id),
+		db.prepare(`UPDATE recovery_code SET hash = NULL WHERE ${added}`).bind(row.id),
+		...(options.revokeKeys ? ["api_keys", "mail_passwords"].map((table) => db.prepare(`DELETE FROM ${table} WHERE ${added}`).bind(row.id)) : []),
+		db.prepare("UPDATE passkeys SET last_used_at = NULL WHERE id = ? AND last_used_at = -1").bind(row.id),
 	]);
 	return (inserted?.meta.changes ?? 0) > 0 ? row : null;
 }

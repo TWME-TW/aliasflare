@@ -70,7 +70,7 @@ export function presentedKey(headers: { get(name: string): string | null }): str
 
 /**
  * Returns the matching key of this scope, recording when and from which country it was last used:
- * at most once a minute, or at once when the country changes, so a key used elsewhere shows it.
+ * at most once every 5 minutes (matching sessions and mail passwords), or at once when the country changes.
  */
 export async function verifyApiKey(db: D1Database, key: string, scope: ApiKeyScope, country: string | null = null): Promise<ApiKeyRow | null> {
 	const row = await db
@@ -78,7 +78,7 @@ export async function verifyApiKey(db: D1Database, key: string, scope: ApiKeySco
 		.bind(await sha256Hex(key), scope)
 		.first<ApiKeyRow>();
 	const moved = !!country && country !== row?.last_used_country;
-	if (row && ((row.last_used_at ?? 0) < now() - 60 || moved)) {
+	if (row && ((row.last_used_at ?? 0) < now() - 300 || moved)) {
 		await db
 			.prepare("UPDATE api_keys SET last_used_at = ?, last_used_country = COALESCE(?, last_used_country) WHERE id = ?")
 			.bind(now(), country, row.id)

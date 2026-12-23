@@ -596,9 +596,9 @@ export function parseAliasCsv(input: string): ImportedAlias[] {
 		if (!email) continue;
 		const deleted = (cell(row, "deletedAt") ?? "").trim();
 		const isDeletedSentinel = !deleted || /^(null|none|false|0|-|n\/a)$/i.test(deleted);
-		const destinations = (cell(row, "destination") ?? "")
+		const destinations = (unguard(cell(row, "destination")) ?? "")
 			.split(/[\s,;]+/)
-			.map((value) => extractEmail(value))
+			.map((value) => extractEmail(unguard(value)))
 			.filter((value): value is string => !!value);
 		out.push({
 			...empty(email),

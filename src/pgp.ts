@@ -6,7 +6,7 @@
  * openpgp is loaded only when a key is read or a message encrypted, so a Worker that never
  * encrypts never pays for it.
  */
-import { buildEncryptedMime, buildWithEntity, encryptedPayload, newMessageId, type EncryptedMessage, type Entity } from "./mime";
+import { buildEncryptedMime, buildWithEntityParts, encryptedPayload, newMessageId, type EncryptedMessage, type Entity } from "./mime";
 import { now } from "./db";
 import { normalizeEmail } from "./format";
 import { saveSettingKeys } from "./settings";
@@ -222,7 +222,15 @@ export async function sendInlineEncrypted(env: Env, message: Outgoing, key: PgpK
  */
 export async function sendKept(env: Env, message: Outgoing, entity: Entity): Promise<{ messageId?: string }> {
 	const messageId = newMessageId(message.from);
-	return await sendRaw(env, message, new Response(buildWithEntity(message, messageId, entity)).body!, messageId);
+	const [headers, body] = buildWithEntityParts(message, messageId, entity);
+	const stream = new ReadableStream<Uint8Array>({
+		start(controller) {
+			controller.enqueue(headers);
+			if (body.byteLength) controller.enqueue(body);
+			controller.close();
+		},
+	});
+	return await sendRaw(env, message, stream, messageId);
 }
 
 /** True when an attachment is an attached OpenPGP public key. */

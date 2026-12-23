@@ -201,7 +201,10 @@ export function attachImapSession(socket: Duplex, opts: ImapServerOptions, initi
 	let idleInFlight = false;
 	let pendingAuthPlainTag: string | null = null;
 	let pendingAppend: { tag: string; folder: string; flags: string[]; remaining: number; chunks: Buffer[] } | null = null;
-	let buffer = Buffer.alloc(0);
+	let buffer: Buffer<ArrayBufferLike> = Buffer.alloc(0);
+	// Accumulate incoming TCP chunks without O(n^2) Buffer.concat on every packet.
+	let pendingChunks: Buffer[] = [];
+	let pendingBytes = 0;
 	let processing = Promise.resolve();
 	let pendingCommands = 0;
 	// Raised by STARTTLS: lines that arrived in the clear behind it are dropped, not run under TLS.
@@ -212,19 +215,50 @@ export function attachImapSession(socket: Duplex, opts: ImapServerOptions, initi
 	// the way: the literal's bytes, then the rest of the command's line.
 	let discardBytes = 0;
 	let discardLine = false;
-	// Set when the bridge cuts the connection: nothing still queued runs.
+	// Set when the bridge cuts the connection or the socket closes/errors: nothing still queued runs.
 	let closing = false;
 	const idlePollMs = Math.max(15_000, opts.idlePollMs ?? 60_000);
 	if (socket instanceof net.Socket) socket.setTimeout(PREAUTH_TIMEOUT_MS, () => socket.destroy());
 
+	const flushChunks = () => {
+		if (!pendingChunks.length) return;
+		if (buffer.length > 0) pendingChunks.unshift(buffer);
+		buffer = pendingChunks.length === 1 ? pendingChunks[0]! : Buffer.concat(pendingChunks, buffer.length + pendingBytes);
+		pendingChunks = [];
+		pendingBytes = 0;
+	};
+
+	const clearBuffer = () => {
+		buffer = Buffer.alloc(0);
+		pendingChunks = [];
+		pendingBytes = 0;
+	};
+
 	const write = (text: string | Buffer) => {
-		if (!activeSocket.destroyed && activeSocket.writable) activeSocket.write(text);
+		if (!closing && !activeSocket.destroyed && activeSocket.writable) activeSocket.write(text);
+	};
+
+	const writeFlushed = (data: string | Buffer): Promise<void> => {
+		if (closing || activeSocket.destroyed || !activeSocket.writable) return Promise.resolve();
+		if (activeSocket.write(data)) return Promise.resolve();
+		return new Promise((resolve) => {
+			const sock = activeSocket;
+			const done = () => {
+				sock.off("drain", done);
+				sock.off("close", done);
+				sock.off("error", done);
+				resolve();
+			};
+			sock.once("drain", done);
+			sock.once("close", done);
+			sock.once("error", done);
+		});
 	};
 
 	const cutOff = (reason: string) => {
 		closing = true;
 		stopIdle();
-		buffer = Buffer.alloc(0);
+		clearBuffer();
 		if (!activeSocket.destroyed && activeSocket.writable) {
 			const timer = setTimeout(() => activeSocket.destroy(), 1_000);
 			timer.unref?.();
@@ -254,9 +288,31 @@ export function attachImapSession(socket: Duplex, opts: ImapServerOptions, initi
 		return caps.join(" ");
 	};
 
+	const loadFolderMessages = async (folder: string) => {
+		if (!creds) return null;
+		const all: ImapMessageSummary[] = [];
+		let sinceUid = 0;
+		let uidvalidity = 0;
+		let uidnext = 1;
+		const PAGE_LIMIT = 1000;
+		// Paginate with sinceUid so folders with >1,000 messages are never silently truncated or stuck in an IDLE loop.
+		for (let page = 0; page < 50; page += 1) {
+			const data = await opts.gateway.imapMessages(creds, folder, sinceUid);
+			uidvalidity = data.uidvalidity;
+			uidnext = data.uidnext;
+			if (!data.messages.length) break;
+			all.push(...data.messages);
+			const lastUid = data.messages[data.messages.length - 1]!.uid;
+			if (data.messages.length < PAGE_LIMIT || lastUid <= sinceUid) break;
+			sinceUid = lastUid;
+		}
+		return { folder, uidvalidity, uidnext, messages: all };
+	};
+
 	const refreshSelected = async () => {
 		if (!creds || !selectedFolder) return null;
-		const data = await opts.gateway.imapMessages(creds, selectedFolder);
+		const data = await loadFolderMessages(selectedFolder);
+		if (!data) return null;
 		cachedMessages = data.messages.map((m, i) => ({ ...m, seq: i + 1 }));
 		selectedUidNext = data.uidnext;
 		return data;
@@ -333,7 +389,7 @@ export function attachImapSession(socket: Duplex, opts: ImapServerOptions, initi
 				const rawSock = activeSocket;
 				rawSock.removeAllListeners("data");
 				generation += 1;
-				buffer = Buffer.alloc(0);
+				clearBuffer();
 				const tlsSock = new tls.TLSSocket(rawSock, { isServer: true, cert: opts.tls.cert, key: opts.tls.key });
 				activeSocket = tlsSock;
 				isSecure = true;
@@ -419,9 +475,9 @@ export function attachImapSession(socket: Duplex, opts: ImapServerOptions, initi
 			if (cmd === "SELECT" || cmd === "EXAMINE") {
 				const [rawFolder] = tokenizeArgs(argStr);
 				const folderName = resolveFolderName(rawFolder ?? "");
-				let data: Awaited<ReturnType<MailGatewayClient["imapMessages"]>>;
+				let data: Awaited<ReturnType<MailGatewayClient["imapMessages"]>> | null;
 				try {
-					data = await opts.gateway.imapMessages(creds, folderName);
+					data = await loadFolderMessages(folderName);
 				} catch (error) {
 					// RFC 3501 §6.3.1: a failed SELECT deselects any previously selected mailbox.
 					selectedFolder = null;
@@ -430,6 +486,10 @@ export function attachImapSession(socket: Duplex, opts: ImapServerOptions, initi
 					selectedUidNext = 0;
 					const msg = error instanceof GatewayError ? cleanProtocolText(error.message) : "Unable to open folder";
 					write(`${tag} NO ${msg}\r\n`);
+					return;
+				}
+				if (!data) {
+					write(`${tag} NO Unable to open folder\r\n`);
 					return;
 				}
 				selectedFolder = folderName;
@@ -590,43 +650,51 @@ export function attachImapSession(socket: Duplex, opts: ImapServerOptions, initi
 				const isPeek = upper.includes("BODY.PEEK");
 
 				for (const msg of targets) {
-					const parts: (string | Buffer)[] = [];
-					if (wantsUid) parts.push(`UID ${msg.uid}`);
-					if (wantsFlags) parts.push(`FLAGS (${formatFlags(msg.flags)})`);
-					if (wantsSize) parts.push(`RFC822.SIZE ${msg.size}`);
-					if (wantsInternalDate) parts.push(`INTERNALDATE ${formatImapDate(msg.createdAt)}`);
-					if (wantsEnvelope) parts.push(`ENVELOPE ${buildEnvelope(msg)}`);
+					if (closing || activeSocket.destroyed) return;
+					const items: (string | [string, Buffer])[] = [];
+					if (wantsUid) items.push(`UID ${msg.uid}`);
+					if (wantsFlags) items.push(`FLAGS (${formatFlags(msg.flags)})`);
+					if (wantsSize) items.push(`RFC822.SIZE ${msg.size}`);
+					if (wantsInternalDate) items.push(`INTERNALDATE ${formatImapDate(msg.createdAt)}`);
+					if (wantsEnvelope) items.push(`ENVELOPE ${buildEnvelope(msg)}`);
 
 					if (wantsFullBody || wantsHeader || headerFieldsMatch || wantsText) {
 						const raw = await opts.gateway.imapRaw(creds, msg.id);
+						if (closing || activeSocket.destroyed) return;
 						if (!isPeek && !readOnly && !msg.flags.includes("\\Seen")) {
 							msg.flags = await opts.gateway.imapFlags(creds, msg.id, { add: ["\\Seen"] });
 						}
 						const { headers, body } = splitHeadersAndBody(raw);
 						if (wantsFullBody) {
 							const label = /\bRFC822\b(?!\.SIZE)/.test(upper) ? "RFC822" : "BODY[]";
-							parts.push(Buffer.concat([Buffer.from(`${label} {${raw.byteLength}}\r\n`), raw]));
+							items.push([`${label} {${raw.byteLength}}\r\n`, raw]);
 						}
 						if (wantsHeader) {
-							parts.push(Buffer.concat([Buffer.from(`BODY[HEADER] {${headers.byteLength}}\r\n`), headers]));
+							items.push([`BODY[HEADER] {${headers.byteLength}}\r\n`, headers]);
 						}
 						if (headerFieldsMatch) {
 							const fieldNames = headerFieldsMatch[1]!.trim().split(/\s+/).filter((name) => HEADER_FIELD_PATTERN.test(name)).slice(0, 64);
 							const filtered = filterHeaderFields(headers, fieldNames);
 							const label = `BODY[HEADER.FIELDS (${fieldNames.join(" ")})]`;
-							parts.push(Buffer.concat([Buffer.from(`${label} {${filtered.byteLength}}\r\n`), filtered]));
+							items.push([`${label} {${filtered.byteLength}}\r\n`, filtered]);
 						}
 						if (wantsText) {
-							parts.push(Buffer.concat([Buffer.from(`BODY[TEXT] {${body.byteLength}}\r\n`), body]));
+							items.push([`BODY[TEXT] {${body.byteLength}}\r\n`, body]);
 						}
 					}
 
-					write(`* ${msg.seq} FETCH (`);
-					for (let i = 0; i < parts.length; i += 1) {
-						if (i > 0) write(" ");
-						write(parts[i]!);
+					await writeFlushed(`* ${msg.seq} FETCH (`);
+					for (let i = 0; i < items.length; i += 1) {
+						if (i > 0) await writeFlushed(" ");
+						const item = items[i]!;
+						if (typeof item === "string") {
+							await writeFlushed(item);
+						} else {
+							await writeFlushed(item[0]);
+							await writeFlushed(item[1]);
+						}
 					}
-					write(")\r\n");
+					await writeFlushed(")\r\n");
 				}
 				write(`${tag} OK FETCH completed\r\n`);
 				return;
@@ -644,11 +712,24 @@ export function attachImapSession(socket: Duplex, opts: ImapServerOptions, initi
 				const flags = flagTok ? flagTok.split(/\s+/).filter(Boolean) : [];
 				const silent = action.includes(".SILENT");
 				const targets = matchSequenceSet(setStr, cachedMessages, isUid);
-				for (const msg of targets) {
-					const payload = action.startsWith("+") ? { add: flags } : action.startsWith("-") ? { remove: flags } : { set: flags };
-					msg.flags = await opts.gateway.imapFlags(creds, msg.id, payload);
-					if (!silent) {
-						write(`* ${msg.seq} FETCH (UID ${msg.uid} FLAGS (${formatFlags(msg.flags)}))\r\n`);
+				const payload = action.startsWith("+") ? { add: flags } : action.startsWith("-") ? { remove: flags } : { set: flags };
+				if (targets.length > 1 && typeof opts.gateway.imapFlagsBatch === "function") {
+					for (let i = 0; i < targets.length; i += 100) {
+						if (closing || activeSocket.destroyed) return;
+						const chunk = targets.slice(i, i + 100);
+						const map = await opts.gateway.imapFlagsBatch(creds, chunk.map((m) => m.id), payload);
+						for (const msg of chunk) {
+							if (map[msg.id]) msg.flags = map[msg.id]!;
+							if (!silent) write(`* ${msg.seq} FETCH (UID ${msg.uid} FLAGS (${formatFlags(msg.flags)}))\r\n`);
+						}
+					}
+				} else {
+					for (const msg of targets) {
+						if (closing || activeSocket.destroyed) return;
+						msg.flags = await opts.gateway.imapFlags(creds, msg.id, payload);
+						if (!silent) {
+							write(`* ${msg.seq} FETCH (UID ${msg.uid} FLAGS (${formatFlags(msg.flags)}))\r\n`);
+						}
 					}
 				}
 				write(`${tag} OK STORE completed\r\n`);
@@ -664,11 +745,35 @@ export function attachImapSession(socket: Duplex, opts: ImapServerOptions, initi
 				const setStr = tokens[0] ?? "";
 				const dest = resolveFolderName(tokens[1] ?? "");
 				const targets = matchSequenceSet(setStr, cachedMessages, isUid);
-				for (const msg of targets) {
-					if (subCmd === "MOVE") await opts.gateway.imapMove(creds, msg.id, dest);
-					else await opts.gateway.imapCopy(creds, msg.id, dest);
+				const movedIds = new Set<string>();
+				if (subCmd === "MOVE" && targets.length > 1 && typeof opts.gateway.imapMoveBatch === "function") {
+					for (let i = 0; i < targets.length; i += 100) {
+						if (closing || activeSocket.destroyed) return;
+						const chunk = targets.slice(i, i + 100);
+						for (const id of await opts.gateway.imapMoveBatch(creds, chunk.map((m) => m.id), dest)) movedIds.add(id);
+					}
+				} else {
+					for (const msg of targets) {
+						if (closing || activeSocket.destroyed) return;
+						if (subCmd === "MOVE") {
+							await opts.gateway.imapMove(creds, msg.id, dest);
+							movedIds.add(msg.id);
+						} else {
+							await opts.gateway.imapCopy(creds, msg.id, dest);
+						}
+					}
 				}
-				if (subCmd === "MOVE") await refreshSelected();
+				if (subCmd === "MOVE") {
+					// RFC 6851: emit untagged EXPUNGE responses in descending sequence order before OK.
+					if (dest !== selectedFolder && movedIds.size > 0) {
+						const seqs = targets
+							.filter((m) => movedIds.has(m.id))
+							.map((m) => m.seq)
+							.sort((a, b) => b - a);
+						for (const seq of seqs) write(`* ${seq} EXPUNGE\r\n`);
+					}
+					await refreshSelected();
+				}
 				write(`${tag} OK ${subCmd} completed\r\n`);
 				return;
 			}
@@ -705,6 +810,12 @@ export function attachImapSession(socket: Duplex, opts: ImapServerOptions, initi
 	};
 
 	const pump = () => {
+		if (closing) return;
+		const totalBuffered = buffer.length + pendingBytes;
+		// Never allow unauthenticated clients to buffer up to 10 MiB behind a pending literal command.
+		if (!creds && totalBuffered > 64 * 1024) return cutOff("Line too long");
+		if (totalBuffered > MAX_IMAP_BUFFER_BYTES) return cutOff("Buffer limit exceeded");
+		if (!awaitingLiteral) flushChunks();
 		while (buffer.length > 0 && !awaitingLiteral && !closing) {
 			if (discardBytes > 0) {
 				const take = Math.min(discardBytes, buffer.length);
@@ -798,12 +909,20 @@ export function attachImapSession(socket: Duplex, opts: ImapServerOptions, initi
 	const bindSocketEvents = (sock: Duplex) => {
 		sock.on("data", (chunk: Buffer | string) => {
 			if (closing) return;
-			buffer = Buffer.concat([buffer, typeof chunk === "string" ? Buffer.from(chunk, "utf8") : chunk]);
+			const incoming = typeof chunk === "string" ? Buffer.from(chunk, "utf8") : chunk;
+			pendingChunks.push(incoming);
+			pendingBytes += incoming.length;
 			pump();
 		});
-		sock.on("close", stopIdle);
-		sock.on("error", () => {
+		sock.on("close", () => {
+			closing = true;
 			stopIdle();
+			clearBuffer();
+		});
+		sock.on("error", () => {
+			closing = true;
+			stopIdle();
+			clearBuffer();
 			sock.destroy();
 		});
 	};
