@@ -1,4 +1,5 @@
 /** The activity list: what happened to mail, and other events. */
+import { likePattern } from "./format";
 /**
  * Forwards and other events, newest first. Without a search term, both halves read an index
  * in time order (forwards_updated_idx, events_created_idx), so a page never sorts the whole history.
@@ -18,7 +19,7 @@ export function activityPageStmt(db: D1Database, limit: number, offset: number, 
 			)
 			.bind(limit, offset);
 	}
-	const like = `%${query.toLowerCase().replace(/[!%_]/g, (char) => `!${char}`)}%`;
+	const like = likePattern(query);
 	return db
 		.prepare(
 			`SELECT 'forward' AS kind, status, alias_address AS alias,
@@ -39,7 +40,7 @@ export function activityTotalStmt(db: D1Database, query = ""): D1PreparedStateme
 	if (!query) {
 		return db.prepare("SELECT (SELECT COUNT(*) FROM forwards) + (SELECT COUNT(*) FROM events) AS total");
 	}
-	const like = `%${query.toLowerCase().replace(/[!%_]/g, (char) => `!${char}`)}%`;
+	const like = likePattern(query);
 	return db
 		.prepare(
 			`SELECT

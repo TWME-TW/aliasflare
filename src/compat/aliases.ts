@@ -6,7 +6,7 @@
  */
 import { now, setDestinationStatements, type AliasRow, type ContactRow } from "../db";
 import { isOwnAddress } from "../domains";
-import { cleanDisplayName, MAX_NOTE_LENGTH, normalizeEmail } from "../format";
+import { cleanDisplayName, likePattern, MAX_NOTE_LENGTH, normalizeEmail } from "../format";
 import type { AliasSeparator, RandomAliasFormat, Settings } from "../settings";
 
 export type AliasStats = {
@@ -119,8 +119,8 @@ function whereClause(query: Omit<AliasQuery, "limit" | "offset" | "sort">): { sq
 	if (query.enabled !== undefined) conditions.push(query.enabled ? "a.forward_mode != 'none'" : "a.forward_mode = 'none'");
 	if (query.pinned !== undefined) conditions.push(query.pinned ? "a.pinned = 1" : "a.pinned = 0");
 	if (query.domain !== undefined) {
-		conditions.push("a.address LIKE ? ESCAPE '\\'");
-		params.push(`%@${query.domain.toLowerCase().replace(/[\\%_]/g, (c) => `\\${c}`)}`);
+		conditions.push("substr(a.address, instr(a.address, '@') + 1) = ?");
+		params.push(query.domain.toLowerCase());
 	}
 	if (query.label !== undefined) {
 		conditions.push("a.address IN (SELECT alias_address FROM alias_labels WHERE label_id = ?)");
@@ -139,7 +139,7 @@ function whereClause(query: Omit<AliasQuery, "limit" | "offset" | "sort">): { sq
 	}
 	if (query.search?.trim()) {
 		conditions.push("(a.address LIKE ? ESCAPE '\\' OR COALESCE(a.note, '') LIKE ? ESCAPE '\\' OR COALESCE(a.name, '') LIKE ? ESCAPE '\\')");
-		const like = `%${query.search.trim().toLowerCase().replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
+		const like = likePattern(query.search, "\\");
 		params.push(like, like, like);
 	}
 	return { sql: conditions.length ? `WHERE ${conditions.join(" AND ")}` : "", params };
@@ -471,8 +471,8 @@ export async function createAlias(db: D1Database, settings: Settings, input: Cre
 		// Replies need a Mailflare mailbox; until the alias first receives mail, borrow the one of
 		// another alias on the same domain. The webhook corrects it on the first message.
 		const sibling = await db
-			.prepare("SELECT mailbox_id FROM aliases WHERE address LIKE ? AND mailbox_id != '' ORDER BY updated_at DESC LIMIT 1")
-			.bind(`%@${domain}`)
+			.prepare("SELECT mailbox_id FROM aliases WHERE substr(address, instr(address, '@') + 1) = ? AND mailbox_id != '' ORDER BY updated_at DESC LIMIT 1")
+			.bind(domain)
 			.first<{ mailbox_id: string }>();
 		// Mail to the same address can create it at the same moment; that is a taken name, not a crash.
 		const insert = () =>

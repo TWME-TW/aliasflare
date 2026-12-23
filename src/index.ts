@@ -39,7 +39,7 @@ import { aliasDomainOfReverse, clashingDomain, contactReverseAddress, isOwnAddre
 import { verifyWebhookSignature } from "./crypto";
 import { deleteAliasStatement, restoreAliasStatement, ensureAlias, ensureContact, getAlias, isForwardMode, newId, now, setDestinationStatements, setForwardMode, type AliasRow, type BlocklistRow, type ContactRow } from "./db";
 import { domainRowStatement, getDomainRow, type DomainRow } from "./domain-settings";
-import { parseInlineSend, cleanAttachment, cleanDisplayName, cleanSubjectLine, domainOf, extractEmail, hostnameOf, isPublicHost, MAX_NOTE_LENGTH, normalizeEmail, pageParam } from "./format";
+import { parseInlineSend, cleanAttachment, cleanDisplayName, cleanSubjectLine, domainOf, extractEmail, hostnameOf, isPublicHost, likePattern, MAX_NOTE_LENGTH, normalizeEmail, pageParam } from "./format";
 import { dmarcVerifiedSender, handleDirectInbound, handleInbound, resendMailboxMessage, type InboundEvent } from "./forward";
 import {
 	deleteMailboxMessage,
@@ -826,8 +826,8 @@ app.get("/mailbox", async (c) => {
  * matched on address or name, one entry per address with the alias it last used.
  */
 app.get("/mailbox/recipients", async (c) => {
-	const q = (c.req.query("q") ?? "").trim().toLowerCase().slice(0, 100);
-	const like = `%${q.replace(/[\\%_]/g, (ch) => `\\${ch}`)}%`;
+	const q = (c.req.query("q") ?? "").trim().slice(0, 100);
+	const like = likePattern(q, "\\");
 	const { results } = await c.env.DB.prepare(
 		`SELECT c.email, c.name, c.alias_address,
 		        MAX(COALESCE(c.last_reply_at, 0), COALESCE(c.last_forward_at, 0), COALESCE(c.last_sent_at, 0), c.created_at) AS seen
@@ -851,8 +851,8 @@ app.get("/mailbox/recipients", async (c) => {
 
 /** From suggestions for Compose: every alias (not only the most recent), matched on address, name or note. */
 app.get("/mailbox/senders", async (c) => {
-	const q = (c.req.query("q") ?? "").trim().toLowerCase().slice(0, 100);
-	const like = `%${q.replace(/[\\%_]/g, (ch) => `\\${ch}`)}%`;
+	const q = (c.req.query("q") ?? "").trim().slice(0, 100);
+	const like = likePattern(q, "\\");
 	const { results } = await c.env.DB.prepare(
 		`SELECT address, name, note FROM aliases
 		 WHERE deleted_at IS NULL AND (address LIKE ?1 ESCAPE '\\' OR LOWER(COALESCE(name, '')) LIKE ?1 ESCAPE '\\' OR LOWER(COALESCE(note, '')) LIKE ?1 ESCAPE '\\')
@@ -1132,7 +1132,7 @@ app.get("/", async (c) => {
 	if (query) {
 		const fields = ["address", "COALESCE(note, '')", "COALESCE(name, '')", "COALESCE(destination, '')"];
 		where.push(`(${fields.map((field) => `${field} LIKE ? ESCAPE '!'`).join(" OR ")})`);
-		const like = `%${query.toLowerCase().replace(/[!%_]/g, (char) => `!${char}`)}%`;
+		const like = likePattern(query);
 		params.push(like, like, like, like);
 	}
 	const clause = `WHERE ${where.join(" AND ")}`;

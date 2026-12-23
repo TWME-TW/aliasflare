@@ -14,7 +14,7 @@ import { readTextLimited } from "../streams";
 import type { AppEnv } from "../auth";
 import { signToken, verifyToken } from "../crypto";
 import { ensureContact, newId, now, type BlocklistRow, type ContactRow } from "../db";
-import { cleanDisplayName, DOMAIN_PATTERN, domainOf, extractEmail, hostnameOf, isSenderFormat, pageParam, reverseAddress } from "../format";
+import { cleanDisplayName, DOMAIN_PATTERN, domainOf, extractEmail, hostnameOf, isSenderFormat, likePattern, pageParam, reverseAddress } from "../format";
 import { contactReverseAddress, isOwnAddress, reverseDomainFor } from "../domains";
 import { ownHosts } from "../config";
 import {
@@ -852,7 +852,7 @@ const BLOCKLIST_SORT = new Map([
 ]);
 
 api.get("/v1/blocklist", async (c) => {
-	const search = (c.req.query("filter[search]") ?? "").toLowerCase().slice(0, 200);
+	const search = (c.req.query("filter[search]") ?? "").slice(0, 200);
 	const type = c.req.query("filter[type]");
 	const sort = c.req.query("sort") ?? "-created_at";
 	const column = BLOCKLIST_SORT.get(sort.replace(/^-/, "")) ?? "created_at";
@@ -860,7 +860,7 @@ api.get("/v1/blocklist", async (c) => {
 	const pageNumber = pageParam(c.req.query("page[number]"), 1);
 	const where: string[] = [];
 	const params: unknown[] = [];
-	if (search) where.push("value LIKE ? ESCAPE '!'"), params.push(`%${search.replace(/[!%_]/g, "!$&")}%`);
+	if (search) where.push("value LIKE ? ESCAPE '!'"), params.push(likePattern(search));
 	if (type === "email" || type === "domain") where.push("kind = ?"), params.push(type === "email" ? "address" : "domain");
 	const clause = where.length ? `WHERE ${where.join(" AND ")}` : "";
 	const [list, counted] = await c.env.DB.batch([
