@@ -2719,6 +2719,15 @@ app.post("/aliases/bulk", async (c) => {
 		const ask = await askForPasskey(c, c.get("settings") ?? (await loadSettings(db)), { addresses: [destination] });
 		if (ask) return ask;
 	}
+	if (action === "forget") {
+		// Its published key goes too: made again, the alias would take another one as its first, unasked.
+		const { results } = await db
+			.prepare("SELECT w.alias_address AS address FROM wkd_keys w JOIN aliases a ON a.address = w.alias_address WHERE a.deleted_at IS NOT NULL AND w.alias_address IN (SELECT value FROM json_each(?))")
+			.bind(JSON.stringify(ids))
+			.all<{ address: string }>();
+		const ask = await askBeforeWeaker(c, results.length > 0, results.map((row) => row.address).join(", "));
+		if (ask) return ask;
+	}
 	const timestamp = now();
 	const statement = (sql: string, ...bind: unknown[]) => ids.map((id) => db.prepare(sql).bind(...bind, id));
 	const statements =

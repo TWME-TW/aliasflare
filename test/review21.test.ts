@@ -202,6 +202,21 @@ describe("a session without a recent passkey cannot replace or delete a WKD key"
 		expect(await fingerprint()).toBeNull();
 	});
 
+	it("nor by deleting the alias for good and making it again", async () => {
+		await wkd("/aliases/shop%40a.test/wkd", { key: mine }, true);
+		const before = await fingerprint();
+		expect(await wkd("/aliases/bulk", { action: "delete", ids: "shop@a.test" }, false)).toBe("notice.bulkDone");
+		expect(await wkd("/aliases/bulk", { action: "forget", ids: "shop@a.test" }, false)).toBe("asked");
+		expect(await fingerprint()).toBe(before);
+		expect(await wkd("/aliases/bulk", { action: "forget", ids: "shop@a.test" }, true)).toBe("notice.bulkDone");
+		expect(await fingerprint()).toBeNull();
+		// An alias without a published key goes as before.
+		await ensureAlias(db, "news@a.test", "", { forwardEnabled: true });
+		await wkd("/aliases/bulk", { action: "delete", ids: "news@a.test" }, false);
+		expect(await wkd("/aliases/bulk", { action: "forget", ids: "news@a.test" }, false)).toBe("notice.bulkDone");
+		expect(await db.prepare("SELECT COUNT(*) AS n FROM aliases").first("n")).toBe(0);
+	});
+
 	it("deleting when there is no key does not ask", async () => {
 		expect(await wkd("/aliases/shop%40a.test/wkd/delete", {}, false)).toBe("notice.wkdDeleted");
 	});
