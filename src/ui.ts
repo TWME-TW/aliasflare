@@ -1533,7 +1533,7 @@ ${checkbox("wkdHost", false, t("cf.wkdHost"), t("cf.wkdHostHelp"))}
 </ol>
 </details>
 </section>
-<form method="post" action="/connection" class="sections"${hasOutboundKey || hasApiKey || hasWebhookSecret || hasS3Secret ? html` data-reauth` : html` data-reauth="publicUrl mailflareUrl outboundProvider outboundApiKey smtpHost smtpPort smtpSecurity customUrl customHeaders customBody mailboxS3Endpoint mailboxS3Bucket"`}>
+<form method="post" action="/connection" class="sections"${hasOutboundKey || hasApiKey || hasWebhookSecret || hasS3Secret ? html` data-reauth` : html` data-reauth="publicUrl mailflareUrl outboundProvider outboundApiKey smtpHost smtpPort smtpSecurity mailgunRegion sesRegion customUrl customHeaders customBody mailboxS3Endpoint mailboxS3Bucket"`}>
 ${errorBox(t)}
 <section id="sending">
 <h2>${t("conn.sendingTitle")}</h2>
