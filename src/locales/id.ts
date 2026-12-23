@@ -335,7 +335,7 @@ const dictionary: Dictionary = {
 	"set.appSettings": "Izinkan aplikasi mengubah pengaturan",
 	"set.appSettingsHelp": "Aplikasi SimpleLogin dan addy.io dapat mengubah apa yang ditampilkan layar pengaturan mereka: format alias, domain alias default, format alamat pengirim, alamat penerusan default, daftar blokir, dan aturan. Pengaturan koneksi, API, dan kunci hanya dapat diubah di sini.",
 	"set.appSensitive": "Izinkan aplikasi mengirim email ke tujuan baru",
-	"set.appSensitiveHelp": "Aplikasi juga boleh menambahkan alamat penerusan, menambahkan aturan yang memanggil webhook baru, menambahkan atau mengganti kunci enkripsi, serta mematikan enkripsi. Di sini perubahan tersebut meminta passkey Anda; aplikasi hanya memerlukan kuncinya, jadi siapa pun yang mendapatkan kunci itu dapat membuat email Anda dikirim kepadanya. Biarkan nonaktif kecuali Anda mengelola hal-hal ini di aplikasi.",
+	"set.appSensitiveHelp": "Aplikasi juga boleh menambahkan alamat penerusan, menambahkan aturan yang memanggil webhook baru, menambahkan atau mengganti kunci enkripsi, serta mematikan enkripsi. Di sini perubahan tersebut meminta passkey Anda; aplikasi hanya memerlukan kuncinya, jadi siapa pun yang mendapatkan kunci itu dapat membuat email Anda dikirim kepadanya. Jika Anda tidak mengelola hal-hal ini di aplikasi, Anda dapat menonaktifkannya.",
 	"set.uiLanguage": "Bahasa dasbor",
 	"set.uiLanguageHelp": "Disimpan di browser ini. Sebelum Anda memilih, dasbor mengikuti bahasa browser Anda.",
 	"dash.search": "Cari alias",

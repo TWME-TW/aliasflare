@@ -350,7 +350,7 @@ const dictionary: Dictionary = {
 	"set.appSettings": "Bar manhajoji su canja saituna",
 	"set.appSettingsHelp": "Manhajojin SimpleLogin da addy.io na iya canja abin da shafukan saitunansu ke nunawa: tsarin laƙabi, domain na laƙabi na asali, tsarin adireshin mai aikawa, adireshin tura saƙo na asali, jerin da aka toshe da dokoki. Saitunan haɗi, API da maɓallai a nan kaɗai ake iya canja su.",
 	"set.appSensitive": "Bar manhajoji su aika wasiƙa zuwa sababbin wurare",
-	"set.appSensitiveHelp": "Manhajoji za su iya ƙara adiresoshin turawa, ƙara dokokin da ke kiran sabon webhook, ƙara ko sauya maɓallan ɓoyewa, da kashe ɓoyewa. A nan waɗannan canje-canje suna neman passkey ɗinka; manhaja tana buƙatar maɓallinta kawai, don haka duk wanda ya sami maɓallin zai iya sa a aika masa wasiƙunka. Bar wannan a kashe sai dai idan kana sarrafa waɗannan abubuwa a wata manhaja.",
+	"set.appSensitiveHelp": "Manhajoji za su iya ƙara adiresoshin turawa, ƙara dokokin da ke kiran sabon webhook, ƙara ko sauya maɓallan ɓoyewa, da kashe ɓoyewa. A nan waɗannan canje-canje suna neman passkey ɗinka; manhaja tana buƙatar maɓallinta kawai, don haka duk wanda ya sami maɓallin zai iya sa a aika masa wasiƙunka. Idan ba ka sarrafa waɗannan abubuwa a wata manhaja ba, za ka iya kashe wannan.",
 	"set.uiLanguage": "Harshen dashboard",
 	"set.uiLanguageHelp": "Ana adana shi a wannan browser. Har sai ka zaɓa, dashboard yana bin harshen browser ɗinka.",
 	"dash.search": "Nemo laƙabi",

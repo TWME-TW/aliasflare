@@ -335,7 +335,7 @@ const dictionary: Dictionary = {
 	"set.appSettings": "Apps Einstellungen ändern lassen",
 	"set.appSettingsHelp": "Apps von SimpleLogin und addy.io dürfen ändern, was ihre Einstellungsbildschirme anzeigen: das Alias-Format, die Standard-Alias-Domain, das Format der Absenderadresse, die Standard-Weiterleitungsadresse, die Sperrliste und die Regeln. Verbindungs-, API- und Schlüsseleinstellungen lassen sich nur hier ändern.",
 	"set.appSensitive": "Apps E-Mails an neue Ziele senden lassen",
-	"set.appSensitiveHelp": "Apps dürfen auch Weiterleitungsadressen hinzufügen, Regeln anlegen, die einen neuen Webhook aufrufen, Verschlüsselungsschlüssel hinzufügen oder ersetzen und die Verschlüsselung ausschalten. Hier ist für diese Änderungen Ihr Passkey nötig; eine App braucht nur ihren Schlüssel. Wer ihn in die Hände bekommt, könnte sich Ihre E-Mails schicken lassen. Lassen Sie dies aus, wenn Sie das nicht in einer App verwalten.",
+	"set.appSensitiveHelp": "Apps dürfen auch Weiterleitungsadressen hinzufügen, Regeln anlegen, die einen neuen Webhook aufrufen, Verschlüsselungsschlüssel hinzufügen oder ersetzen und die Verschlüsselung ausschalten. Hier ist für diese Änderungen Ihr Passkey nötig; eine App braucht nur ihren Schlüssel. Wer ihn in die Hände bekommt, könnte sich Ihre E-Mails schicken lassen. Wenn Sie das nicht in einer App verwalten, können Sie dies ausschalten.",
 	"set.uiLanguage": "Sprache des Dashboards",
 	"set.uiLanguageHelp": "Wird in diesem Browser gespeichert. Solange du keine auswählst, folgt das Dashboard der Sprache deines Browsers.",
 	"dash.search": "Aliasse durchsuchen",

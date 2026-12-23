@@ -648,7 +648,7 @@ describe("findings in the changes merged as #75", () => {
 	});
 
 	it("the addy.io API counts a new default recipient's aliases as they are after the change", async () => {
-		await change({ addyApi: true, appSettings: true, appSensitive: true, aliasDomains: ["a.test", "b.test"] });
+		await change({ addyApi: true, appSettings: true, aliasDomains: ["a.test", "b.test"] });
 		const { key } = await createApiKey(db, "app", "apps");
 		const call = async (path: string, init: RequestInit = {}) => ((await (await app.fetch(new Request(`${ORIGIN}/api${path}`, { ...init, headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json", "X-Requested-With": "XMLHttpRequest" } }), env)).json()) as { data: any }).data;
 		await db.prepare("INSERT INTO aliases (address, num_id, uid, forward_mode, forward_enabled, created_at, updated_at) VALUES ('x@b.test', 2, 'u2', 'all', 1, 1, 1)").run();

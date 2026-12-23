@@ -156,7 +156,7 @@ export type Settings = {
 	 * domain, sender format, default mailbox, recipients, domains, rules and the blocklist.
 	 */
 	appSettings: boolean;
-	/** Whether apps may also make the changes the dashboard asks the passkey for (see requireSensitive() in compat/api.ts). */
+	/** Whether apps may also make the changes the dashboard asks the passkey for (see requireSensitive() in compat/api.ts). On, as SimpleLogin's and addy.io's apps have these features. */
 	appSensitive: boolean;
 	/** Built-in mailbox master toggle (on by default so skipped/failed messages are preserved). */
 	mailboxEnabled: boolean;
@@ -241,7 +241,7 @@ export const DEFAULT_SETTINGS: Settings = {
 	aliasDomains: [],
 	randomAliasFormat: "random_words",
 	appSettings: true,
-	appSensitive: false,
+	appSensitive: true,
 	mailboxEnabled: true,
 	storeFailed: true,
 	storeSkippedAliasOff: true,
@@ -381,7 +381,7 @@ export function normalizeSettings(raw: Record<string, unknown>): Settings {
 		aliasDomains,
 		randomAliasFormat: isRandomAliasFormat(raw.randomAliasFormat) ? raw.randomAliasFormat : DEFAULT_SETTINGS.randomAliasFormat,
 		appSettings: typeof raw.appSettings === "boolean" ? raw.appSettings : DEFAULT_SETTINGS.appSettings,
-		appSensitive: raw.appSensitive === true,
+		appSensitive: typeof raw.appSensitive === "boolean" ? raw.appSensitive : DEFAULT_SETTINGS.appSensitive,
 		mailboxEnabled: typeof raw.mailboxEnabled === "boolean" ? raw.mailboxEnabled : DEFAULT_SETTINGS.mailboxEnabled,
 		storeFailed: typeof raw.storeFailed === "boolean" ? raw.storeFailed : DEFAULT_SETTINGS.storeFailed,
 		storeSkippedAliasOff: typeof raw.storeSkippedAliasOff === "boolean" ? raw.storeSkippedAliasOff : DEFAULT_SETTINGS.storeSkippedAliasOff,

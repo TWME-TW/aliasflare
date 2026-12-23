@@ -73,7 +73,7 @@ beforeEach(async () => {
 		SIGNING_SECRET: TEST_SECRET,
 		EMAIL: { send: async (message: unknown) => (sent.push(message), { messageId: `<s${sent.length}@test>` }) },
 	} as unknown as Env;
-	await saveSettings(db, { ...(await loadSettings(db)), addyApi: true, appSensitive: true, aliasDomains: ["a.test", "b.test"], defaultDestination: "me@home.test" });
+	await saveSettings(db, { ...(await loadSettings(db)), addyApi: true, aliasDomains: ["a.test", "b.test"], defaultDestination: "me@home.test" });
 	await db.prepare("INSERT INTO config (key, value) VALUES ('siteOrigin', ?)").bind(ORIGIN).run();
 	({ key } = await createApiKey(db, "addy-app", "apps"));
 });
