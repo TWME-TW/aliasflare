@@ -883,7 +883,7 @@ async function forwardMessage(env: Env, config: AppConfig, input: ForwardInput):
 					: settings.bannerLocation
 				: (rules.bannerLocation ?? settings.bannerLocation);
 		const inlinePgp = !email.html && !email.attachments.length && isInlinePgpArmor(email.text ?? "");
-		const encryptedAlready = (kept !== null && pgp === "encrypted") || inlinePgp;
+		const encryptedAlready = (kept !== null && pgp === "encrypted" && isValidPgpMimeEncrypted(email)) || inlinePgp;
 		// Never prepend a plaintext banner onto an unencrypted inline-PGP message when a recipient requires encryption.
 		const suppressInlineBanner =
 			inlinePgp &&
@@ -902,8 +902,9 @@ async function forwardMessage(env: Env, config: AppConfig, input: ForwardInput):
 						spoofWarning: warnInBanner,
 					}
 				: null;
-		// The owner wants the attachments gone, so do not forward a raw MIME entity untouched.
-		if (rules.removeAttachments && pgp) kept = null;
+		// The owner wants the attachments gone, and they are part of what is signed. An encrypted message is
+		// nothing but its two parts: without them the owner would get an empty one.
+		if (rules.removeAttachments && pgp === "signed") kept = null;
 		// Where the banner cannot go (it is off, or the message is kept as it came), its warning is in the subject.
 		const warnInSubject = spoofed && (settings.spamWarningBehaviour === "both" || settings.spamWarningBehaviour === "subject" || (warnInBanner && (!banner || !!kept)));
 		// A kept body is sent as it came: no banner and no tracker removal can go into it.

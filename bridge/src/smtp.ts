@@ -17,6 +17,8 @@ export type SmtpServerOptions = {
 };
 
 const MAX_MESSAGE_BYTES = 10 * 1024 * 1024;
+/** Lines are held one by one: millions of tiny ones take far more memory than their bytes. */
+const MAX_DATA_LINES = 200_000;
 /** Bytes a client may send without a line break before the session is closed. */
 const MAX_LINE_BYTES = 64 * 1024;
 /** An idle session is closed after this long (RFC 5321 4.5.3.2 suggests 5 minutes per command). */
@@ -92,8 +94,6 @@ export function attachSmtpSession(socket: Duplex, opts: SmtpServerOptions, initi
 			}
 		}
 	};
-
-const MAX_DATA_LINES = 200_000;
 
 	/**
 	 * Accumulates one DATA line as raw bytes (8BITMIME-safe), unstuffing the leading dot. Clients

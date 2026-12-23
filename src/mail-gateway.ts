@@ -8,7 +8,7 @@
 import { Hono, type Context } from "hono";
 import PostalMime from "postal-mime";
 import type { AppEnv } from "./auth";
-import { ensureAlias, newId, now, recordEvent, SMTP_AUTO_SOURCE, type AliasRow } from "./db";
+import { ensureAlias, newId, now, SMTP_AUTO_SOURCE, type AliasRow } from "./db";
 import { base64ToBytes, bytesToBase64 } from "./crypto";
 import { getDomainRow } from "./domain-settings";
 import { cleanAttachment, cleanDisplayName, cleanSubjectLine, domainOf, extractEmail, normalizeEmail, parseMessageIds } from "./format";
@@ -581,21 +581,26 @@ mailGateway.post("/smtp/send", async (c) => {
 	if (inReplyTo) extraHeaders["In-Reply-To"] = inReplyTo;
 	if (references.length) extraHeaders.References = references.join(" ");
 
-	// Reserve per-recipient hourly quota before outbound network I/O so concurrent requests
-	// cannot race past smtpRateLimitPerHour (and update aliases.last_used_at in the same batch).
-	const reserveAt = now();
-	await db.batch([
-		...recipients.map((rcpt) =>
-			db
-				.prepare("INSERT INTO events (id, kind, contact_id, alias_address, status, detail, created_at) VALUES (?, 'smtp_send', NULL, ?, 'ok', ?, ?)")
-				.bind(newId("ev"), alias.address, `${credPrefix}SMTP sent to ${normalizeEmail(rcpt)}`.slice(0, 1000), reserveAt),
-		),
-		db.prepare("UPDATE aliases SET last_used_at = ? WHERE address = ?").bind(reserveAt, alias.address),
-	]);
+	// Take the hourly quota for every recipient before anything goes out. Counting and taking are one
+	// statement, so messages sent at the same moment cannot pass the limit together.
+	const sends = recipients.map((rcpt) => ({ id: newId("ev"), detail: `${credPrefix}SMTP sent to ${normalizeEmail(rcpt)}`.slice(0, 1000) }));
+	const reserved = await db
+		.prepare(
+			`INSERT INTO events (id, kind, contact_id, alias_address, status, detail, created_at)
+			 SELECT json_extract(send.value, '$.id'), 'smtp_send', NULL, ?1, 'ok', json_extract(send.value, '$.detail'), ?2
+			 FROM json_each(?3) AS send, (
+				SELECT COUNT(*) AS total, COALESCE(SUM(substr(detail, 1, ?5) = ?6), 0) AS by_cred FROM events WHERE kind = 'smtp_send' AND created_at > ?4
+			 ) AS used
+			 WHERE used.by_cred + ?7 <= ?8 AND used.total + ?7 <= ?9`,
+		)
+		.bind(alias.address, now(), JSON.stringify(sends), hourAgo, credPrefix.length, credPrefix, sends.length, settings.smtpRateLimitPerHour, globalLimit)
+		.run();
+	if (!reserved.meta.changes) return c.json({ error: "Hourly SMTP rate limit exceeded" }, 429);
 
 	const sentIds: string[] = [];
 	const notSent: string[] = [];
-	for (const to of recipients) {
+	const failures: D1PreparedStatement[] = [];
+	for (const [index, to] of recipients.entries()) {
 		const cleanTo = normalizeEmail(to);
 		try {
 			if (viaMailflare) {
@@ -632,10 +637,14 @@ mailGateway.post("/smtp/send", async (c) => {
 				sentIds.push(res.messageId || newId("smtp"));
 			}
 		} catch (error) {
-			notSent.push(`${cleanTo}: ${sanitizeHeaderValue(error instanceof Error ? error.message : String(error))}`.slice(0, 300));
+			const problem = `${cleanTo}: ${sanitizeHeaderValue(error instanceof Error ? error.message : String(error))}`.slice(0, 300);
+			notSent.push(problem);
+			// It still counts toward the quota, but Activity must not call it sent.
+			failures.push(db.prepare("UPDATE events SET status = 'failed', detail = ? WHERE id = ?").bind(`${credPrefix}SMTP not sent to ${problem}`, sends[index]!.id));
 		}
 	}
 	if (notSent.length) {
+		await db.batch(failures).catch(() => undefined);
 		const detail = notSent.join("; ").slice(0, 1000);
 		if (settings.mailboxEnabled && settings.storeFailed) {
 			await storeMailboxMessage(c.env, config, settings, {
@@ -652,10 +661,10 @@ mailGateway.post("/smtp/send", async (c) => {
 			}).catch(() => undefined);
 		}
 		// SMTP has no partial success after DATA: with nothing sent the client may try again, but
-		// once a copy went out a retry would send it twice, so the rest is recorded in Failed.
+		// once a copy went out a retry would send it twice, so the rest is only recorded.
 		if (!sentIds.length) return c.json({ error: `Failed to send: ${sanitizeHeaderValue(detail).slice(0, 200)}` }, 502);
-		await recordEvent(db, { kind: "send", aliasAddress: alias.address, status: "failed", detail: `SMTP not sent to ${detail}` }).catch(() => undefined);
 	}
+	await db.prepare("UPDATE aliases SET last_used_at = ? WHERE address = ?").bind(now(), alias.address).run().catch(() => undefined);
 
 	if (settings.mailboxEnabled && settings.storeSentCopy) {
 		await storeMailboxMessage(c.env, config, settings, {

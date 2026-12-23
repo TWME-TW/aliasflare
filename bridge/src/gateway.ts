@@ -53,7 +53,8 @@ export type Pop3MessageSummary = {
 	createdAt: number;
 };
 
-const MAX_GATEWAY_JSON_BYTES = 4 * 1024 * 1024;
+/** A folder listing of 1000 messages with long subjects and previews takes a few MB. */
+const MAX_GATEWAY_JSON_BYTES = 16 * 1024 * 1024;
 const MAX_GATEWAY_RAW_BYTES = 26 * 1024 * 1024;
 
 export function cleanProtocolText(value: string, maxLen = 512): string {
@@ -214,7 +215,7 @@ export class MailGatewayClient {
 
 	async imapAppend(creds: GatewayCredentials, folder: string, raw: Buffer, flags: string[] = []): Promise<{ id: string; uid: number }> {
 		const safeFlags = flags
-			.map((f) => f.replace(/[\r\n\0\s]+/g, ""))
+			.map((f) => f.replace(/[^\x21-\x7e]+/g, ""))
 			.filter(Boolean)
 			.slice(0, 32);
 		return this.requestJson(creds, `/imap/folders/${encodeURIComponent(folder)}/append`, {

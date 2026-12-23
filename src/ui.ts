@@ -2447,6 +2447,6 @@ ${stepper}
 ${noticeBox(notice)}
 ${step === 1 ? step1Body : step === 2 ? step2Body : step3Body}
 </main>`,
-		{ t, nav: true, current: "/onboarding", path: `/onboarding?step=${step}` },
+		{ t, nav: true, script: true, current: "/onboarding", path: `/onboarding?step=${step}` },
 	);
 }

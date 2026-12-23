@@ -553,11 +553,12 @@ export async function handleReverseAliasMail(message: ForwardableEmailMessage, e
 	const rawReferences = parseMessageIds(email.references);
 	// Map newest references before dropping own-site/reverse-domain IDs so surviving earlier IDs are never evicted by the 80-item lookup cap.
 	const refLookupBudget = Math.max(0, 80 - rawInReplyTo.length);
-	const parentIds = [...rawInReplyTo, ...(refLookupBudget > 0 ? rawReferences.slice(-refLookupBudget) : [])];
+	const recentReferences = refLookupBudget > 0 ? rawReferences.slice(-refLookupBudget) : [];
+	const parentIds = [...rawInReplyTo, ...recentReferences];
 	const toOriginal = await mapForwardedToOriginal(db, contact.alias_address, parentIds);
 	const allAliasDomains = [...settings.aliasDomains, aliasDomain];
 	const inReplyTo = threadIds(rawInReplyTo, toOriginal, ownerAddresses, reverseDomain, { aliasDomains: allAliasDomains, scrub: scrubText })[0];
-	const references = threadIds(rawReferences, toOriginal, ownerAddresses, reverseDomain, { aliasDomains: allAliasDomains, scrub: scrubText }).slice(-MAX_REFERENCES);
+	const references = threadIds(recentReferences, toOriginal, ownerAddresses, reverseDomain, { aliasDomains: allAliasDomains, scrub: scrubText }).slice(-MAX_REFERENCES);
 
 	const ownSites = new Set(ownerAddresses.map((owner) => siteOf(domainOf(owner))).filter(Boolean));
 	const scrubBudget = { remaining: MAX_NESTED_EML_PARSES };

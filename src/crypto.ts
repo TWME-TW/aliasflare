@@ -36,13 +36,12 @@ export function bytesToBase64(bytes: Uint8Array): string {
 	return btoa(binary);
 }
 
-const STRICT_BASE64 = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
-
 /** Decodes strict Base64 (ignoring ASCII whitespace) into a Uint8Array, or null if malformed. */
 export function base64ToBytes(b64: string): Uint8Array | null {
 	const cleaned = b64.replace(/\s+/g, "");
 	if (!cleaned) return new Uint8Array(0);
-	if (!STRICT_BASE64.test(cleaned)) return null;
+	// One look for a wrong character: a pattern repeated over a message of some MB overflows the regex stack.
+	if (cleaned.length % 4 || /[^A-Za-z0-9+/]/.test(cleaned.replace(/={1,2}$/, ""))) return null;
 	if (typeof Buffer !== "undefined") {
 		const buf = Buffer.from(cleaned, "base64");
 		return new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);

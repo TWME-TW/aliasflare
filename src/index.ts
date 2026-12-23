@@ -208,7 +208,7 @@ app.use("*", async (c, next) => {
 	if (c.req.method === "OPTIONS" && (c.req.path === "/api" || c.req.path.startsWith("/api/")) && !reqHost.startsWith(`${WKD_SUBDOMAIN}.`)) {
 		c.header("Access-Control-Allow-Origin", "*");
 		c.header("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS");
-		c.header("Access-Control-Allow-Headers", "Authorization, Authentication, Content-Type, X-Requested-With");
+		c.header("Access-Control-Allow-Headers", "Authentication, Authorization, Content-Type, Accept, X-Requested-With");
 		c.header("Access-Control-Max-Age", "86400");
 		c.header("Cache-Control", "no-store");
 		return c.body(null, 204);
@@ -857,13 +857,13 @@ app.get("/mailbox/recipients", async (c) => {
 	return c.json({ recipients });
 });
 
-/** From suggestions for Compose: every alias (not only the most recent), matched on address, name or note. */
+/** From suggestions for Compose: every alias that is on (not only the most recent), matched on address, name or note. */
 app.get("/mailbox/senders", async (c) => {
 	const q = (c.req.query("q") ?? "").trim().slice(0, 100);
 	const like = likePattern(q, "\\");
 	const { results } = await c.env.DB.prepare(
 		`SELECT address, name, note FROM aliases
-		 WHERE deleted_at IS NULL AND (address LIKE ?1 ESCAPE '\\' OR LOWER(COALESCE(name, '')) LIKE ?1 ESCAPE '\\' OR LOWER(COALESCE(note, '')) LIKE ?1 ESCAPE '\\')
+		 WHERE deleted_at IS NULL AND forward_mode != 'none' AND (address LIKE ?1 ESCAPE '\\' OR LOWER(COALESCE(name, '')) LIKE ?1 ESCAPE '\\' OR LOWER(COALESCE(note, '')) LIKE ?1 ESCAPE '\\')
 		 ORDER BY created_at DESC LIMIT 20`,
 	)
 		.bind(like)
@@ -873,7 +873,7 @@ app.get("/mailbox/senders", async (c) => {
 });
 
 app.get("/mailbox/compose", async (c) => {
-	const { results } = await c.env.DB.prepare("SELECT address FROM aliases WHERE deleted_at IS NULL ORDER BY created_at DESC LIMIT 200").all<{ address: string }>();
+	const { results } = await c.env.DB.prepare("SELECT address FROM aliases WHERE deleted_at IS NULL AND forward_mode != 'none' ORDER BY created_at DESC LIMIT 200").all<{ address: string }>();
 	const aliases = results.map((r) => r.address);
 	return c.html(
 		mailboxComposePage(c.get("t"), {

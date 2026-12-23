@@ -117,14 +117,14 @@ function parseUris(value: string): string[] {
 	return (value.match(/<[^<>]+>/g) ?? []).map((uri) => uri.slice(1, -1).trim());
 }
 
-/** Second-level labels under a country code that are public suffixes (co.uk, gouv.fr, com.au, me.uk). */
+/** Second-level labels under a country code that are public suffixes (co.uk, gouv.fr, com.au). Only ones that are no site's own name anywhere: web.de and in.gr are. */
 const COUNTRY_SECOND_LEVELS = new Set(
-	"ac asso biz co com edu go gob gouv gov govt in info ltd me mil my ne net nhs nom on or org plc police pp priv qc sch waw web".split(" "),
+	"ac asso co com edu go gob gouv gov govt info ltd mil ne net nhs nom or org plc police priv sch".split(" "),
 );
 
 /** Suffixes under which every subdomain belongs to someone else. */
 const SHARED_SUFFIXES = new Set(
-	"github.io gitlab.io pages.dev workers.dev r2.dev netlify.app vercel.app herokuapp.com web.app firebaseapp.com azurewebsites.net cloudfront.net amazonaws.com appspot.com run.app fly.dev onrender.com blogspot.com wordpress.com substack.com eu.org uk.com us.com de.com duckdns.org ddns.net no-ip.org".split(" "),
+	"github.io gitlab.io pages.dev workers.dev r2.dev netlify.app vercel.app herokuapp.com web.app firebaseapp.com azurewebsites.net cloudfront.net amazonaws.com appspot.com run.app fly.dev onrender.com blogspot.com wordpress.com substack.com eu.org uk.com us.com de.com duckdns.org ddns.net no-ip.org me.uk on.ca qc.ca waw.pl pp.ua biz.ua in.ua in.th in.rs my.id web.id biz.id web.tr biz.tr web.za web.ve".split(" "),
 );
 
 /**

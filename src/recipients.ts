@@ -227,7 +227,7 @@ export async function updateRecipient(db: D1Database, settings: Settings, id: st
 		description = input.description === null ? null : input.description.trim().slice(0, MAX_NOTE_LENGTH) || null;
 		await db.prepare("UPDATE recipients SET description = ?, updated_at = ? WHERE email = ?").bind(description, ts, match.email).run();
 	}
-	return { ...match, description, updatedAt: ts };
+	return { ...match, description: description ?? (match.isDefault ? "Default" : null), updatedAt: ts };
 }
 
 export async function deleteRecipient(db: D1Database, settings: Settings, id: string): Promise<void> {

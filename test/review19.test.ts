@@ -1,10 +1,12 @@
 import { Duplex, PassThrough } from "node:stream";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { GatewayError, MailGatewayClient } from "../bridge/src/gateway";
-import { attachImapSession } from "../bridge/src/imap";
+import { attachImapSession, matchSequenceSet } from "../bridge/src/imap";
 import { attachPop3Session } from "../bridge/src/pop3";
 import { attachSmtpSession } from "../bridge/src/smtp";
 import { ruleNeedsPasskey, type RuleProposal } from "../src/ai/rules";
+import { needsPasskey, propose } from "../src/ai/tools";
+import { base64ToBytes, bytesToBase64 } from "../src/crypto";
 import { SETTING_SPECS } from "../src/ai/settings-spec";
 import { createApiKey } from "../src/apikeys";
 import { ConfigError, loadConfig, ownHosts, redirectsStoredKey, saveConfig } from "../src/config";
@@ -23,7 +25,7 @@ import { createRule, evaluateRules, listRules, type RuleInput } from "../src/rul
 import { DEFAULT_SETTINGS, loadSettings, saveSettings } from "../src/settings";
 import { DEFAULT_S3_OPTIONS, signS3Request, testS3Connection, validS3Target } from "../src/storage";
 import { transformForward } from "../src/transform";
-import { sameSenderSite } from "../src/unsubscribe";
+import { sameSenderSite, siteOf } from "../src/unsubscribe";
 import { testDb } from "./helpers/d1";
 import { signIn, TEST_SECRET } from "./helpers/session";
 
@@ -539,7 +541,7 @@ describe("Bridge protocol injection, IMAP literal cutoff/SELECT reset, and raw b
 
 		const s1 = createPair();
 		attachImapSession(s1.server, { gateway: gw, allowPlaintextAuth: true }, false);
-		s1.send("bad/tag CAPABILITY\r\n");
+		s1.send("bad(tag CAPABILITY\r\n");
 		await settle();
 		expect(s1.output()).toContain("* BAD Invalid command tag");
 
@@ -641,5 +643,121 @@ describe("transform, unsubscribe, linear-regex, and CSV import hardening", () =>
 		expect(aliases[0]?.email).toBe("=plus@a.test");
 		const wide = parseCsv(`${Array.from({ length: 200 }, (_, i) => `c${i}`).join(",")}\n`);
 		expect(wide[0]?.length).toBeLessThanOrEqual(128);
+	});
+});
+
+describe("follow-up of the review", () => {
+	const rule = (name: string, actions: RuleInput["actions"], more: Partial<RuleInput> = {}): RuleInput => ({
+		name, operator: "AND", conditions: [{ type: "subject", match: "contains", values: ["x"] }], actions, forwards: true, replies: false, sends: false, active: true, ...more,
+	});
+
+	it("decodes Base64 of whole messages, and nothing that is not Base64", () => {
+		const bytes = new Uint8Array(12 * 1024 * 1024 + 1).fill(7);
+		expect(base64ToBytes(bytesToBase64(bytes))?.byteLength).toBe(bytes.byteLength);
+		for (const good of ["", "QQ==", "QUI=", "QU\r\nJD"]) expect(base64ToBytes(good), good).not.toBeNull();
+		for (const bad of ["Q", "QQ=", "====", "A===", "QQ==QQ==", "QU*D", "QU-D"]) expect(base64ToBytes(bad), bad).toBeNull();
+	});
+
+	it("matches every message of a long IMAP sequence set, and takes any tag the RFC allows", async () => {
+		const items = Array.from({ length: 1000 }, (_, i) => ({ seq: i + 1, uid: 2 * i + 5 }));
+		const wanted = items.filter((item) => item.seq % 2);
+		expect(matchSequenceSet(wanted.map((item) => item.uid).join(","), items, true)).toEqual(wanted);
+		const pair = createPair();
+		attachImapSession(pair.server, { gateway: {} as MailGatewayClient, allowPlaintextAuth: true }, false);
+		pair.send("A/1:x CAPABILITY\r\n");
+		await settle();
+		expect(pair.output()).toContain("A/1:x OK CAPABILITY completed");
+	});
+
+	it("leaves flags out of the APPEND header that cannot be in one", async () => {
+		let flags: string | null = "";
+		const client = new MailGatewayClient("https://alias.test", (async (_url: unknown, init?: RequestInit) => {
+			flags = new Headers(init?.headers).get("X-Mail-Flags");
+			return Response.json({ id: "m1", uid: 7 });
+		}) as unknown as typeof fetch);
+		await client.imapAppend({ username: "u", password: "p" }, "Sent", Buffer.from("x"), ["\\Seen", "標籤", "\u0001"]);
+		expect(flags).toBe("\\Seen");
+	});
+
+	it("keeps sites with a short name whole: their mail servers belong to them", () => {
+		expect([siteOf("mout.web.de"), siteOf("mail.in.gr"), siteOf("mx.on.nl")]).toEqual(["web.de", "in.gr", "on.nl"]);
+		expect([siteOf("a.b.web.id"), siteOf("a.b.on.ca")]).toEqual(["b.web.id", "b.on.ca"]);
+	});
+
+	it("asks for the passkey when a quarantine rule moves below a webhook it held back", async () => {
+		await createRule(db, rule("Hold", [{ type: "quarantine", value: "true" }]));
+		await createRule(db, rule("Tell", [{ type: "webhook", value: "https://hooks.example.com/x" }]));
+		const id = (await listRules(db)).find((item) => item.name === "Hold")!.id;
+		const moved = await propose(db, await loadSettings(db), "change_rule", { id, position: 2 });
+		if (!("proposal" in moved)) throw new Error(JSON.stringify(moved));
+		expect(needsPasskey(moved.proposal)).toBe(true);
+	});
+
+	it("asks for the passkey when a block rule for replies only quarantines from now on", async () => {
+		await createRule(db, rule("Hold", [{ type: "block", value: "true" }], { replies: true, sends: true }));
+		await createRule(db, rule("Tell", [{ type: "webhook", value: "https://hooks.example.com/x" }]));
+		const id = (await listRules(db)).find((item) => item.name === "Hold")!.id;
+		const changed = await propose(db, await loadSettings(db), "change_rule", { id, actions: [{ type: "quarantine" }] });
+		if (!("proposal" in changed)) throw new Error(JSON.stringify(changed));
+		expect(needsPasskey(changed.proposal)).toBe(true);
+	});
+
+	it("loads the passkey script on the setup page, whose form asks for it", async () => {
+		const page = await app.fetch(new Request(`${ORIGIN}/onboarding?step=1`, { headers: { cookie: await signIn(db) } }), { ...env, CLOUDFLARE_API_TOKEN: "t".repeat(40) } as Env);
+		const html = await page.text();
+		expect(html).toMatch(/action="\/onboarding\/domains"[^>]* data-reauth/);
+		expect(html).toContain("/assets/passkey.js");
+	});
+
+	it("does not offer an alias that is off as a sender", async () => {
+		await ensureAlias(db, "on@a.test", "", { forwardEnabled: true });
+		await ensureAlias(db, "off@a.test", "", { forwardEnabled: false });
+		const get = async (path: string) => (await app.fetch(new Request(`${ORIGIN}${path}`, { headers: { cookie: await signIn(db) } }), env)).text();
+		for (const path of ["/mailbox/senders?q=a.test", "/mailbox/compose"]) {
+			const body = await get(path);
+			expect(body, path).toContain("on@a.test");
+			expect(body, path).not.toContain("off@a.test");
+		}
+	});
+
+	describe("SMTP quota", () => {
+		const send = async (basic: string, rcptTo: string[], EMAIL: unknown) =>
+			app.fetch(
+				new Request(`${ORIGIN}/mail-api/v1/smtp/send`, {
+					method: "POST",
+					headers: { Authorization: basic, "Content-Type": "application/json" },
+					body: JSON.stringify({ mailFrom: "send@a.test", rcptTo, raw: btoa("From: send@a.test\r\nSubject: hi\r\n\r\nbody\r\n") }),
+				}),
+				{ ...env, EMAIL } as unknown as Env,
+			);
+		const login = async (limit: number) => {
+			await saveSettings(db, { ...DEFAULT_SETTINGS, aliasDomains: ["a.test"], defaultDestination: "owner@dest.test", smtpEnabled: true, smtpRateLimitPerHour: limit });
+			await ensureAlias(db, "send@a.test", "", { forwardEnabled: true });
+			const { row, password } = await createMailPassword(db, { name: "client", username: "user" });
+			return `Basic ${btoa(`${row.username}:${password}`)}`;
+		};
+
+		it("holds for messages sent at the same moment", async () => {
+			const basic = await login(3);
+			const out = vi.fn().mockResolvedValue({ messageId: "mid" });
+			const answers = await Promise.all(Array.from({ length: 8 }, (_, i) => send(basic, [`r${i}@remote.test`], { send: out })));
+			expect(answers.filter((answer) => answer.status === 200)).toHaveLength(3);
+			expect(answers.filter((answer) => answer.status === 429)).toHaveLength(5);
+			expect(out).toHaveBeenCalledTimes(3);
+		});
+
+		it("counts a send that failed, without calling it sent", async () => {
+			const basic = await login(10);
+			const out = vi.fn(async (message: { to: unknown }) => {
+				if (JSON.stringify(message.to).includes("bad@")) throw new Error("refused\r\nby server");
+				return { messageId: "mid" };
+			});
+			expect((await send(basic, ["ok@remote.test", "bad@remote.test"], { send: out })).status).toBe(200);
+			expect((await send(basic, ["bad@remote.test"], { send: out })).status).toBe(502);
+			const { results } = await db.prepare("SELECT status, detail FROM events WHERE kind IN ('smtp_send', 'send') ORDER BY rowid").all<{ status: string; detail: string }>();
+			expect(results.map((row) => row.status)).toEqual(["ok", "failed", "failed"]);
+			expect(results[0]!.detail).toContain("SMTP sent to ok@remote.test");
+			expect(results[1]!.detail).toContain("SMTP not sent to bad@remote.test: refused by server");
+		});
 	});
 });

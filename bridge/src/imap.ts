@@ -64,16 +64,16 @@ function buildEnvelope(msg: ImapMessageSummary): string {
 	return `(${dateStr} ${subject} ${from} ${from} ${from} ${to} NIL NIL NIL ${msgId})`;
 }
 
-const MAX_SEQUENCE_RANGES = 256;
 const MAX_DISCARD_LITERAL_BYTES = 100 * 1024 * 1024;
-const IMAP_TAG_PATTERN = /^[A-Za-z0-9._+-]{1,64}$/;
+/** RFC 3501 section 9: any printable ASCII except ( ) { % * " \ + */
+const IMAP_TAG_PATTERN = /^[^\x00-\x20\x7f-\uffff(){%*"\\+]{1,64}$/;
 const HEADER_FIELD_PATTERN = /^[A-Za-z0-9-]+$/;
 
 /** Parses an IMAP sequence set like "1,3:5,10:*" against available sequence numbers or UIDs. */
 export function matchSequenceSet<T extends { seq: number; uid: number }>(setStr: string, items: T[], isUid: boolean): T[] {
 	if (!items.length) return [];
 	const maxVal = isUid ? items[items.length - 1]!.uid : items.length;
-	const ranges = setStr.split(",").map((part) => part.trim()).filter(Boolean).slice(0, MAX_SEQUENCE_RANGES);
+	const ranges = setStr.split(",").map((part) => part.trim()).filter(Boolean);
 	const intervals: [number, number][] = [];
 	for (const range of ranges) {
 		const [rawStart, rawEnd] = range.split(":");
