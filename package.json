@@ -17,15 +17,15 @@
 		"deploy:local": "wrangler d1 migrations apply DB --remote -c wrangler.local.jsonc && wrangler deploy -c wrangler.local.jsonc"
 	},
 	"dependencies": {
-		"@simplewebauthn/server": "^14.2.0",
-		"hono": "^5.0.2",
+		"@simplewebauthn/server": "^14.2.1",
+		"hono": "^5.0.3",
 		"openpgp": "^6.3.3",
 		"postal-mime": "^4.2.1"
 	},
 	"devDependencies": {
 		"@types/node": "^26.6.12",
-		"typescript": "^7.0.2",
+		"typescript": "^7.1.2",
 		"vitest": "^5.1.2",
-		"wrangler": "^4.173.1"
+		"wrangler": "^4.176.0"
 	}
 }
