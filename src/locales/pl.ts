@@ -335,7 +335,7 @@ const dictionary: Dictionary = {
 	"set.appSettings": "Pozwól aplikacjom zmieniać ustawienia",
 	"set.appSettingsHelp": "Aplikacje SimpleLogin i addy.io mogą zmieniać to, co pokazują ich ekrany ustawień: format aliasów, domyślną domenę aliasów, format adresu nadawcy, domyślny adres przekazywania, listę blokad i reguły. Ustawienia połączenia, API i kluczy można zmieniać tylko tutaj.",
 	"set.appSensitive": "Pozwól aplikacjom wysyłać pocztę w nowe miejsca",
-	"set.appSensitiveHelp": "Aplikacje mogą też dodawać adresy przekazywania, dodawać reguły wywołujące nowy webhook, dodawać lub zastępować klucze szyfrowania oraz wyłączać szyfrowanie. Tutaj te zmiany wymagają klucza dostępu; aplikacji wystarczy jej klucz, więc każdy, kto go zdobędzie, mógłby skierować Twoją pocztę do siebie. Pozostaw wyłączone, chyba że zarządzasz tym w aplikacji.",
+	"set.appSensitiveHelp": "Aplikacje mogą też dodawać adresy przekazywania, dodawać reguły wywołujące nowy webhook, dodawać lub zastępować klucze szyfrowania oraz wyłączać szyfrowanie. Tutaj te zmiany wymagają klucza dostępu; aplikacji wystarczy jej klucz, więc każdy, kto go zdobędzie, mógłby skierować Twoją pocztę do siebie. Jeśli nie zarządzasz tym w aplikacji, możesz to wyłączyć.",
 	"set.uiLanguage": "Język panelu",
 	"set.uiLanguageHelp": "Zapisany w tej przeglądarce. Dopóki go nie wybierzesz, panel używa języka Twojej przeglądarki.",
 	"dash.search": "Szukaj aliasów",

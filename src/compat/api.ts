@@ -538,7 +538,7 @@ function requireAppSettings(c: C): void {
 
 /**
  * For a change the dashboard asks the passkey for: mail, or word of it, could reach someone new or go out
- * unencrypted, and would go on doing so after a leaked app key is deleted. Off unless the owner allows it.
+ * unencrypted, and would go on doing so after a leaked app key is deleted. The owner can turn it off for apps.
  */
 function requireSensitive(c: C, sensitive: boolean): void {
 	if (sensitive && !c.get("settings").appSensitive) {

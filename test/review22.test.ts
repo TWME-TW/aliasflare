@@ -59,9 +59,12 @@ const hook = (url: string) => [{ type: "webhook" as const, value: url }];
 const encryption = (value: string) => [{ type: "encryption" as const, value }];
 const publicKey = async () => (await generateKey({ userIDs: [{ email: "me@home.test" }], format: "armored" })).publicKey;
 
-describe("an app key, unless the owner allows it", () => {
+describe("an app key, when the owner has turned this off", () => {
 	let key: string;
 	beforeEach(async () => {
+		// On until then: SimpleLogin's and addy.io's apps have these features.
+		expect((await loadSettings(db)).appSensitive).toBe(true);
+		await change({ appSensitive: false });
 		({ key } = await createApiKey(db, "app", "apps"));
 	});
 	async function call(path: string, method = "GET", body?: unknown) {
@@ -141,6 +144,7 @@ describe("a session without a recent passkey", () => {
 	}
 
 	it("cannot allow apps to make those changes", async () => {
+		await change({ appSensitive: false });
 		const form = { aliasDomains: "a.test", defaultDestination: "me@home.test", appSensitive: "1" };
 		expect(await post("/settings", form, false)).toBe("asked");
 		expect((await loadSettings(db)).appSensitive).toBe(false);
