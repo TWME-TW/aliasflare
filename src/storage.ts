@@ -53,6 +53,10 @@ export function normalizeS3Prefix(prefix: string): string {
 	return cleaned.endsWith("/") ? cleaned : `${cleaned}/`;
 }
 
+export function normalizeS3Bucket(bucket: string): string {
+	return bucket.replace(/[^a-zA-Z0-9._-]/g, "").slice(0, 128);
+}
+
 /** Validates an S3 endpoint URL (public https, optional port for self-hosted MinIO/Garage, never own hosts). */
 export function validS3Endpoint(value: string, blockedHosts: string[] = []): string | null {
 	let trimmed = value.trim();

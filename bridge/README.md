@@ -31,6 +31,8 @@ docker compose up -d
 | `TLS_CERT_FILE` | *(empty)* | Path to PEM full-chain certificate |
 | `TLS_KEY_FILE` | *(empty)* | Path to PEM private key |
 | `ALLOW_PLAINTEXT_AUTH` | `false` | Allow plaintext auth without TLS (**only** use on `127.0.0.1` or an encrypted VPN/Tailscale tunnel) |
+| `ALLOW_INSECURE_ALIASFLARE_URL` | `false` | Allow an `http://` `ALIASFLARE_URL` that is not localhost (app passwords then travel unencrypted; only for a private network you trust) |
+| `MAX_CONNECTIONS` | `200` | Most open connections per listener |
 | `IMAP_PORT` / `IMAPS_PORT` | `143` / `993` | IMAP / IMAPS ports |
 | `POP3_PORT` / `POP3S_PORT` | `110` / `995` | POP3 / POP3S ports |
 | `SMTP_PORT` / `SMTPS_PORT` | `587` / `465` | SMTP / SMTPS ports |

@@ -22,6 +22,9 @@ export type ImapServerOptions = {
 
 const MAX_IMAP_BUFFER_BYTES = 10 * 1024 * 1024 + 64 * 1024;
 const MAX_PENDING_IMAP_COMMANDS = 128;
+/** How long a connection may be silent before it logs in, and after (RFC 3501 5.4: at least 30 minutes; IDLE clients re-issue within 29). */
+const PREAUTH_TIMEOUT_MS = 2 * 60_000;
+const AUTHENTICATED_TIMEOUT_MS = 31 * 60_000;
 
 function quoteImap(value: string): string {
 	return `"${value.replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/[\r\n\0]/g, " ")}"`;
@@ -189,12 +192,24 @@ export function attachImapSession(socket: Duplex, opts: ImapServerOptions, initi
 	let generation = 0;
 	// Set while a line that announced a literal waits for its handler.
 	let awaitingLiteral = false;
+	// What is left to throw away of a command that was refused with its LITERAL+ literal already on
+	// the way: the literal's bytes, then the rest of the command's line.
+	let discardBytes = 0;
+	let discardLine = false;
+	// Set when the bridge cuts the connection: nothing still queued runs.
+	let closing = false;
 	const idlePollMs = Math.max(15_000, opts.idlePollMs ?? 60_000);
-	// RFC 3501 5.4: an autologout timer of at least 30 minutes (IDLE clients re-issue within 29).
-	if (socket instanceof net.Socket) socket.setTimeout(31 * 60_000, () => socket.destroy());
+	if (socket instanceof net.Socket) socket.setTimeout(PREAUTH_TIMEOUT_MS, () => socket.destroy());
 
 	const write = (text: string | Buffer) => {
 		if (!activeSocket.destroyed && activeSocket.writable) activeSocket.write(text);
+	};
+
+	const cutOff = (reason: string) => {
+		closing = true;
+		buffer = Buffer.alloc(0);
+		write(`* BYE ${reason}\r\n`);
+		activeSocket.destroy();
 	};
 
 	const stopIdle = () => {
@@ -624,6 +639,7 @@ export function attachImapSession(socket: Duplex, opts: ImapServerOptions, initi
 			return;
 		}
 		creds = candidate;
+		if (socket instanceof net.Socket) socket.setTimeout(AUTHENTICATED_TIMEOUT_MS);
 		write(`${tag} OK [CAPABILITY ${capabilities()}] LOGIN completed\r\n`);
 	};
 
@@ -640,7 +656,13 @@ export function attachImapSession(socket: Duplex, opts: ImapServerOptions, initi
 	};
 
 	const pump = () => {
-		while (buffer.length > 0 && !awaitingLiteral) {
+		while (buffer.length > 0 && !awaitingLiteral && !closing) {
+			if (discardBytes > 0) {
+				const take = Math.min(discardBytes, buffer.length);
+				buffer = buffer.subarray(take);
+				discardBytes -= take;
+				continue;
+			}
 			if (pendingAppend) {
 				const take = Math.min(pendingAppend.remaining, buffer.length);
 				pendingAppend.chunks.push(buffer.subarray(0, take));
@@ -670,13 +692,17 @@ export function attachImapSession(socket: Duplex, opts: ImapServerOptions, initi
 			}
 			const nl = buffer.indexOf(10);
 			if (nl < 0) break;
-			if (pendingCommands >= MAX_PENDING_IMAP_COMMANDS) {
-				write("* BYE Too many queued commands\r\n");
-				activeSocket.destroy();
-				return;
-			}
+			if (pendingCommands >= MAX_PENDING_IMAP_COMMANDS) return cutOff("Too many queued commands");
 			const line = buffer.subarray(0, nl).toString("utf8").replace(/\r$/, "");
 			buffer = buffer.subarray(nl + 1);
+			// A LITERAL+ literal ({N+}) follows at once, without waiting for "+ Ready".
+			const sentLiteral = line.match(/\{(\d+)\+\}$/);
+			if (discardLine) {
+				// The refused command can go on with another literal (LOGIN {4+} … {8+} …).
+				if (sentLiteral) discardBytes = Number(sentLiteral[1]);
+				else discardLine = false;
+				continue;
+			}
 			const gen = generation;
 			// A line announcing a literal ({N}, or LITERAL+ {N+}) is handled before more bytes are read
 			// as lines: its handler decides whether those bytes are the literal.
@@ -684,27 +710,27 @@ export function attachImapSession(socket: Duplex, opts: ImapServerOptions, initi
 			if (literalAhead) awaitingLiteral = true;
 			pendingCommands += 1;
 			processing = processing
-				.then(() => (gen === generation ? handleLine(line) : undefined))
+				.then(() => (gen === generation && !closing ? handleLine(line) : undefined))
 				.catch(() => undefined)
 				.then(() => {
 					pendingCommands = Math.max(0, pendingCommands - 1);
 					if (!literalAhead) return;
 					awaitingLiteral = false;
+					// The command did not take its literal (too large, not logged in, …), but the client has
+					// already sent it. Those bytes, often a whole message someone else wrote, must never be
+					// read as commands (RFC 7888 section 4). After STARTTLS nothing of the old stream is left.
+					if (sentLiteral && !pendingAppend && gen === generation) {
+						discardBytes = Number(sentLiteral[1]);
+						discardLine = true;
+					}
 					pump();
 				});
 			if (literalAhead) break;
 		}
 		// Cap buffer unconditionally (even while awaiting a literal) so pipelined floods cannot OOM the bridge.
-		if (buffer.length > MAX_IMAP_BUFFER_BYTES) {
-			write("* BYE Buffer limit exceeded\r\n");
-			activeSocket.destroy();
-			return;
-		}
+		if (buffer.length > MAX_IMAP_BUFFER_BYTES) return cutOff("Buffer limit exceeded");
 		// A command line (literals aside, which are counted above) is never this long.
-		if (!pendingAppend && !awaitingLiteral && buffer.length > 64 * 1024) {
-			write("* BYE Line too long\r\n");
-			activeSocket.destroy();
-		}
+		if (!pendingAppend && !awaitingLiteral && buffer.length > 64 * 1024) cutOff("Line too long");
 	};
 
 	const bindSocketEvents = (sock: Duplex) => {

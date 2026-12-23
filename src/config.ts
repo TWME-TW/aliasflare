@@ -7,7 +7,7 @@ import { hostnameOf, randomToken, safeHttpsUrl } from "./format";
 import type { MessageKey } from "./i18n";
 import { isOutboundProvider, normalizeOutboundOptions, type OutboundOptions, type OutboundProvider } from "./outbound";
 import { AI_EFFORTS, AI_MAX_TOKENS_RANGE, AI_TIMEOUT_RANGE, DEFAULT_CLOUDFLARE_MODEL, DEFAULT_GATEWAY, effectiveBaseUrl, GATEWAY_PATTERN, isAiEffort, isAiProvider, MODEL_PATTERN, parseWithin, type AiOptions } from "./ai/provider";
-import { DEFAULT_S3_OPTIONS, normalizeS3Prefix, validS3Endpoint, type S3Options } from "./storage";
+import { DEFAULT_S3_OPTIONS, normalizeS3Bucket, normalizeS3Prefix, validS3Endpoint, type S3Options } from "./storage";
 
 export type AppConfig = {
 	mailflareUrl: string;
@@ -155,6 +155,17 @@ export function redirectsStoredKey(config: AppConfig, values: Partial<Record<Sto
 	return KEY_DESTINATION_OPTIONS.some((key) => plain(next[key]) !== plain(config.outboundOptions[key]));
 }
 
+/**
+ * True when saving these values would put the mailbox's copies of every later message on another S3
+ * server or in another bucket. Unlike a stored key, this is about the mail itself, so typing a new
+ * S3 key along with the change does not make it safe. Clearing a field only turns S3 off.
+ */
+export function redirectsMailCopies(config: AppConfig, values: Partial<Record<StoredKey, string>>): boolean {
+	const endpoint = values.mailboxS3Endpoint;
+	const bucket = normalizeS3Bucket(values.mailboxS3Bucket ?? "");
+	return (!!endpoint && endpoint !== config.mailboxS3.endpoint) || (!!bucket && bucket !== config.mailboxS3.bucket);
+}
+
 export { DOMAIN_PATTERN } from "./format";
 export const WORKER_NAME_PATTERN = /^[a-z0-9][a-z0-9-]{0,62}$/;
 
@@ -261,7 +272,7 @@ export async function loadConfig(env: Env, rows?: { key: string; value: string }
 	const s3PathStyleRaw = pick("mailboxS3PathStyle").toLowerCase();
 	const mailboxS3: S3Options = {
 		endpoint: validS3Endpoint(rawS3Endpoint) ?? "",
-		bucket: pick("mailboxS3Bucket").replace(/[^a-zA-Z0-9._-]/g, "").slice(0, 128),
+		bucket: normalizeS3Bucket(pick("mailboxS3Bucket")),
 		region: pick("mailboxS3Region").replace(/[^a-zA-Z0-9-]/g, "").slice(0, 40) || DEFAULT_S3_OPTIONS.region,
 		accessKeyId: pick("mailboxS3AccessKeyId").replace(/[\u0000-\u001f]/g, "").slice(0, 128),
 		secretAccessKey: pick("mailboxS3SecretAccessKey").replace(/[\u0000-\u001f]/g, "").slice(0, 256),

@@ -33,7 +33,7 @@ import { mcp } from "./mcp";
 import { setUpCloudflare, type DomainSetup } from "./cloudflare";
 import { api, apiThrottled } from "./compat/api";
 import { ClientError, cleanPrefix, createAlias, createRandomAlias, forgetStatements, listDestinations, listKnownDestinationEmails } from "./compat/aliases";
-import { ConfigError, DOMAIN_PATTERN, envOverrides, isWorkersPlan, loadConfig, mailflareReady, missingConnection, ownHosts, redirectsStoredKey, saveConfig, validOrigin, WORKER_NAME_PATTERN, type AppConfig } from "./config";
+import { ConfigError, DOMAIN_PATTERN, envOverrides, isWorkersPlan, loadConfig, mailflareReady, missingConnection, ownHosts, redirectsMailCopies, redirectsStoredKey, saveConfig, validOrigin, WORKER_NAME_PATTERN, type AppConfig } from "./config";
 import { customValues, fillTemplate, isOutboundProvider, normalizeOutboundOptions, parseHeaderLines, SES_REGION, type OutboundOptions } from "./outbound";
 import { aliasDomainOfReverse, clashingDomain, contactReverseAddress, isOwnAddress } from "./domains";
 import { verifyWebhookSignature } from "./crypto";
@@ -879,18 +879,46 @@ app.get("/mailbox/compose", async (c) => {
 	);
 });
 
-/** Active web content types forced to application/octet-stream on attachment download. */
-const ACTIVE_ATTACHMENT_TYPES = new Set([
-	"text/html",
-	"application/xhtml+xml",
-	"image/svg+xml",
-	"text/xml",
-	"application/xml",
-	"text/javascript",
-	"application/javascript",
-	"text/ecmascript",
-	"application/ecmascript",
+/**
+ * Attachment types a browser shows without running anything. Every other type, including
+ * JavaScript, CSS and XML under any of their alias names, is sent as application/octet-stream,
+ * so a mail attachment can never be loaded from this origin as a script or style sheet.
+ */
+const PASSIVE_ATTACHMENT_TYPES = new Set([
+	"image/png",
+	"image/jpeg",
+	"image/gif",
+	"image/webp",
+	"image/avif",
+	"image/bmp",
+	"image/heic",
+	"image/heif",
+	"application/pdf",
+	"text/plain",
+	"text/csv",
+	"text/calendar",
+	"audio/mpeg",
+	"audio/ogg",
+	"audio/wav",
+	"video/mp4",
+	"video/webm",
+	"application/zip",
+	"application/gzip",
+	"application/octet-stream",
+	"message/rfc822",
+	"application/msword",
+	"application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+	"application/vnd.ms-excel",
+	"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+	"application/vnd.ms-powerpoint",
+	"application/vnd.openxmlformats-officedocument.presentationml.presentation",
 ]);
+
+/** The Content-Type to serve an attachment with: its own when passive, otherwise octet-stream. */
+export function attachmentContentType(type: string): string {
+	const base = type.split(";")[0]!.trim().toLowerCase();
+	return PASSIVE_ATTACHMENT_TYPES.has(base) ? base : "application/octet-stream";
+}
 
 function attachmentDisposition(filename: string): string {
 	const cleaned = filename.replace(/[\u0000-\u001f\u007f"/\\]+/g, "_").slice(0, 120) || "attachment";
@@ -1020,12 +1048,15 @@ app.get("/mailbox/:id/attachment/:index", async (c) => {
 	const att = parsed?.attachments[idx];
 	if (!att) return c.notFound();
 	const cleaned = cleanAttachment(att, idx);
-	const contentType = ACTIVE_ATTACHMENT_TYPES.has(cleaned.type) ? "application/octet-stream" : cleaned.type;
+	const contentType = attachmentContentType(cleaned.type);
 	const bytes = typeof att.content === "string" ? new TextEncoder().encode(att.content) : new Uint8Array(att.content);
 	return c.body(bytes as Uint8Array<ArrayBuffer>, 200, {
 		"Content-Type": contentType,
 		"Content-Disposition": attachmentDisposition(cleaned.filename),
 		"Cache-Control": "no-store",
+		// Even if a browser renders the file in place, it runs no script and stays off other sites.
+		"Content-Security-Policy": "default-src 'none'; sandbox",
+		"Cross-Origin-Resource-Policy": "same-origin",
 	});
 });
 
@@ -1736,8 +1767,9 @@ app.post("/connection", async (c) => {
 		if (!fixed.has(key) && text(key)) values[key] = text(key);
 	}
 	// A stored key sent to a new address outlives the session, so it takes a fresh passkey
-	// confirmation (or the key typed again), not just the cookie.
-	if (redirectsStoredKey(config, values) && !(await recentlyVerified(c))) return redirectWithNotice(c, "/connection", "notice.reauth");
+	// confirmation (or the key typed again), not just the cookie. Mail copied to a new S3 server or
+	// bucket does too, whoever's key signs it.
+	if ((redirectsStoredKey(config, values) || redirectsMailCopies(config, values)) && !(await recentlyVerified(c))) return redirectWithNotice(c, "/connection", "notice.reauth");
 	await saveConfig(c.env.DB, values);
 	return redirectWithNotice(c, "/connection", "notice.connectionSaved");
 });
