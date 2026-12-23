@@ -70,6 +70,7 @@ Give every site its own address on your domains. aliasflare forwards their mail 
 
 **Dashboard**
 - **Passkey sign-in**, with no password, and an optional recovery code (off by default).
+- **Mail categories** (off by default): a decision model on Cloudflare Workers AI ([Clef 2](https://developers.cloudflare.com/workers-ai/models/clef-2/)) marks forwarded mail as spam, marketing or one of your own categories, which you describe in a few words. The marks show in Mailbox and Activity, and in the subject if you like. Mail that is almost certainly spam can be kept in Skipped instead of being forwarded. The model never deletes or refuses mail. See [Mail categories](#12-optional-mail-categories).
 - **AI assistant** (off by default): a chat panel that looks up your aliases, mail, activity, rules, blocklist and settings and proposes changes, shown as old value → new value. Nothing changes, and no message is opened, until you approve it. Uses Cloudflare AI Gateway, or any service with an OpenAI- or Anthropic-format API.
 - **Cloudflare set up from the dashboard.** With an API token, one button sets up every alias domain: catch-all, reverse-alias domain, routing rule and Email Sending.
 - **35 languages**, right to left where needed, in light and dark mode, on phones and desktops.
@@ -293,6 +294,20 @@ How it is kept in check:
 - Approved changes appear in **Activity**.
 
 What leaves the Worker: your messages and whatever the assistant looks up, which includes alias addresses, notes, labels, rules, blocked senders, forwarding addresses and the senders and subjects of mail, go to the provider you chose, with your time zone and the path of the page you have open, and so does the text of messages you let it read. Mail is written by strangers, so a message could try to steer the assistant; that is why nothing happens without your approval. Read the card, not just the chat. Conversations are kept in D1, where only this Worker reads them. The text of a message it read is part of the conversation: deleting the message does not remove it there, deleting the conversation does. The clock button in the panel lists and searches them, and deletes single ones. They are deleted 30 days after their last message; the AI settings page changes that, and 0 keeps them for good. The branch button beside a message starts a new conversation from that point and leaves the old one as it is; the pencil beside one of yours changes it and sends it again, in place of all that followed.
+
+### 12. Optional: mail categories
+
+1. Open **Filters & labels → Categories**, turn on **Sort mail with AI**, and add your own categories if you like. A good description says what belongs in it: "payment requests, receipts and invoices".
+2. Look at the marks in **Activity** for a while. Each one shows how sure the model was; from 70% on a message is marked. The model's documentation does not say how well it does with spam or with which languages, so judge it by your own mail.
+3. When you trust it, you can put the category in the subject, or have mail that is at least 90% certain to be spam kept in **Skipped** instead of forwarded. It can be sent on from there. When it cannot be kept (the built-in mailbox is off or full), it is forwarded.
+
+What to know:
+
+- The sender, the subject and about the first 2,000 characters of the text go to Workers AI on your own Cloudflare account. Cloudflare lists the model with zero data retention. Attachments and PGP-encrypted mail are not sent. Mail that aliasflare encrypts for you is read before it is encrypted.
+- Cloudflare bills your account: $0.24 per million input tokens in December 2026. A message takes roughly 500 to 3,000 tokens, more with many categories, so 1,000 messages cost well under a dollar. At most 1,000 messages a day are looked at, so a flood of mail cannot run up the bill.
+- Your blocklist, blocked senders and rules come first. Mail they stop is not looked at.
+- Mail passed on unchanged (receive-only mode, or a large message on the Workers Free plan) is not sorted.
+- The model reads what strangers wrote, and a message may try to mislead it. That is why it only marks mail or keeps it in Skipped. Without an answer within five seconds, the message is forwarded as usual.
 
 ### Environment overrides
 

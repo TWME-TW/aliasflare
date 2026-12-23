@@ -1,3 +1,4 @@
+import { normalizeCategories, type MailCategory, type SpamAction } from "./categories";
 import { cleanDisplayName, cleanSubjectLine, DOMAIN_PATTERN, extractEmail, isSenderFormat, type SenderFormat } from "./format";
 import { isLocale, type Locale } from "./i18n";
 import { isStorageBackend, type StorageBackend } from "./storage";
@@ -158,6 +159,15 @@ export type Settings = {
 	appSettings: boolean;
 	/** Whether apps may also make the changes the dashboard asks the passkey for (see requireSensitive() in compat/api.ts). On, as SimpleLogin's and addy.io's apps have these features. */
 	appSensitive: boolean;
+	/** Whether a model on Workers AI reads the beginning of forwarded mail to sort it (see categories.ts). */
+	categorizeMail: boolean;
+	categorizeSpam: boolean;
+	categorizeMarketing: boolean;
+	/** What happens to mail that is almost certainly spam: only marked, or kept back in Skipped. */
+	categorySpamAction: SpamAction;
+	/** Put the names of a message's categories in front of its subject. */
+	categorySubject: boolean;
+	mailCategories: MailCategory[];
 	/** Built-in mailbox master toggle (on by default so skipped/failed messages are preserved). */
 	mailboxEnabled: boolean;
 	/** Automatically store messages whose forwarding or reply failed into the Failed folder. */
@@ -242,6 +252,12 @@ export const DEFAULT_SETTINGS: Settings = {
 	randomAliasFormat: "random_words",
 	appSettings: true,
 	appSensitive: true,
+	categorizeMail: false,
+	categorizeSpam: true,
+	categorizeMarketing: true,
+	categorySpamAction: "mark",
+	categorySubject: false,
+	mailCategories: [],
 	mailboxEnabled: true,
 	storeFailed: true,
 	storeSkippedAliasOff: true,
@@ -382,6 +398,12 @@ export function normalizeSettings(raw: Record<string, unknown>): Settings {
 		randomAliasFormat: isRandomAliasFormat(raw.randomAliasFormat) ? raw.randomAliasFormat : DEFAULT_SETTINGS.randomAliasFormat,
 		appSettings: typeof raw.appSettings === "boolean" ? raw.appSettings : DEFAULT_SETTINGS.appSettings,
 		appSensitive: typeof raw.appSensitive === "boolean" ? raw.appSensitive : DEFAULT_SETTINGS.appSensitive,
+		categorizeMail: raw.categorizeMail === true,
+		categorizeSpam: raw.categorizeSpam !== false,
+		categorizeMarketing: raw.categorizeMarketing !== false,
+		categorySpamAction: raw.categorySpamAction === "quarantine" ? "quarantine" : "mark",
+		categorySubject: raw.categorySubject === true,
+		mailCategories: normalizeCategories(raw.mailCategories),
 		mailboxEnabled: typeof raw.mailboxEnabled === "boolean" ? raw.mailboxEnabled : DEFAULT_SETTINGS.mailboxEnabled,
 		storeFailed: typeof raw.storeFailed === "boolean" ? raw.storeFailed : DEFAULT_SETTINGS.storeFailed,
 		storeSkippedAliasOff: typeof raw.storeSkippedAliasOff === "boolean" ? raw.storeSkippedAliasOff : DEFAULT_SETTINGS.storeSkippedAliasOff,

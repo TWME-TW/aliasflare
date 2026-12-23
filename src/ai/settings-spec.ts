@@ -2,6 +2,7 @@
  * The settings the assistant may propose to change, with how each is checked and shown. Every key of
  * Settings is either here or in Excluded, so a new setting does not compile until someone decides.
  */
+import { SPAM_ACTIONS } from "../categories";
 import { clashingDomain, isOwnAddress } from "../domains";
 import { DOMAIN_PATTERN, extractEmail, SENDER_FORMATS } from "../format";
 import { LOCALE_LIST, LOCALE_NAMES, type Locale, type MessageKey, type Translate } from "../i18n";
@@ -26,9 +27,9 @@ import { STORAGE_BACKENDS } from "../storage";
 
 /**
  * Not offered: the assistant's own switch, keys (encryption), a legacy copy of bannerLocation, a value
- * no page shows, and the per-domain unsubscribe table, which a from → to line cannot show well.
+ * no page shows, and the per-domain unsubscribe table and the mail categories, which a from → to line cannot show well.
  */
-type Excluded = "aiAssistant" | "aiChatRetentionDays" | "aiInstructions" | "aiMemory" | "pgpRecipients" | "showBanner" | "wkdAutoEncrypt" | "unsubscribeDomains";
+type Excluded = "aiAssistant" | "aiChatRetentionDays" | "aiInstructions" | "aiMemory" | "pgpRecipients" | "showBanner" | "wkdAutoEncrypt" | "unsubscribeDomains" | "mailCategories";
 export type SettingKey = Exclude<keyof Settings, Excluded>;
 
 type Spec = {
@@ -85,6 +86,11 @@ export const SETTING_SPECS: Record<SettingKey, Spec> = {
 	randomAliasFormat: choice("set.randomFormat", RANDOM_ALIAS_FORMATS, "set.format"),
 	appSettings: flag("set.appSettings", true),
 	appSensitive: flag("set.appSensitive", true),
+	categorizeMail: flag("cat.enable", true),
+	categorizeSpam: flag("cat.spamOn"),
+	categorizeMarketing: flag("cat.marketingOn"),
+	categorySpamAction: { ...choice("cat.spamAction", SPAM_ACTIONS, "cat.action"), sensitive: true },
+	categorySubject: flag("cat.subject"),
 	mailboxEnabled: flag("mb.enable", true),
 	storeFailed: flag("mb.storeFailed"),
 	storeSkippedAliasOff: flag("mb.storeSkippedAliasOff"),

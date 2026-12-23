@@ -102,6 +102,7 @@ import { checkRecoveryCode, endRecoveryCode, mailRecoveryNotice, makeRecoveryCod
 import { deviceLabel, listSessions, sessionHandle, type SessionRow } from "./sessions";
 import { addressedTo, handleReverseAliasMail, NOT_ADDRESSED } from "./reply";
 import { blockStatement, parseBlockEntries } from "./blocklist";
+import { MAX_CATEGORIES, normalizeCategories } from "./categories";
 import { createLabel, deleteLabel, LabelError, labelsOf, listLabels, MAX_LABELS, setAliasLabels, toggleAliasLabels, updateLabel } from "./labels";
 import { ruleNotice } from "./rule-text";
 import { cleanRule, createRule, deleteRule, getRule, listRules, MAX_CONDITIONS, MAX_RULES, MAX_VALUE_LENGTH, MAX_VALUES, moveRule, RuleError, runRules, setRuleActive, unusableRules, updateRule, webhookKey, webhookUrls, type Rule } from "./rules";
@@ -112,6 +113,7 @@ import {
 	apiKeysPage,
 	blocklistPage,
 	encryptionPage,
+	categoriesPage,
 	labelsPage,
 	ruleEditPage,
 	rulesPage,
@@ -2033,6 +2035,23 @@ async function labelRoute(c: C, run: () => Promise<unknown>, done: MessageKey): 
 	}
 	return redirectWithNotice(c, "/labels", done);
 }
+
+app.get("/categories", async (c) => c.html(categoriesPage(c.get("t"), { settings: await pageSettings(c), hasModel: !!c.env.AI, notice: noticeFrom(c) })));
+
+app.post("/categories", async (c) => {
+	const form = await c.req.parseBody();
+	const text = (key: string) => (typeof form[key] === "string" ? (form[key] as string) : "");
+	await saveSettingKeys(c.env.DB, {
+		categorizeMail: form.categorizeMail === "1",
+		categorizeSpam: form.categorizeSpam === "1",
+		categorizeMarketing: form.categorizeMarketing === "1",
+		categorySpamAction: form.categorySpamAction === "quarantine" ? "quarantine" : "mark",
+		categorySubject: form.categorySubject === "1",
+		// A row whose name was emptied is gone.
+		mailCategories: normalizeCategories(Array.from({ length: MAX_CATEGORIES }, (_, index) => ({ name: text(`name_${index}`), description: text(`description_${index}`) }))),
+	});
+	return redirectWithNotice(c, "/categories", "notice.settingsSaved");
+});
 
 app.get("/labels", async (c) => c.html(labelsPage(c.get("t"), { labels: await listLabels(c.env.DB), notice: noticeFrom(c) })));
 app.post("/labels", async (c) => {

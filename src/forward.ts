@@ -1,4 +1,5 @@
 import PostalMime, { addressParser, type Email } from "postal-mime";
+import { categorize, parseTags, QUARANTINE_FROM, taggedSubject, type MailTag } from "./categories";
 import { ownHosts, type AppConfig } from "./config";
 import { signToken } from "./crypto";
 import { bestBlocklistMatch, blocklistStatements, CATCH_ALL_NOTE, countBlocked, ensureAlias, ensureContact, mapOriginalToForwarded, matchBlockedSenders, matchBlocklist, newId, now, SMTP_AUTO_SOURCE, type AliasRow, type BlocklistRow, type ContactRow, type ForwardRow } from "./db";
@@ -23,6 +24,7 @@ import { listKnownDestinationEmails } from "./compat/aliases";
 import type { Settings } from "./settings";
 import { transformForward, type BannerInfo } from "./transform";
 import {
+	deleteMailboxMessage,
 	getMailboxMessage,
 	getMailboxMessageByForwardId,
 	LOCAL_MAILBOX_ADDRESS,
@@ -129,7 +131,7 @@ async function claim(
 	db: D1Database,
 	messageId: string,
 	aliasAddress: string,
-): Promise<{ id: string; alias: AliasRow | null; recipients: AttachedRecipient[]; /** The copy an earlier attempt kept. */ copyId?: string | null } | ForwardOutcome> {
+): Promise<{ id: string; alias: AliasRow | null; recipients: AttachedRecipient[]; /** The copy an earlier attempt kept. */ copyId?: string | null; /** What an earlier attempt found it to be. */ categories?: string | null } | ForwardOutcome> {
 	const timestamp = now();
 	const id = newId("fw");
 	const [inserted, current, attached] = await db.batch([
@@ -155,7 +157,7 @@ async function claim(
 		)
 		.bind(timestamp, existing.id, timestamp - STALE_PROCESSING_SECONDS)
 		.run();
-	if (reclaimed.meta.changes > 0) return { id: existing.id, alias, recipients, copyId: existing.mailbox_message_id };
+	if (reclaimed.meta.changes > 0) return { id: existing.id, alias, recipients, copyId: existing.mailbox_message_id, categories: existing.categories };
 	// Another delivery is working on it; Mailflare retries later and finds it sent.
 	return { status: 409, result: "in progress" };
 }
@@ -392,6 +394,8 @@ type ForwardInput = {
 	passThrough?: (destination: string) => Promise<void>;
 	/** When true (Mailflare webhooks), archiving a skipped message will not trigger an external download. */
 	avoidExternalLoad?: boolean;
+	/** For a message the owner sends on from the mailbox: its categories, which are not asked for again and keep nothing back. */
+	categories?: MailTag[];
 	preloaded?: Preloaded;
 };
 
@@ -542,6 +546,8 @@ async function forwardMessage(env: Env, config: AppConfig, input: ForwardInput):
 	let lastRecipientEmail: string | null = null;
 	// Accumulated forward metadata flushed in one final D1 write (instead of intermediate UPDATEs).
 	const pendingMeta: Partial<ForwardRow> = {};
+	/** Null until it is known what the message is, if ever. */
+	let tags: MailTag[] | null = input.categories ?? parseTags(claimed.categories);
 
 	const store = (folder: MailboxFolder, reason: string, reasonDetail: string, raw: ArrayBuffer | Uint8Array | null) =>
 		storeMailboxMessage(env, config, settings, {
@@ -556,6 +562,7 @@ async function forwardMessage(env: Env, config: AppConfig, input: ForwardInput):
 			reasonDetail,
 			raw,
 			parsed: parsedEmail,
+			categories: tags && JSON.stringify(tags),
 		});
 	/**
 	 * Keeps a message whose place is the built-in mailbox. There is no other copy, so when it cannot be
@@ -891,6 +898,31 @@ async function forwardMessage(env: Env, config: AppConfig, input: ForwardInput):
 		if (rules.addLabels?.length) {
 			await attachRuleLabels(db, aliasAddress, rules.addLabels);
 		}
+		// Encrypted mail cannot be read here, and that is as it should be.
+		const unreadable = pgp === "encrypted" || (!email.html && isInlinePgpArmor(email.text ?? ""));
+		if (!tags && !unreadable) {
+			tags = await categorize(env, settings, {
+				from: senderEmail,
+				fromName: writtenName,
+				subject: email.subject ?? "",
+				text: email.text,
+				html: email.html,
+				senderVerified: !spoofed,
+				mailingList: isPromotional(email.headers),
+			});
+		}
+		if (tags && !claimed.categories && (tags.length || !input.categories)) await db.prepare("UPDATE forwards SET categories = ? WHERE id = ?").bind(JSON.stringify(tags), forwardId).run();
+		const spam = tags?.find((tag) => tag.kind === "spam");
+		if (settings.categorizeMail && settings.categorySpamAction === "quarantine" && spam && spam.p >= QUARANTINE_FROM && !input.categories) {
+			// The model may be wrong, so only a message that is kept whole is kept back. Otherwise it is forwarded, marked.
+			const reason = `quarantined as spam (${Math.round(spam.p * 100)}%)`;
+			const keptId = await archive("Skipped", "spam", reason, undefined, true);
+			if (keptId && archivedWhole) {
+				await finish(db, forwardId, { ...pendingMeta, mailbox_message_id: keptId, status: "skipped", error: reason });
+				return { status: 200, result: `skipped: ${reason}` };
+			}
+			if (keptId) await deleteMailboxMessage(env, config, keptId);
+		}
 		// A rule's Forward to comes first, then the sender's own address, then the alias's target(s).
 		const ruleRecipient = await ruleTargetOf(db, settings, rules.forwardTo, aliasDomain);
 		const targetList = ruleRecipient
@@ -1044,7 +1076,8 @@ async function forwardMessage(env: Env, config: AppConfig, input: ForwardInput):
 
 		// The banner can be hidden by the message's own CSS; a subject prefix cannot.
 		const rawSubject = cleanSubjectLine(rules.subject ?? (settings.defaultEmailSubject || email.subject)) || "(no subject)";
-		const finalSubject = warnInSubject ? cleanSubjectLine(`${translator(settings.language)("banner.spoofSubject")} ${rawSubject}`) : rawSubject;
+		const ownSubject = settings.categorizeMail && settings.categorySubject && tags?.length ? cleanSubjectLine(taggedSubject(translator(settings.language), tags, rawSubject)) : rawSubject;
+		const finalSubject = warnInSubject ? cleanSubjectLine(`${translator(settings.language)("banner.spoofSubject")} ${ownSubject}`) : ownSubject;
 
 		// Every key is looked up before anything goes out: a missing key found at the second
 		// recipient would otherwise fail the message after the first had it already.
@@ -1213,6 +1246,7 @@ export async function resendMailboxMessage(env: Env, config: AppConfig, messageI
 		origin: config.siteOrigin,
 		load: async () => ({ mailboxId: "", raw: rawBuffer }),
 		size: raw.byteLength,
+		categories: parseTags(msg.categories) ?? [],
 	});
 	if (outcome.status === 200 && (outcome.result === "forwarded" || outcome.result === "stored in mailbox" || outcome.result === "passed through")) {
 		if (msg.forward_id) {
