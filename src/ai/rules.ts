@@ -212,7 +212,7 @@ const stopsAsBefore = (before: RuleInput, after: RuleInput) => stops(after) && (
  * Whether a block or quarantine rule stops holding mail back from an active rule after it that sends something out:
  * because it goes (`after` is null), blocks less, or moves down to `to` (from 1), past that rule.
  */
-function freesOthers(rules: Rule[], at: number, after: RuleInput | null, to = at + 1): boolean {
+export function freesOthers(rules: Rule[], at: number, after: RuleInput | null, to = at + 1): boolean {
 	const before = contents(rules[at]!);
 	if (!stops(before)) return false;
 	const passed = after && stopsAsBefore(before, after) ? rules.slice(at + 1, to) : rules.slice(at + 1);

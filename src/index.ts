@@ -21,7 +21,7 @@ import {
 import { activityPageStmt, activityTotalStmt } from "./activity";
 import { chatState, decide, deleteChat, forkChat, listChats, MAX_CHAT_SEARCH_LENGTH, MAX_MESSAGE_LENGTH, runTurn, searchChats, stopChat, stopRequested, type TurnEvent } from "./ai/agent";
 import { readMail } from "./ai/mail";
-import { contents, encryptionDependsOnOrder, weakensEncryption } from "./ai/rules";
+import { contents, encryptionDependsOnOrder, freesOthers, weakensEncryption } from "./ai/rules";
 import { deleteAllMemories, deleteMemory, listMemories } from "./ai/memory";
 import { findModels } from "./ai/models";
 import { ASSISTANT_SCRIPT } from "./ai/client-script";
@@ -1988,7 +1988,8 @@ app.post("/encryption/:email/:field{encrypt|subject|delete}", async (c) => {
 	const email = normalizeEmail(c.req.param("email"));
 	const field = c.req.param("field");
 	const on = (await c.req.parseBody()).on === "1" ? 1 : 0;
-	const known = on ? undefined : (await listPgpKeys(c.env.DB)).find((row) => row.email === email);
+	// Deleting asks about the key even with an `on` field along: that field says nothing for a delete.
+	const known = field !== "delete" && on ? undefined : (await listPgpKeys(c.env.DB)).find((row) => row.email === email);
 	const ask = await askBeforeWeaker(c, !!known && !!(field === "subject" ? known.hide_subject : known.encrypt), email);
 	if (ask) return ask;
 	const statement =
@@ -2083,7 +2084,10 @@ async function saveRule(c: C, id: string | null): Promise<Response> {
 		}
 		const ask = input.active ? await askForPasskey(c, c.get("settings") ?? (await loadSettings(c.env.DB)), { urls: webhookUrls(input) }) : null;
 		if (ask) return ask;
-		const weaker = await askBeforeWeaker(c, weakensEncryption(existing && contents(existing), input), input.name);
+		const rules = id ? await listRules(c.env.DB) : [];
+		const at = rules.findIndex((rule) => rule.id === id);
+		const freed = at >= 0 && freesOthers(rules, at, input);
+		const weaker = await askBeforeWeaker(c, weakensEncryption(existing && contents(existing), input) || freed, input.name);
 		if (weaker) return weaker;
 		if (id) await updateRule(c.env.DB, id, input);
 		else await createRule(c.env.DB, input);
@@ -2117,7 +2121,10 @@ app.post("/rules/:id/active", async (c) => {
 	const rule = await getRule(c.env.DB, c.req.param("id"));
 	const ask = active && rule && (await askForPasskey(c, c.get("settings") ?? (await loadSettings(c.env.DB)), { urls: webhookUrls(rule) }));
 	if (ask) return ask;
-	const weaker = rule && (await askBeforeWeaker(c, weakensEncryption(contents(rule), { ...contents(rule), active }), rule.name));
+	const rules = await listRules(c.env.DB);
+	const at = rules.findIndex((item) => item.id === c.req.param("id"));
+	const freed = !!rule && at >= 0 && freesOthers(rules, at, { ...contents(rule), active });
+	const weaker = rule && (await askBeforeWeaker(c, weakensEncryption(contents(rule), { ...contents(rule), active }) || freed, rule.name));
 	if (weaker) return weaker;
 	await setRuleActive(c.env.DB, c.req.param("id"), active);
 	return redirectWithNotice(c, "/rules", "notice.ruleSaved");
@@ -2128,14 +2135,18 @@ app.post("/rules/:id/move", async (c) => {
 	const rules = await listRules(c.env.DB);
 	const at = rules.findIndex((rule) => rule.id === c.req.param("id"));
 	const [rule, passed] = [rules[at], rules[at + step]];
-	const weaker = rule && passed && (await askBeforeWeaker(c, encryptionDependsOnOrder(contents(rule), contents(passed)), rule.name));
+	const freed = !!rule && !!passed && (step === 1 ? freesOthers(rules, at, contents(rule), at + 2) : freesOthers(rules, at - 1, contents(passed), at + 1));
+	const weaker = rule && passed && (await askBeforeWeaker(c, encryptionDependsOnOrder(contents(rule), contents(passed)) || freed, rule.name));
 	if (weaker) return weaker;
 	await moveRule(c.env.DB, c.req.param("id"), step);
 	return c.redirect("/rules");
 });
 app.post("/rules/:id/delete", async (c) => {
-	const rule = await getRule(c.env.DB, c.req.param("id"));
-	const weaker = rule && (await askBeforeWeaker(c, weakensEncryption(contents(rule), null), rule.name));
+	const rules = await listRules(c.env.DB);
+	const at = rules.findIndex((item) => item.id === c.req.param("id"));
+	const rule = at >= 0 ? rules[at] : null;
+	const freed = !!rule && freesOthers(rules, at, null);
+	const weaker = rule && (await askBeforeWeaker(c, weakensEncryption(contents(rule), null) || freed, rule.name));
 	if (weaker) return weaker;
 	await deleteRule(c.env.DB, c.req.param("id"));
 	return redirectWithNotice(c, "/rules", "notice.ruleDeleted");
@@ -2708,6 +2719,15 @@ app.post("/aliases/bulk", async (c) => {
 		const ask = await askForPasskey(c, c.get("settings") ?? (await loadSettings(db)), { addresses: [destination] });
 		if (ask) return ask;
 	}
+	if (action === "forget") {
+		// Its published key goes too: made again, the alias would take another one as its first, unasked.
+		const { results } = await db
+			.prepare("SELECT w.alias_address AS address FROM wkd_keys w JOIN aliases a ON a.address = w.alias_address WHERE a.deleted_at IS NOT NULL AND w.alias_address IN (SELECT value FROM json_each(?))")
+			.bind(JSON.stringify(ids))
+			.all<{ address: string }>();
+		const ask = await askBeforeWeaker(c, results.length > 0, results.map((row) => row.address).join(", "));
+		if (ask) return ask;
+	}
 	const timestamp = now();
 	const statement = (sql: string, ...bind: unknown[]) => ids.map((id) => db.prepare(sql).bind(...bind, id));
 	const statements =
@@ -2859,7 +2879,12 @@ app.post("/aliases/:address/wkd", async (c) => {
 	if (!alias || alias.deleted_at) return c.notFound();
 	const form = await c.req.parseBody();
 	try {
-		await saveWkdKey(c.env.DB, address, await readWkdKey(typeof form.key === "string" ? form.key : "", address));
+		const key = await readWkdKey(typeof form.key === "string" ? form.key : "", address);
+		// Another key in place of one: whoever holds it could read the mail, and the owner no longer could.
+		const known = await wkdKeyOf(c.env.DB, address);
+		const ask = await askBeforeWeaker(c, !!known && known.fingerprint !== key.fingerprint, address);
+		if (ask) return ask;
+		await saveWkdKey(c.env.DB, address, key);
 	} catch (error) {
 		if (error instanceof PgpError || error instanceof WkdError) return redirectWithNotice(c, back, WKD_NOTICES[error.reason], { alias: address });
 		throw error;
@@ -2869,6 +2894,8 @@ app.post("/aliases/:address/wkd", async (c) => {
 
 app.post("/aliases/:address/wkd/delete", async (c) => {
 	const address = normalizeEmail(c.req.param("address"));
+	const ask = await askBeforeWeaker(c, !!(await wkdKeyOf(c.env.DB, address)), address);
+	if (ask) return ask;
 	await c.env.DB.prepare("DELETE FROM wkd_keys WHERE alias_address = ?").bind(address).run();
 	return redirectWithNotice(c, `/aliases/${encodeURIComponent(address)}`, "notice.wkdDeleted", { alias: address });
 });

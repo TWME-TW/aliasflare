@@ -132,7 +132,7 @@ export async function saveConfig(db: D1Database, values: Partial<Record<StoredKe
 }
 
 /** The outbound options that decide where the provider's key goes, or what carries it. */
-const KEY_DESTINATION_OPTIONS = ["smtpHost", "smtpPort", "smtpSecurity", "customUrl", "customHeaders", "customBody"] as const;
+const KEY_DESTINATION_OPTIONS = ["smtpHost", "smtpPort", "smtpSecurity", "mailgunRegion", "sesRegion", "customUrl", "customHeaders", "customBody"] as const;
 
 /**
  * True when saving these values would send a stored key somewhere new: another Mailflare address or
