@@ -53,12 +53,51 @@ export type Pop3MessageSummary = {
 	createdAt: number;
 };
 
+const MAX_GATEWAY_JSON_BYTES = 4 * 1024 * 1024;
+const MAX_GATEWAY_RAW_BYTES = 26 * 1024 * 1024;
+
+export function cleanProtocolText(value: string, maxLen = 512): string {
+	return value.replace(/[\r\n\0]+/g, " ").trim().slice(0, maxLen);
+}
+
+async function readResponseBounded(res: Response, maxBytes: number): Promise<Buffer> {
+	const declared = Number(res.headers.get("Content-Length") ?? 0);
+	if (Number.isFinite(declared) && declared > maxBytes) {
+		await res.body?.cancel().catch(() => undefined);
+		throw new GatewayError(502, "Gateway response too large");
+	}
+	if (!res.body) {
+		const buf = Buffer.from(await res.arrayBuffer());
+		if (buf.byteLength > maxBytes) throw new GatewayError(502, "Gateway response too large");
+		return buf;
+	}
+	const reader = res.body.getReader();
+	const chunks: Uint8Array[] = [];
+	let total = 0;
+	try {
+		while (true) {
+			const { done, value } = await reader.read();
+			if (done) break;
+			if (!value) continue;
+			total += value.byteLength;
+			if (total > maxBytes) {
+				await reader.cancel().catch(() => undefined);
+				throw new GatewayError(502, "Gateway response too large");
+			}
+			chunks.push(value);
+		}
+	} finally {
+		reader.releaseLock();
+	}
+	return Buffer.concat(chunks, total);
+}
+
 export class GatewayError extends Error {
 	constructor(
 		public readonly status: number,
 		message: string,
 	) {
-		super(message);
+		super(cleanProtocolText(message) || `Gateway HTTP ${status}`);
 	}
 }
 
@@ -77,22 +116,35 @@ export class MailGatewayClient {
 	}
 
 	private async requestJson<T>(creds: GatewayCredentials, path: string, init: RequestInit = {}): Promise<T> {
+		const hasCustomContentType =
+			init.headers instanceof Headers
+				? init.headers.has("Content-Type")
+				: Array.isArray(init.headers)
+					? init.headers.some(([k]) => k.toLowerCase() === "content-type")
+					: !!init.headers && Object.keys(init.headers).some((k) => k.toLowerCase() === "content-type");
 		const res = await this.fetcher(`${this.baseUrl}/mail-api/v1${path}`, {
 			...init,
 			redirect: "manual",
 			headers: {
 				Authorization: this.authHeader(creds),
 				Accept: "application/json",
-				...(init.body ? { "Content-Type": "application/json" } : {}),
+				...(init.body && !hasCustomContentType ? { "Content-Type": "application/json" } : {}),
 				...(init.headers ?? {}),
 			},
 			signal: AbortSignal.timeout(25_000),
 		});
+		const buf = await readResponseBounded(res, MAX_GATEWAY_JSON_BYTES);
 		if (!res.ok) {
-			const data = (await res.json().catch(() => null)) as { error?: string } | null;
-			throw new GatewayError(res.status, data?.error || `Gateway HTTP ${res.status}`);
+			let detail = "";
+			try {
+				const data = JSON.parse(buf.toString("utf8")) as { error?: unknown } | null;
+				if (typeof data?.error === "string") detail = data.error;
+			} catch {
+				// ignore malformed error body
+			}
+			throw new GatewayError(res.status, detail || `Gateway HTTP ${res.status}`);
 		}
-		return (await res.json()) as T;
+		return JSON.parse(buf.toString("utf8")) as T;
 	}
 
 	private async requestBytes(creds: GatewayCredentials, path: string): Promise<Buffer> {
@@ -103,9 +155,10 @@ export class MailGatewayClient {
 			signal: AbortSignal.timeout(30_000),
 		});
 		if (!res.ok) {
+			await res.body?.cancel().catch(() => undefined);
 			throw new GatewayError(res.status, `Gateway HTTP ${res.status}`);
 		}
-		return Buffer.from(await res.arrayBuffer());
+		return readResponseBounded(res, MAX_GATEWAY_RAW_BYTES);
 	}
 
 	async status(creds: GatewayCredentials): Promise<GatewayStatus> {
@@ -160,9 +213,17 @@ export class MailGatewayClient {
 	}
 
 	async imapAppend(creds: GatewayCredentials, folder: string, raw: Buffer, flags: string[] = []): Promise<{ id: string; uid: number }> {
+		const safeFlags = flags
+			.map((f) => f.replace(/[\r\n\0\s]+/g, ""))
+			.filter(Boolean)
+			.slice(0, 32);
 		return this.requestJson(creds, `/imap/folders/${encodeURIComponent(folder)}/append`, {
 			method: "POST",
-			body: JSON.stringify({ raw: raw.toString("base64"), flags }),
+			headers: {
+				"Content-Type": "message/rfc822",
+				...(safeFlags.length ? { "X-Mail-Flags": safeFlags.join(" ") } : {}),
+			},
+			body: new Uint8Array(raw),
 		});
 	}
 

@@ -581,9 +581,10 @@ api.put("/mailboxes/:id", async (c) => {
 	}
 	const id = c.req.param("id");
 	const settings = c.get("settings");
-	const match = (await listDestinations(c.env.DB, settings)).find((d) => d.numId === Number(id) || d.uid === id);
+	const match = await findRecipientById(c.env.DB, settings, id);
 	if (!match) throw new ClientError(404, "Unknown mailbox");
 	if (body.default === true && !match.isDefault) {
+		if (!match.active) throw new ClientError(400, "Cannot set a deactivated forwarding address as default.");
 		if (isOwnAddress(match.email, settings.aliasDomains)) throw new ClientError(400, "This forwarding address would loop.");
 		await changeSettings(c, { defaultDestination: match.email });
 	}
@@ -1238,7 +1239,7 @@ api.post("/v1/domains", async (c) => {
 	requireAppSettings(c);
 	const input = await jsonBody(c);
 	const settings = c.get("settings");
-	const domain = validateNewDomain(str(input.domain, 253) ?? "", settings.aliasDomains);
+	const domain = validateNewDomain(str(input.domain, 253) ?? "", settings.aliasDomains, settings.defaultDestination);
 	const next = await changeSettings(c, { aliasDomains: [...settings.aliasDomains, domain] });
 	await ensureDomainRow(c.env.DB, domain);
 	const [domains, recipients] = await Promise.all([listDomainConfigs(c.env.DB, next), listRecipients(c.env.DB, next)]);
@@ -1270,7 +1271,10 @@ api.delete("/v1/domains/:id", async (c) => {
 		aliasDomains: settings.aliasDomains.filter((d) => d !== match.domain),
 		aliasesFromMailOff: settings.aliasesFromMailOff.filter((d) => d !== match.domain),
 	});
-	await c.env.DB.prepare("DELETE FROM domains WHERE domain = ?").bind(match.domain).run();
+	// Keep deactivated domains rows if aliases still exist so removing a deactivated domain does not re-enable them.
+	if (match.active || match.aliasesCount === 0) {
+		await c.env.DB.prepare("DELETE FROM domains WHERE domain = ?").bind(match.domain).run();
+	}
 	return c.body(null, 204);
 });
 
@@ -1278,6 +1282,9 @@ api.patch("/v1/domains/:id/default-recipient", async (c) => {
 	requireAppSettings(c);
 	const input = await jsonBody(c);
 	const settings = c.get("settings");
+	if (input.default_recipient !== null && input.default_recipient !== "" && typeof input.default_recipient !== "string") {
+		throw new ClientError(422, "The default_recipient field must be a string or null.");
+	}
 	const recId = input.default_recipient === null || input.default_recipient === "" ? null : str(input.default_recipient, 64);
 	let recipientEmail: string | null = null;
 	if (recId) {
@@ -1447,14 +1454,17 @@ api.get("/v1/labels/:id", async (c) => {
 	return c.json({ data: addyLabel(label, label.aliases) });
 });
 api.post("/v1/labels", async (c) => {
+	requireAppSettings(c);
 	const input = await body(c);
 	return c.json({ data: addyLabel(await labelCall(() => createLabel(c.env.DB, { name: input.name, colour: input.colour })), 0) }, 201);
 });
 api.patch("/v1/labels/:id", async (c) => {
+	requireAppSettings(c);
 	const input = await body(c);
 	return c.json({ data: addyLabel(await labelCall(() => updateLabel(c.env.DB, c.req.param("id"), { name: input.name, colour: input.colour }))) });
 });
 api.delete("/v1/labels/:id", async (c) => {
+	requireAppSettings(c);
 	if (!(await deleteLabel(c.env.DB, c.req.param("id")))) throw new ClientError(404, "Not found");
 	return c.body(null, 204);
 });
@@ -1709,6 +1719,7 @@ api.get("/v1/failed-deliveries/:id/download", async (c) => {
 api.post("/v1/failed-deliveries/:id/resend", async (c) => {
 	const row = await c.env.DB.prepare(`${FAILED_SELECT} AND f.id = ?`).bind(c.req.param("id")).first<FailedRow>();
 	if (!row) throw new ClientError(404, "Not found");
+	if (row.resent_at) return c.json({ message: "This failed delivery has already been resent." }, 422);
 	const outcome = await resendStoredForward(c.env, c.get("config"), row.id);
 	if (!outcome.ok) return c.json({ message: outcome.detail }, 422);
 	return c.json({ message: "Email resent successfully.", detail: outcome.detail });

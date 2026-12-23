@@ -242,13 +242,18 @@ export async function updateDomainConfig(
 	await ensureDomainRow(db, match.domain);
 	const sets: string[] = [];
 	const params: unknown[] = [];
+	const next: DomainView = { ...match };
 	if (input.description !== undefined) {
+		const desc = input.description === null ? null : input.description.trim().slice(0, MAX_NOTE_LENGTH) || null;
 		sets.push("description = ?");
-		params.push(input.description === null ? null : input.description.trim().slice(0, MAX_NOTE_LENGTH) || null);
+		params.push(desc);
+		next.description = desc;
 	}
 	if (input.fromName !== undefined) {
+		const name = input.fromName === null ? null : cleanDisplayName(input.fromName, 100);
 		sets.push("from_name = ?");
-		params.push(input.fromName === null ? null : cleanDisplayName(input.fromName, 100));
+		params.push(name);
+		next.fromName = name;
 	}
 	if (input.autoCreateRegex !== undefined) {
 		const raw = input.autoCreateRegex === null ? "" : input.autoCreateRegex.trim();
@@ -257,6 +262,7 @@ export async function updateDomainConfig(
 		}
 		sets.push("auto_create_regex = ?");
 		params.push(raw || null);
+		next.autoCreateRegex = raw || null;
 	}
 	if (input.defaultRecipient !== undefined) {
 		const raw = input.defaultRecipient === null ? "" : normalizeEmail(input.defaultRecipient);
@@ -265,13 +271,16 @@ export async function updateDomainConfig(
 		}
 		sets.push("default_recipient = ?");
 		params.push(raw || null);
+		next.defaultRecipient = raw || null;
 	}
 	if (sets.length) {
+		const ts = now();
 		sets.push("updated_at = ?");
-		params.push(now());
+		params.push(ts);
+		next.updatedAt = ts;
 		await db.prepare(`UPDATE domains SET ${sets.join(", ")} WHERE domain = ?`).bind(...params, match.domain).run();
 	}
-	return (await findDomainById(db, settings, id))!;
+	return next;
 }
 
 export async function setDomainFlag(
@@ -284,16 +293,25 @@ export async function setDomainFlag(
 	const match = await findDomainById(db, settings, id);
 	if (!match) throw new DomainError(404, "Not found");
 	await ensureDomainRow(db, match.domain);
-	await db.prepare(`UPDATE domains SET ${flag} = ?, updated_at = ? WHERE domain = ?`).bind(value ? 1 : 0, now(), match.domain).run();
-	return (await findDomainById(db, settings, id))!;
+	const ts = now();
+	await db.prepare(`UPDATE domains SET ${flag} = ?, updated_at = ? WHERE domain = ?`).bind(value ? 1 : 0, ts, match.domain).run();
+	return {
+		...match,
+		...(flag === "active" ? { active: value } : { defaultAttachedRecipientsOnly: value }),
+		updatedAt: ts,
+	};
 }
 
-export function validateNewDomain(domain: string, existingDomains: string[]): string {
+export function validateNewDomain(domain: string, existingDomains: string[], defaultDestination?: string): string {
 	const cleaned = domain.trim().toLowerCase().replace(/\.$/, "");
 	if (!DOMAIN_PATTERN.test(cleaned)) throw new DomainError(422, "Enter a valid domain name.");
 	if (existingDomains.includes(cleaned)) throw new DomainError(422, "This domain is already configured.");
 	if (existingDomains.length >= MAX_ALIAS_DOMAINS) throw new DomainError(422, `At most ${MAX_ALIAS_DOMAINS} alias domains are allowed.`);
-	const clash = clashingDomain([...existingDomains, cleaned]);
+	const merged = [...existingDomains, cleaned];
+	const clash = clashingDomain(merged);
 	if (clash) throw new DomainError(422, `Domain ${cleaned} conflicts with another configured alias or reverse domain.`);
+	if (defaultDestination && isOwnAddress(defaultDestination, merged)) {
+		throw new DomainError(422, "This domain would loop with the default forwarding address.");
+	}
 	return cleaned;
 }

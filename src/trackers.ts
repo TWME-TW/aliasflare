@@ -101,7 +101,7 @@ export function isTrackerImage(attributes: { src: string | null; width: string |
 	const h = pixelSize(height);
 	if (w !== null && h !== null && w <= 2 && h <= 2) return true;
 	if (style) {
-		const css = style.toLowerCase().replace(/\s+/g, "");
+		const css = style.slice(0, MAX_SRC_LENGTH).toLowerCase().replace(/\s+/g, "");
 		if (/display:none|visibility:hidden/.test(css) && src) return true;
 		const cw = css.match(/(?:^|;)width:(\d+(?:\.\d+)?)px/)?.[1];
 		const ch = css.match(/(?:^|;)height:(\d+(?:\.\d+)?)px/)?.[1];

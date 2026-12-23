@@ -1,4 +1,4 @@
-import PostalMime, { type Email } from "postal-mime";
+import PostalMime, { addressParser, type Email } from "postal-mime";
 import type { AppConfig } from "./config";
 import { bytesToBase64 } from "./crypto";
 import { siteOf } from "./unsubscribe";
@@ -18,7 +18,7 @@ import {
 	cleanAttachment,
 } from "./format";
 import { mailflareReady } from "./config";
-import { aliasDomainOfReverse, isOwnAddress, reverseDomainFor } from "./domains";
+import { aliasDomainOfReverse, isOwnAddress, isReverseDomainOf, reverseDomainFor } from "./domains";
 import { mailflareConfig, sendViaMailflare } from "./mailflare";
 import { loadSettings, type Settings } from "./settings";
 import { MAX_MESSAGE_BYTES } from "./mailflare";
@@ -96,8 +96,52 @@ export function dmarcPassedByCloudflare(value: string | null, fromDomain?: strin
 	const dmarc = results.filter((result) => /^dmarc\s*=/i.test(result));
 	if (dmarc.length !== 1 || !/^dmarc\s*=\s*pass\b/i.test(dmarc[0]!)) return false;
 	if (!fromDomain) return true;
-	const evaluated = dmarc[0]!.match(/(?:^|\s)header\.from\s*=\s*([A-Za-z0-9.-]+)(?=\s|$)/i)?.[1]?.toLowerCase();
-	return evaluated === fromDomain.toLowerCase();
+	// Strip quoted strings before reading header.from so a quoted comment/value cannot forge it.
+	const unquoted = dmarc[0]!.replace(/"(?:[^"\\]|\\.)*"/g, '""');
+	const matches = [...unquoted.matchAll(/(?:^|\s)header\.from\s*=\s*([A-Za-z0-9.-]+)(?=\s|$)/gi)];
+	if (matches.length !== 1) return false;
+	return matches[0]![1]!.toLowerCase() === fromDomain.toLowerCase();
+}
+
+/** Strips RFC 5322 comments `(…)` (including nested comments) while respecting double-quoted strings and escapes. */
+function stripHeaderCommentsAndQuotes(raw: string): string {
+	let out = "";
+	let inQuote = false;
+	let commentDepth = 0;
+	for (let i = 0; i < raw.length; i += 1) {
+		const ch = raw[i]!;
+		if (commentDepth > 0) {
+			if (ch === "\\" && i + 1 < raw.length) i += 1;
+			else if (ch === "(") commentDepth += 1;
+			else if (ch === ")") commentDepth -= 1;
+			continue;
+		}
+		if (inQuote) {
+			if (ch === "\\" && i + 1 < raw.length) i += 1;
+			else if (ch === '"') {
+				inQuote = false;
+				out += '""';
+			}
+			continue;
+		}
+		if (ch === "(") {
+			commentDepth = 1;
+			out += " ";
+		} else if (ch === '"') {
+			inQuote = true;
+		} else {
+			out += ch;
+		}
+	}
+	return out;
+}
+
+function singleParsedMailbox(raw: string): string | null {
+	const entries = addressParser(raw, { flatten: false });
+	if (entries.length !== 1) return null;
+	const entry = entries[0]!;
+	if ("group" in entry && entry.group !== undefined) return null;
+	return parseBareEmail(entry.address);
 }
 
 /**
@@ -109,10 +153,14 @@ export function singleFromHeader(rawHeaders: string): string | null {
 	const fromHeaders = unfolded.filter((line) => /^from\s*:/i.test(line));
 	if (fromHeaders.length !== 1) return null;
 	const raw = fromHeaders[0]!.replace(/^from\s*:/i, "");
-	const stripped = raw.replace(/"(?:[^"\\]|\\.)*"/g, '""');
+	const stripped = stripHeaderCommentsAndQuotes(raw);
 	// A comma, semicolon or colon outside <...> means a list or a group.
 	const outsideAngles = stripped.split(/<[^<>]*>/);
-	return (stripped.match(/@/g) ?? []).length === 1 && !outsideAngles.some((part) => /[,;:]/.test(part)) ? raw.trim() : null;
+	if ((stripped.match(/@/g) ?? []).length !== 1 || outsideAngles.some((part) => /[,;:]/.test(part))) return null;
+	// Also confirm via RFC 5322 addressParser that no hidden list or group survives comment/quote stripping.
+	const entries = addressParser(raw, { flatten: false });
+	if (entries.length !== 1 || ("group" in entries[0]! && entries[0]!.group !== undefined)) return null;
+	return raw.trim();
 }
 
 /**
@@ -129,14 +177,20 @@ export function hasSingleFromHeader(rawHeaders: string): boolean {
  * header names the same address.
  */
 export function singleSender(rawHeaders: string, parsedFrom: string | undefined): string | null {
-	if (!hasSingleFromHeader(rawHeaders)) return null;
+	const unfolded = rawHeaders.replace(/\r?\n[ \t]+/g, " ").split(/\r?\n/);
+	const fromHeaders = unfolded.filter((line) => /^from\s*:/i.test(line));
+	if (fromHeaders.length !== 1) return null;
+	const rawFromVal = fromHeaders[0]!.replace(/^from\s*:/i, "");
+	if (!singleFromHeader(rawHeaders)) return null;
+	const rawFrom = singleParsedMailbox(rawFromVal);
+	if (!rawFrom) return null;
 	if (!parsedFrom || /["<>()\s,;:\\]/.test(parsedFrom) || !/^[^@]+@[^@]+\.[^@]+$/.test(parsedFrom)) return null;
 	const from = parsedFrom.toLowerCase();
-	const unfolded = rawHeaders.replace(/\r?\n[ \t]+/g, " ").split(/\r?\n/);
-	// Every Sender header, not just the first, has to name the same address.
+	if (rawFrom !== from) return null;
+	// Every Sender header, not just the first, has to name the same single address.
 	const senders = unfolded.filter((line) => /^sender\s*:/i.test(line));
 	if (senders.length > 1) return null;
-	if (senders.length === 1 && extractEmail(senders[0]!.replace(/^sender\s*:/i, "")) !== from) return null;
+	if (senders.length === 1 && singleParsedMailbox(senders[0]!.replace(/^sender\s*:/i, "")) !== from) return null;
 	return from;
 }
 
@@ -188,17 +242,31 @@ const ENCODED_AT_PATTERN = /%40|&#0*64;|&#x0*40;|&commat;/gi;
  * owner's earlier replies), holds the owner's address or is one of a forwarded copy no longer known
  * is dropped: it would show the correspondent where the owner's real mailbox is.
  */
-function threadIds(ids: string[], toOriginal: Map<string, string>, owners: string[], reverseDomain: string): string[] {
+function threadIds(
+	ids: string[],
+	toOriginal: Map<string, string>,
+	owners: string[],
+	reverseDomain: string,
+	options: { aliasDomains?: string[]; scrub?: (value: string) => string } = {},
+): string[] {
 	const ownSites = new Set(owners.map((owner) => siteOf(domainOf(owner))).filter(Boolean));
+	const rev = reverseDomain.toLowerCase();
+	const aliasDomains = options.aliasDomains ?? [];
 	return ids.flatMap((id) => {
 		const original = toOriginal.get(id);
 		if (original) {
 			const safe = parseMessageIds(original)[0];
 			return safe ? [safe] : [];
 		}
-		const domain = id.slice(1, -1).split("@").pop() ?? "";
+		const inner = id.slice(1, -1);
+		if (options.scrub && options.scrub(inner) !== inner) return [];
+		const domain = (inner.split("@").pop() ?? "").toLowerCase();
 		const lower = id.toLowerCase();
-		const telling = (domain.includes(".") && ownSites.has(siteOf(domain))) || domain.toLowerCase() === reverseDomain || owners.some((owner) => lower.includes(owner));
+		const telling =
+			(domain.includes(".") && ownSites.has(siteOf(domain))) ||
+			domain === rev ||
+			(aliasDomains.length > 0 && isReverseDomainOf(domain, aliasDomains)) ||
+			owners.some((owner) => lower.includes(owner));
 		return telling ? [] : [id];
 	});
 }
@@ -481,26 +549,25 @@ export async function handleReverseAliasMail(message: ForwardableEmailMessage, e
 		if (replacements.length) out = replaceAddresses(out, replacements, { encodedPlus: true });
 		return out;
 	};
-	if (replacements.length) {
-		if (html) html = replaceAddresses(html, replacements, { encodedPlus: true });
-		if (text) text = replaceAddresses(text, replacements, { encodedPlus: true });
-	}
-
 	const rawInReplyTo = parseMessageIds(email.inReplyTo);
 	const rawReferences = parseMessageIds(email.references);
-	// Map recent references before dropping own-site IDs so surviving earlier IDs are never left unmapped.
-	const parentIds = [...rawInReplyTo, ...rawReferences.slice(-80)];
+	// Map newest references before dropping own-site/reverse-domain IDs so surviving earlier IDs are never evicted by the 80-item lookup cap.
+	const refLookupBudget = Math.max(0, 80 - rawInReplyTo.length);
+	const parentIds = [...rawInReplyTo, ...(refLookupBudget > 0 ? rawReferences.slice(-refLookupBudget) : [])];
 	const toOriginal = await mapForwardedToOriginal(db, contact.alias_address, parentIds);
-	const inReplyTo = threadIds(rawInReplyTo, toOriginal, ownerAddresses, reverseDomain)[0];
-	const references = threadIds(rawReferences, toOriginal, ownerAddresses, reverseDomain).slice(-MAX_REFERENCES);
+	const allAliasDomains = [...settings.aliasDomains, aliasDomain];
+	const inReplyTo = threadIds(rawInReplyTo, toOriginal, ownerAddresses, reverseDomain, { aliasDomains: allAliasDomains, scrub: scrubText })[0];
+	const references = threadIds(rawReferences, toOriginal, ownerAddresses, reverseDomain, { aliasDomains: allAliasDomains, scrub: scrubText }).slice(-MAX_REFERENCES);
 
 	const ownSites = new Set(ownerAddresses.map((owner) => siteOf(domainOf(owner))).filter(Boolean));
 	const scrubBudget = { remaining: MAX_NESTED_EML_PARSES };
 	const files = [];
+	// Rewrite inline Content-IDs before replaceAddresses(html, ...) so cid:<owner-or-reverse> links
+	// still match their original Content-ID in HTML before address scrubbing runs.
 	for (const [index, attachment] of email.attachments.entries()) {
 		const cleaned = cleanAttachment(attachment, index);
 		const scrubbedFilename = cleanAttachment({ filename: scrubText(cleaned.filename), mimeType: cleaned.type }, index).filename;
-		const scrubbedCid = scrubContentId(cleaned.contentId, ownSites, scrubText);
+		const scrubbedCid = scrubContentId(cleaned.contentId, ownSites, scrubText, { reverseDomain, aliasDomains: allAliasDomains });
 		if (html && cleaned.contentId && scrubbedCid && scrubbedCid !== cleaned.contentId) {
 			html = rewriteContentId(html, cleaned.contentId, scrubbedCid);
 		}
@@ -511,11 +578,21 @@ export async function handleReverseAliasMail(message: ForwardableEmailMessage, e
 			inline: attachment.disposition === "inline" || !!attachment.related,
 			content:
 				addressParts[index] === "message"
-					? await scrubAttachedMessage(attachment.content as ArrayBuffer, replacements, stripSignedLinks, { ownSites, removeBanner, budget: scrubBudget })
+					? await scrubAttachedMessage(attachment.content as ArrayBuffer, replacements, stripSignedLinks, {
+							ownSites,
+							reverseDomain,
+							aliasDomains: allAliasDomains,
+							removeBanner,
+							budget: scrubBudget,
+						})
 					: addressParts[index]
 						? rewriteAttachment(attachment.content as ArrayBuffer, addressParts[index], replacements, { stripLinks: stripSignedLinks })
 						: (attachment.content as ArrayBuffer),
 		});
+	}
+	if (replacements.length) {
+		if (html) html = replaceAddresses(html, replacements, { encodedPlus: true });
+		if (text) text = replaceAddresses(text, replacements, { encodedPlus: true });
 	}
 	const refused = viaMailflare ? null : unsendableAttachments(config.outboundProvider, files.map((file) => file.filename));
 	if (refused) {

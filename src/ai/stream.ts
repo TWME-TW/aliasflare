@@ -131,7 +131,8 @@ export async function readOpenAiStream(stream: ReadableStream<Uint8Array>, signa
 				const name = typeof fn.name === "string" ? fn.name : "";
 				calls.set(key, { id: part.id, function: { name, arguments: args } });
 				lastKey = key;
-				count.charge(64);
+				const idLen = typeof part.id === "string" ? part.id.length : 0;
+				count.charge(64 + idLen);
 				count.add("tool", name + args, name);
 			}
 		}

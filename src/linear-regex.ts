@@ -73,7 +73,11 @@ function parse(pattern: string): Node {
 		if (match[0] === "+") return { kind: "repeat", item, min: 1, max: Infinity };
 		if (match[0] === "?") return { kind: "repeat", item, min: 0, max: 1 };
 		const min = Number(match[1]);
-		return { kind: "repeat", item, min, max: match[2] ? (match[3] ? Number(match[3]) : Infinity) : min };
+		const max = match[2] ? (match[3] ? Number(match[3]) : Infinity) : min;
+		if (!Number.isSafeInteger(min) || min > MAX_STATES || (max !== Infinity && (!Number.isSafeInteger(max) || max > MAX_STATES || max < min))) {
+			throw new Unsupported();
+		}
+		return { kind: "repeat", item, min, max };
 	};
 
 	const single = (): Node => {

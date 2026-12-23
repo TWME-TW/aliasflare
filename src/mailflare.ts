@@ -11,7 +11,7 @@ import { discard, readLimited, readTextLimited } from "./streams";
 
 /** JMAP answers here are a few small objects; a larger one is refused rather than buffered. */
 const MAX_JSON_BYTES = 1024 * 1024;
-const INTERNAL_HOST = /(^|\.)(localhost|localdomain|local|internal|intranet|lan|home|corp|arpa)$/;
+const INTERNAL_HOST = /(^|\.)(localhost|localdomain|local|internal|intranet|lan|home|corp|arpa|invalid)$/;
 
 function validJmapSegment(value: string): boolean {
 	return !!value && value !== "." && value !== ".." && !/[\\/\u0000-\u001f\u007f]/.test(value);

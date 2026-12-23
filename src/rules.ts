@@ -477,15 +477,15 @@ export async function activeRules(db: D1Database, kind: RuleKind): Promise<Rule[
 	return results.map(parse);
 }
 
-/** The combined actions of every active rule that matches. `rules` when they were read already, for a message to several recipients. */
-export async function runRules(db: D1Database, kind: RuleKind, message: RuleMessage, rules?: Rule[]): Promise<RuleOutcome> {
+/** Evaluates active rules without writing application counts back to D1. */
+export function evaluateRules(rules: Rule[], kind: RuleKind, message: RuleMessage): RuleOutcome {
 	const outcome: RuleOutcome = { applied: [] };
 	const normalized = normalizeMessage(message);
 	const candidates = [...new Set([message.sender, ...(message.senders ?? [])].filter(Boolean).map(normalizeEmail))];
 	// Who may exempt a message from "does not end with ...": the From address unless it is spoofed (DMARC
 	// fail / missing / multiple From), and the envelope sender only when SPF passed for it.
 	const negativeCandidates = [...(message.spoofed ? [] : [message.sender]), ...(message.envelopeVerified && message.envelopeSender ? [message.envelopeSender] : [])].map(normalizeEmail);
-	for (const rule of rules ?? (await activeRules(db, kind))) {
+	for (const rule of rules) {
 		const actions = kind !== "forwards" ? rule.actions.filter((action) => REPLY_ACTIONS.includes(action.type)) : rule.actions;
 		if (!actions.length) continue;
 		const protectiveMatched = actions.some((action) => PROTECTIVE.includes(action.type)) && protectiveRuleMatches(rule, normalized, candidates, negativeCandidates);
@@ -521,12 +521,23 @@ export async function runRules(db: D1Database, kind: RuleKind, message: RuleMess
 			else if (action.type === "webhook" && (outcome.webhooks ??= []).length < MAX_WEBHOOKS) outcome.webhooks.push({ rule: rule.name, url: action.value });
 		}
 		if (applied) outcome.applied.push(rule.id);
-		if (outcome.block) break;
+		if (outcome.block || outcome.quarantineInMailbox) break;
 	}
-	if (outcome.applied.length) {
-		const timestamp = now();
-		await db.batch(outcome.applied.map((id) => db.prepare("UPDATE rules SET applied = applied + 1, last_applied = ? WHERE id = ?").bind(timestamp, id)));
-	}
+	return outcome;
+}
+
+/** Records rule usage counts for a set of applied rule IDs (deduplicated). */
+export async function recordRuleApplications(db: D1Database, appliedIds: string[]): Promise<void> {
+	const unique = [...new Set(appliedIds)];
+	if (!unique.length) return;
+	const timestamp = now();
+	await db.batch(unique.map((id) => db.prepare("UPDATE rules SET applied = applied + 1, last_applied = ? WHERE id = ?").bind(timestamp, id)));
+}
+
+/** The combined actions of every active rule that matches. `rules` when they were read already, for a message to several recipients. */
+export async function runRules(db: D1Database, kind: RuleKind, message: RuleMessage, rules?: Rule[]): Promise<RuleOutcome> {
+	const outcome = evaluateRules(rules ?? (await activeRules(db, kind)), kind, message);
+	await recordRuleApplications(db, outcome.applied);
 	return outcome;
 }
 

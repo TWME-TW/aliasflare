@@ -9,7 +9,7 @@ import { Hono, type Context } from "hono";
 import PostalMime from "postal-mime";
 import type { AppEnv } from "./auth";
 import { ensureAlias, newId, now, recordEvent, SMTP_AUTO_SOURCE, type AliasRow } from "./db";
-import { bytesToBase64 } from "./crypto";
+import { base64ToBytes, bytesToBase64 } from "./crypto";
 import { getDomainRow } from "./domain-settings";
 import { cleanAttachment, cleanDisplayName, cleanSubjectLine, domainOf, extractEmail, normalizeEmail, parseMessageIds } from "./format";
 import {
@@ -35,7 +35,7 @@ import { mailflareReady } from "./config";
 import { mailflareConfig, sendViaMailflare } from "./mailflare";
 import { parseMailCredentials, verifyMailPassword, type MailPasswordRow, type MailProtocol } from "./mail-passwords";
 import { OUTBOUND_ATTACHMENT_LIMITS, sendOutbound, unsendableAttachments, type OutboundAttachment } from "./outbound";
-import { activeRules, runRules } from "./rules";
+import { activeRules, evaluateRules, recordRuleApplications } from "./rules";
 import { clientKey } from "./ratelimit";
 import { loadSettings, type Settings } from "./settings";
 import { readLimited, readTextLimited } from "./streams";
@@ -75,16 +75,7 @@ async function readGatewayJson<T>(
 	}
 }
 
-function base64ToUint8Array(b64: string): Uint8Array | null {
-	try {
-		const bin = atob(b64.replace(/\s+/g, ""));
-		const out = new Uint8Array(bin.length);
-		for (let i = 0; i < bin.length; i += 1) out[i] = bin.charCodeAt(i);
-		return out;
-	} catch {
-		return null;
-	}
-}
+const base64ToUint8Array = base64ToBytes;
 
 const POP3_ARCHIVED_FLAG = "$Pop3Archived";
 
@@ -253,10 +244,28 @@ mailGateway.get("/imap/folders/:folder/messages", async (c) => {
 	const limit = Math.min(2000, Math.max(1, Math.floor(Number(c.req.query("limit") ?? 1000)) || 1000));
 	const uidState = await folderUidState(c.env.DB, folder);
 	const { results } = await c.env.DB.prepare(
-		"SELECT * FROM mailbox_messages WHERE folder = ? AND uid > ? ORDER BY uid ASC LIMIT ?",
+		`SELECT id, uid, flags, size_bytes, LENGTH(snippet) AS snippet_len, COALESCE(LENGTH(raw_headers), 0) AS raw_headers_len,
+		        created_at, subject, from_address, from_name, to_address, alias_address, snippet, reason, storage_kind
+		 FROM mailbox_messages WHERE folder = ? AND uid > ? ORDER BY uid ASC LIMIT ?`,
 	)
 		.bind(folder, sinceUid, limit)
-		.all<MailboxMessageRow>();
+		.all<{
+			id: string;
+			uid: number;
+			flags: string;
+			size_bytes: number;
+			snippet_len: number;
+			raw_headers_len: number;
+			created_at: number;
+			subject: string;
+			from_address: string;
+			from_name: string | null;
+			to_address: string;
+			alias_address: string | null;
+			snippet: string;
+			reason: string | null;
+			storage_kind: string;
+		}>();
 	return c.json({
 		folder,
 		uidvalidity: uidState.uidvalidity,
@@ -265,7 +274,7 @@ mailGateway.get("/imap/folders/:folder/messages", async (c) => {
 			id: row.id,
 			uid: row.uid,
 			flags: parseFlags(row.flags),
-			size: row.size_bytes || row.snippet.length + (row.raw_headers?.length ?? 0),
+			size: row.size_bytes || row.snippet_len + row.raw_headers_len,
 			internalDate: new Date(row.created_at * 1000).toISOString(),
 			createdAt: row.created_at,
 			subject: row.subject,
@@ -332,6 +341,7 @@ mailGateway.post("/imap/messages/:id/copy", async (c) => {
 		reasonDetail: original.reason_detail,
 		flags: original.flags,
 		raw,
+		skipParse: true,
 	});
 	if (!copied) return c.json({ error: "Failed to copy message" }, 500);
 	return c.json({ id: copied.id, folder: copied.folder, uid: copied.uid });
@@ -341,7 +351,7 @@ mailGateway.post("/imap/folders/:folder/expunge", async (c) => {
 	const folder = c.req.param("folder");
 	if (!isMailboxFolder(folder)) return c.json({ error: "Unknown folder" }, 404);
 	const { results } = await c.env.DB.prepare(
-		"SELECT id, uid, storage_kind, storage_key FROM mailbox_messages WHERE folder = ? AND flags LIKE '%\\Deleted%' ORDER BY uid ASC LIMIT 500",
+		"SELECT id, uid, storage_kind, storage_key FROM mailbox_messages WHERE folder = ? AND flags LIKE '%\"\\\\Deleted\"%' ORDER BY uid ASC LIMIT 500",
 	)
 		.bind(folder)
 		.all<{ id: string; uid: number; storage_kind: string; storage_key: string | null }>();
@@ -390,18 +400,18 @@ mailGateway.get("/pop3/messages", async (c) => {
 	const folders = settings.pop3Folders.length ? settings.pop3Folders : (["INBOX"] as MailboxFolder[]);
 	const placeholders = folders.map(() => "?").join(", ");
 	const { results } = await c.env.DB.prepare(
-		`SELECT id, folder, uid, size_bytes, snippet, raw_headers, created_at FROM mailbox_messages
-		 WHERE folder IN (${placeholders}) AND flags NOT LIKE '%\\Deleted%' AND flags NOT LIKE '%$Pop3Archived%'
+		`SELECT id, folder, uid, size_bytes, LENGTH(snippet) AS snippet_len, COALESCE(LENGTH(raw_headers), 0) AS raw_headers_len, created_at FROM mailbox_messages
+		 WHERE folder IN (${placeholders}) AND flags NOT LIKE '%"\\\\Deleted"%' AND flags NOT LIKE '%"$Pop3Archived"%'
 		 ORDER BY created_at ASC, uid ASC LIMIT 2000`,
 	)
 		.bind(...folders)
-		.all<{ id: string; folder: string; uid: number; size_bytes: number; snippet: string; raw_headers: string | null; created_at: number }>();
+		.all<{ id: string; folder: string; uid: number; size_bytes: number; snippet_len: number; raw_headers_len: number; created_at: number }>();
 	return c.json({
 		messages: results.map((row) => ({
 			id: row.id,
 			uidl: row.id,
 			folder: row.folder,
-			size: row.size_bytes || row.snippet.length + (row.raw_headers?.length ?? 0),
+			size: row.size_bytes || row.snippet_len + row.raw_headers_len,
 			createdAt: row.created_at,
 		})),
 	});
@@ -445,21 +455,6 @@ mailGateway.post("/smtp/send", async (c) => {
 	const cred = c.get("mailCred");
 	const db = c.env.DB;
 
-	// Enforce hourly SMTP submission rate limit per credential (plus a global safety ceiling) so
-	// one noisy or leaked App Password cannot lock out other credentials.
-	const hourAgo = now() - 3600;
-	const credPrefix = `[${cred.id}] `;
-	const rateRow = await db
-		.prepare(
-			"SELECT COUNT(*) AS total, SUM(CASE WHEN substr(detail, 1, ?) = ? THEN 1 ELSE 0 END) AS by_cred FROM events WHERE kind = 'smtp_send' AND created_at > ?",
-		)
-		.bind(credPrefix.length, credPrefix, hourAgo)
-		.first<{ total: number; by_cred: number | null }>();
-	const globalLimit = Math.max(settings.smtpRateLimitPerHour * 4, 200);
-	if (Number(rateRow?.by_cred ?? 0) >= settings.smtpRateLimitPerHour || Number(rateRow?.total ?? 0) >= globalLimit) {
-		return c.json({ error: "Hourly SMTP rate limit exceeded" }, 429);
-	}
-
 	const jsonRes = await readGatewayJson<{ mailFrom?: string; rcptTo?: string[]; raw?: string }>(c, MAX_GATEWAY_JSON_BODY_BYTES);
 	if (!jsonRes.ok) return c.json({ error: jsonRes.error }, jsonRes.status);
 	const body = jsonRes.data;
@@ -473,6 +468,21 @@ mailGateway.post("/smtp/send", async (c) => {
 		MAX_SMTP_RECIPIENTS,
 	);
 	if (!recipients.length) return c.json({ error: "No valid recipients" }, 400);
+
+	// Enforce hourly SMTP submission rate limit per credential (plus a global safety ceiling),
+	// accounting for every recipient so multi-recipient sends cannot amplify the quota by 20x.
+	const hourAgo = now() - 3600;
+	const credPrefix = `[${cred.id}] `;
+	const rateRow = await db
+		.prepare(
+			"SELECT COUNT(*) AS total, SUM(CASE WHEN substr(detail, 1, ?) = ? THEN 1 ELSE 0 END) AS by_cred FROM events WHERE kind = 'smtp_send' AND created_at > ?",
+		)
+		.bind(credPrefix.length, credPrefix, hourAgo)
+		.first<{ total: number; by_cred: number | null }>();
+	const globalLimit = Math.max(settings.smtpRateLimitPerHour * 4, 200);
+	if (Number(rateRow?.by_cred ?? 0) + recipients.length > settings.smtpRateLimitPerHour || Number(rateRow?.total ?? 0) + recipients.length > globalLimit) {
+		return c.json({ error: "Hourly SMTP rate limit exceeded" }, 429);
+	}
 
 	const rawBytes = base64ToUint8Array(body.raw);
 	if (!rawBytes || rawBytes.byteLength === 0 || rawBytes.byteLength > MAX_GATEWAY_RAW_BYTES) {
@@ -517,12 +527,13 @@ mailGateway.post("/smtp/send", async (c) => {
 	const fromHeader = displayName ? { name: displayName, email: alias.address } : alias.address;
 
 	// Apply rules configured for outgoing sends/replies across every recipient so secondary
-	// recipients cannot bypass a block rule.
+	// recipients cannot bypass a block rule, recording rule usage once per message.
 	let removeAttachments = false;
 	let ruleSubject: string | null = null;
+	const appliedRuleIds: string[] = [];
 	const sendRules = await activeRules(db, "sends");
 	for (const rcpt of recipients) {
-		const rules = await runRules(db, "sends", {
+		const rules = evaluateRules(sendRules, "sends", {
 			sender: alias.address,
 			senders: [alias.address],
 			displayFrom: displayName || null,
@@ -530,13 +541,16 @@ mailGateway.post("/smtp/send", async (c) => {
 			alias: alias.address,
 			aliasDescription: alias.note,
 			recipient: rcpt,
-		}, sendRules);
+		});
 		if (rules.block) {
-			return c.json({ error: `Blocked by rule: ${rules.block}` }, 403);
+			await recordRuleApplications(db, rules.applied);
+			return c.json({ error: `Blocked by rule: ${sanitizeHeaderValue(rules.block)}` }, 403);
 		}
 		if (rules.removeAttachments) removeAttachments = true;
 		if (ruleSubject === null && rules.subject) ruleSubject = rules.subject;
+		appliedRuleIds.push(...rules.applied);
 	}
+	await recordRuleApplications(db, appliedRuleIds);
 	const effectiveSubject = cleanSubjectLine(ruleSubject ?? subject).slice(0, 500) || "(no subject)";
 
 	const viaMailflare = !!(alias.mailbox_id && mailflareReady(config));
@@ -566,6 +580,18 @@ mailGateway.post("/smtp/send", async (c) => {
 	const extraHeaders: Record<string, string> = {};
 	if (inReplyTo) extraHeaders["In-Reply-To"] = inReplyTo;
 	if (references.length) extraHeaders.References = references.join(" ");
+
+	// Reserve per-recipient hourly quota before outbound network I/O so concurrent requests
+	// cannot race past smtpRateLimitPerHour (and update aliases.last_used_at in the same batch).
+	const reserveAt = now();
+	await db.batch([
+		...recipients.map((rcpt) =>
+			db
+				.prepare("INSERT INTO events (id, kind, contact_id, alias_address, status, detail, created_at) VALUES (?, 'smtp_send', NULL, ?, 'ok', ?, ?)")
+				.bind(newId("ev"), alias.address, `${credPrefix}SMTP sent to ${normalizeEmail(rcpt)}`.slice(0, 1000), reserveAt),
+		),
+		db.prepare("UPDATE aliases SET last_used_at = ? WHERE address = ?").bind(reserveAt, alias.address),
+	]);
 
 	const sentIds: string[] = [];
 	const notSent: string[] = [];
@@ -606,7 +632,7 @@ mailGateway.post("/smtp/send", async (c) => {
 				sentIds.push(res.messageId || newId("smtp"));
 			}
 		} catch (error) {
-			notSent.push(`${cleanTo}: ${error instanceof Error ? error.message : String(error)}`.slice(0, 300));
+			notSent.push(`${cleanTo}: ${sanitizeHeaderValue(error instanceof Error ? error.message : String(error))}`.slice(0, 300));
 		}
 	}
 	if (notSent.length) {
@@ -627,17 +653,9 @@ mailGateway.post("/smtp/send", async (c) => {
 		}
 		// SMTP has no partial success after DATA: with nothing sent the client may try again, but
 		// once a copy went out a retry would send it twice, so the rest is recorded in Failed.
-		if (!sentIds.length) return c.json({ error: `Failed to send: ${detail.slice(0, 200)}` }, 502);
+		if (!sentIds.length) return c.json({ error: `Failed to send: ${sanitizeHeaderValue(detail).slice(0, 200)}` }, 502);
 		await recordEvent(db, { kind: "send", aliasAddress: alias.address, status: "failed", detail: `SMTP not sent to ${detail}` }).catch(() => undefined);
 	}
-
-	await recordEvent(db, {
-		kind: "smtp_send",
-		aliasAddress: alias.address,
-		status: "ok",
-		detail: `${credPrefix}SMTP sent to ${recipients.join(", ")}`,
-	});
-	await db.prepare("UPDATE aliases SET last_used_at = ? WHERE address = ?").bind(now(), alias.address).run();
 
 	if (settings.mailboxEnabled && settings.storeSentCopy) {
 		await storeMailboxMessage(c.env, config, settings, {

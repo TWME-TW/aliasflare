@@ -106,6 +106,8 @@ export const PASSKEY_SCRIPT = `
     form.addEventListener("submit", async (event) => {
       // The page script asked first (data-confirm) and the answer was no.
       if (event.defaultPrevented || !form.reportValidity()) return;
+      const submitter = event.submitter;
+      if (submitter && submitter.hasAttribute && submitter.hasAttribute("data-no-reauth")) return;
       // data-reauth="a b" asks only when one of these fields got a new value.
       const fields = form.dataset.reauth ? form.dataset.reauth.split(" ") : [];
       if (fields.length && !fields.some((name) => {
@@ -114,10 +116,17 @@ export const PASSKEY_SCRIPT = `
       })) return;
       event.preventDefault();
       show(form, "");
-      const button = form.querySelector("button");
+      const button = (submitter && submitter.tagName === "BUTTON") ? submitter : form.querySelector("button");
       if (button) { button.disabled = true; button.setAttribute("aria-busy", "true"); }
       try {
         if (window.PublicKeyCredential) await reauth();
+        if (submitter && submitter.name) {
+          const hidden = document.createElement("input");
+          hidden.type = "hidden";
+          hidden.name = submitter.name;
+          hidden.value = submitter.value || "";
+          form.appendChild(hidden);
+        }
         form.submit();
       } catch (error) {
         failed(form, error);

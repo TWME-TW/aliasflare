@@ -212,7 +212,7 @@ function parseContentType(raw: string): { mediaType: string; params: [string, st
 
 /** PGP/MIME (RFC 3156) from the top-level Content-Type: already encrypted, signed, or neither. */
 export function pgpKind(headerBlock: string | null): "encrypted" | "signed" | null {
-	if (!headerBlock || /[\u0000\r](?!\n)/.test(headerBlock)) return null;
+	if (!headerBlock || /\u0000|\r(?!\n)/.test(headerBlock)) return null;
 	// Multiple Content-Type headers are ambiguous (clients disagree on which wins) and are refused.
 	// Allow obsolete RFC 5322 whitespace before the colon so it matches how mail parsers read headers.
 	const matches = [...headerBlock.matchAll(/^content-type[ \t]*:([^\r\n]*(?:\r?\n[ \t][^\r\n]*)*)/gim)];

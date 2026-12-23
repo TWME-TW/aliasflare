@@ -39,7 +39,7 @@ import { aliasDomainOfReverse, clashingDomain, contactReverseAddress, isOwnAddre
 import { verifyWebhookSignature } from "./crypto";
 import { deleteAliasStatement, restoreAliasStatement, ensureAlias, ensureContact, getAlias, isForwardMode, newId, now, setDestinationStatements, setForwardMode, type AliasRow, type BlocklistRow, type ContactRow } from "./db";
 import { domainRowStatement, getDomainRow, type DomainRow } from "./domain-settings";
-import { parseInlineSend, cleanAttachment, cleanDisplayName, cleanSubjectLine, domainOf, extractEmail, hostnameOf, isPublicHost, likePattern, MAX_NOTE_LENGTH, normalizeEmail, pageParam } from "./format";
+import { parseBareEmail, parseInlineSend, cleanAttachment, cleanDisplayName, cleanSubjectLine, domainOf, extractEmail, hostnameOf, isPublicHost, likePattern, MAX_NOTE_LENGTH, normalizeEmail, pageParam } from "./format";
 import { dmarcVerifiedSender, handleDirectInbound, handleInbound, resendMailboxMessage, type InboundEvent } from "./forward";
 import {
 	deleteMailboxMessage,
@@ -59,7 +59,7 @@ import { DEFAULT_MAILBOX_PAGE_SIZE, mailboxComposePage, mailboxDetailPage, mailb
 import { listMailflareEmails, mailflareConfig, sendViaMailflare } from "./mailflare";
 import { buildMime, newMessageId } from "./mime";
 import { sendOutbound } from "./outbound";
-import { resolveStorageBackend, validS3Endpoint } from "./storage";
+import { normalizeS3Bucket, resolveStorageBackend, validS3Endpoint, validS3Target } from "./storage";
 import PostalMime from "postal-mime";
 import { exportAliases } from "./export";
 import {
@@ -203,6 +203,16 @@ app.use("*", async (c, next) => {
 	}
 	// The client APIs, MCP, Mail Gateway, and public endpoints are open to anyone with the URL:
 	// their limits and edge lockouts come before any D1 read.
+	// Short-circuit CORS preflight for /api/* before D1 reads so unauthenticated OPTIONS floods
+	// cannot bypass rate limits to drive D1 queries.
+	if (c.req.method === "OPTIONS" && (c.req.path === "/api" || c.req.path.startsWith("/api/")) && !reqHost.startsWith(`${WKD_SUBDOMAIN}.`)) {
+		c.header("Access-Control-Allow-Origin", "*");
+		c.header("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS");
+		c.header("Access-Control-Allow-Headers", "Authorization, Authentication, Content-Type, X-Requested-With");
+		c.header("Access-Control-Max-Age", "86400");
+		c.header("Cache-Control", "no-store");
+		return c.body(null, 204);
+	}
 	const isApiSurface =
 		c.req.path === "/api" ||
 		c.req.path.startsWith("/api/") ||
@@ -211,10 +221,8 @@ app.use("*", async (c, next) => {
 		c.req.path === "/mail-api" ||
 		c.req.path.startsWith("/mail-api/");
 	if (isApiSurface) {
-		if (!(c.req.method === "OPTIONS" && (c.req.path === "/api" || c.req.path.startsWith("/api/")))) {
-			const throttled = await apiThrottled(c.env, c.req.header("CF-Connecting-IP"));
-			if (throttled) return throttled;
-		}
+		const throttled = await apiThrottled(c.env, c.req.header("CF-Connecting-IP"));
+		if (throttled) return throttled;
 	} else if (c.env.API_RATE_LIMIT) {
 		const client = clientKey(c.req.header("CF-Connecting-IP"));
 		if (!(await c.env.API_RATE_LIMIT.limit({ key: `pub:${client}` })).success) {
@@ -921,7 +929,9 @@ export function attachmentContentType(type: string): string {
 }
 
 function attachmentDisposition(filename: string): string {
-	const cleaned = filename.replace(/[\u0000-\u001f\u007f"/\\]+/g, "_").slice(0, 120) || "attachment";
+	// Strip lone UTF-16 surrogates after slicing so encodeURIComponent never throws URIError on emoji filenames.
+	const sliced = filename.replace(/[\u0000-\u001f\u007f"/\\]+/g, "_").slice(0, 120);
+	const cleaned = sliced.replace(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g, "_") || "attachment";
 	const ascii = cleaned.replace(/[^\x20-\x7e]/g, "_").replace(/[;"]/g, "_") || "attachment";
 	const encoded = encodeURIComponent(cleaned).replace(/[!'()*]/g, (ch) => `%${ch.charCodeAt(0).toString(16).toUpperCase()}`);
 	return `attachment; filename="${ascii}"; filename*=UTF-8''${encoded}`;
@@ -929,20 +939,21 @@ function attachmentDisposition(filename: string): string {
 
 app.post("/mailbox/compose", async (c) => {
 	const form = await c.req.parseBody();
-	const fromAddr = normalizeEmail(typeof form.from === "string" ? form.from : "");
+	const fromAddr = parseBareEmail(typeof form.from === "string" ? form.from : "");
 	const toAddr = extractEmail(typeof form.to === "string" ? form.to : "");
 	const subject = cleanSubjectLine(typeof form.subject === "string" ? form.subject : "").slice(0, 500) || "(no subject)";
 	const text = typeof form.text === "string" ? form.text : "";
 	const config = c.get("config");
 	const settings = c.get("settings") ?? (await loadSettings(c.env.DB));
-	let alias = fromAddr ? await getAlias(c.env.DB, fromAddr) : null;
-	if (alias?.deleted_at || !toAddr || !fromAddr) return redirectWithNotice(c, "/mailbox/compose", "notice.mbSendFailed");
+	if (!toAddr || !fromAddr) return redirectWithNotice(c, "/mailbox/compose", "notice.mbSendFailed");
+	let alias = await getAlias(c.env.DB, fromAddr);
+	if (alias?.deleted_at || alias?.forward_mode === "none") return redirectWithNotice(c, "/mailbox/compose", "notice.mbSendFailed");
+	const domain = domainOf(fromAddr);
+	const domainRow = await getDomainRow(c.env.DB, domain);
+	if (domainRow && domainRow.active === 0) return redirectWithNotice(c, "/mailbox/compose", "notice.mbSendFailed");
 	if (!alias) {
 		// A new From address on one of our alias domains creates that alias, then sends from it.
-		const domain = domainOf(fromAddr);
 		if (!settings.aliasDomains.includes(domain)) return redirectWithNotice(c, "/mailbox/compose", "notice.mbSendFailed");
-		const domainRow = await getDomainRow(c.env.DB, domain);
-		if (domainRow && domainRow.active === 0) return redirectWithNotice(c, "/mailbox/compose", "notice.mbSendFailed");
 		alias = await ensureAlias(c.env.DB, fromAddr, "", { forwardEnabled: settings.autoForwardNewAliases, note: "Created from compose" });
 	}
 	const displayName = cleanDisplayName(alias.name || settings.defaultFromName) ?? "";
@@ -1019,11 +1030,11 @@ app.get("/mailbox/:id/html", async (c) => {
 		"default-src 'none'; style-src 'unsafe-inline'; img-src data:; form-action 'none'; base-uri 'none'; frame-ancestors 'self'; sandbox",
 	);
 	c.header("X-Frame-Options", "SAMEORIGIN");
+	c.header("X-DNS-Prefetch-Control", "off");
 	c.header("Cache-Control", "no-store");
-	// A meta-refresh or <base> would navigate the preview (even inside the sandbox) to an
-	// attacker-controlled page. Matching whole tags is fooled by a ">" inside an attribute value;
-	// renaming the tag is not: an unknown <x-meta> or <x-base> element does nothing.
-	return c.html(parsed.html.replace(/<(\/?)(meta|base)(?=[\s/>])/gi, "<$1x-$2"));
+	// A meta-refresh, <base>, or <link rel="dns-prefetch"/"preconnect"> would navigate or leak DNS
+	// lookups outside CSP default-src 'none'. Renaming the tag neutralizes it regardless of attributes.
+	return c.html(parsed.html.replace(/<(\/?)(meta|base|link)(?=[\s/>])/gi, "<$1x-$2"));
 });
 
 app.get("/mailbox/:id/raw", async (c) => {
@@ -1345,8 +1356,7 @@ app.get("/settings/mailbox", async (c) =>
 app.post("/settings/mailbox", async (c) => {
 	const form = await c.req.parseBody();
 	const current = c.get("settings") ?? (await loadSettings(c.env.DB));
-	const settings = normalizeSettings({
-		...current,
+	const mailboxPatch = {
 		mailboxEnabled: form.mailboxEnabled === "1",
 		storeFailed: form.storeFailed === "1",
 		storeSkippedAliasOff: form.storeSkippedAliasOff === "1",
@@ -1369,9 +1379,13 @@ app.post("/settings/mailbox", async (c) => {
 		pop3DeleteAction: form.pop3DeleteAction,
 		smtpFromPolicy: form.smtpFromPolicy,
 		smtpRateLimitPerHour: form.smtpRateLimitPerHour,
-	});
-	const { pgpRecipients: _kept, ...changed } = settings;
-	await saveSettingKeys(c.env.DB, changed);
+	};
+	const settings = normalizeSettings({ ...current, ...mailboxPatch });
+	const onlyMailbox: Partial<typeof settings> = {};
+	for (const key of Object.keys(mailboxPatch) as (keyof typeof mailboxPatch)[]) {
+		(onlyMailbox as Record<string, unknown>)[key] = settings[key];
+	}
+	await saveSettingKeys(c.env.DB, onlyMailbox);
 	return savedNotice(c, "/settings/mailbox", "notice.settingsSaved", true);
 });
 
@@ -1637,8 +1651,11 @@ app.post("/connection/cloudflare", async (c) => {
 	const text = (key: string) => (typeof form[key] === "string" ? (form[key] as string).trim() : "");
 	const values: Record<string, string> = {};
 	// The token can edit the zone, so it is used for this request only and never stored.
-	// A CLOUDFLARE_API_TOKEN secret is the way to keep one; an older stored token is removed.
+	// A CLOUDFLARE_API_TOKEN secret is the way to keep one; using it requires a recent passkey check.
 	const token = fixed.has("cloudflareApiToken") ? c.get("config").cloudflareApiToken : text("cloudflareApiToken");
+	if (fixed.has("cloudflareApiToken") && token && !(await recentlyVerified(c))) {
+		return redirectWithNotice(c, "/connection", "notice.reauth");
+	}
 	await c.env.DB.prepare("DELETE FROM config WHERE key = 'cloudflareApiToken'").run();
 	if (!fixed.has("workerName")) {
 		const name = text("workerName").toLowerCase();
@@ -1750,9 +1767,9 @@ app.post("/connection", async (c) => {
 		values.workersPlan = text("workersPlan");
 	}
 	// S3-compatible mailbox storage fields.
+	const s3BlockedHosts = [reqHost, ...[config.publicUrl, values.publicUrl, config.siteOrigin, config.mailflareUrl, values.mailflareUrl].map(hostnameOf)].filter((h): h is string => !!h);
 	if (!fixed.has("mailboxS3Endpoint") && typeof form.mailboxS3Endpoint === "string") {
-		const selfHosts = [reqHost, ...[config.publicUrl, values.publicUrl, config.siteOrigin].map(hostnameOf)].filter((h): h is string => !!h);
-		const ep = validS3Endpoint(text("mailboxS3Endpoint"), selfHosts);
+		const ep = validS3Endpoint(text("mailboxS3Endpoint"), s3BlockedHosts);
 		if (ep === null) return redirectWithNotice(c, "/connection", "notice.badS3");
 		values.mailboxS3Endpoint = ep;
 	}
@@ -1761,6 +1778,17 @@ app.post("/connection", async (c) => {
 	}
 	if (!fixed.has("mailboxS3PathStyle") && form.mailboxS3PathStyleShown === "1") {
 		values.mailboxS3PathStyle = form.mailboxS3PathStyle === "1" ? "true" : "false";
+	}
+	// Validate the composite virtual-hosted hostname (<bucket>.<endpoint>) against ownHosts/Mailflare too.
+	const nextS3Endpoint = values.mailboxS3Endpoint ?? config.mailboxS3.endpoint;
+	const nextS3Bucket = values.mailboxS3Bucket !== undefined ? normalizeS3Bucket(values.mailboxS3Bucket) : config.mailboxS3.bucket;
+	const nextS3PathStyle =
+		values.mailboxS3PathStyle !== undefined
+			? values.mailboxS3PathStyle !== "false" && values.mailboxS3PathStyle !== "0"
+			: config.mailboxS3.pathStyle;
+	if (nextS3Endpoint && nextS3Bucket && !nextS3PathStyle) {
+		const previewS3 = { ...config.mailboxS3, endpoint: nextS3Endpoint, bucket: nextS3Bucket, pathStyle: false, accessKeyId: "k", secretAccessKey: "s" };
+		if (!validS3Target(previewS3, s3BlockedHosts)) return redirectWithNotice(c, "/connection", "notice.badS3");
 	}
 	// Secret fields are write-only: blank keeps the stored value.
 	for (const key of ["mailflareApiKey", "webhookSecret", "outboundApiKey", "mailboxS3SecretAccessKey"] as const) {
@@ -2255,6 +2283,10 @@ app.post("/onboarding/domains", async (c) => {
 	}
 	// Never store a Cloudflare API token submitted from the dashboard.
 	const token = fixed.has("cloudflareApiToken") ? c.get("config").cloudflareApiToken : text("cloudflareApiToken");
+	const wantsCloudflare = text("intent") !== "save" && !!token;
+	if (wantsCloudflare && fixed.has("cloudflareApiToken") && !(await recentlyVerified(c))) {
+		return redirectWithNotice(c, "/onboarding?step=1", "notice.reauth");
+	}
 	await c.env.DB.prepare("DELETE FROM config WHERE key = 'cloudflareApiToken'").run();
 	await saveConfig(c.env.DB, configValues);
 	await saveSettingKeys(c.env.DB, {
@@ -2262,7 +2294,6 @@ app.post("/onboarding/domains", async (c) => {
 		defaultDestination: destination ? (extractEmail(destination) ?? "") : "",
 	});
 	const config = await loadConfig(c.env);
-	const wantsCloudflare = text("intent") !== "save" && !!token;
 	if (!wantsCloudflare) return redirectWithNotice(c, "/onboarding?step=2", "notice.domainsSaved");
 	if (config.workersPlan === "free" && aliasDomains.length > FREE_PLAN_SETUP_DOMAINS) {
 		return redirectWithNotice(c, "/onboarding?step=1", "notice.freeSetupLimit", { count: String(FREE_PLAN_SETUP_DOMAINS) });
@@ -2427,7 +2458,12 @@ app.post("/sessions/:handle/delete", async (c) => {
 	const handle = c.req.param("handle");
 	const sessions = await listSessions(c.env.DB);
 	let target: string | undefined;
-	for (const row of sessions) if ((await sessionHandle(row.id)) === handle) target = row.id;
+	for (const row of sessions) {
+		if ((await sessionHandle(row.id)) === handle) {
+			target = row.id;
+			break;
+		}
+	}
 	if (!target) return redirectWithNotice(c, "/passkeys", "notice.sessionGone");
 	if (target === (await sessionId(c))) {
 		await endSession(c);

@@ -55,7 +55,9 @@ export async function exportAliases(db: D1Database): Promise<string> {
 	]);
 	const byAlias = new Map<string, string[]>();
 	for (const row of (labels?.results ?? []) as { address: string; name: string }[]) {
-		byAlias.set(row.address, [...(byAlias.get(row.address) ?? []), row.name]);
+		const list = byAlias.get(row.address);
+		if (list) list.push(row.name);
+		else byAlias.set(row.address, [row.name]);
 	}
 	return aliasesCsv((aliases?.results ?? []) as ExportRow[], byAlias);
 }

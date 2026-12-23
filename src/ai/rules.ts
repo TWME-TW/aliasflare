@@ -198,6 +198,9 @@ export const ruleName = (proposal: RuleProposal): string => (proposal.tool === "
 
 const sendsOut = (rule: RuleInput) => rule.actions.some((action) => action.type === "forwardTo" || action.type === "webhook" || (action.type === "encryption" && action.value === "false"));
 const forcesEncryption = (rule: RuleInput) => rule.actions.some((action) => action.type === "encryption" && action.value === "true");
+const keepsLocal = (rule: RuleInput) => rule.active && rule.forwards && rule.actions.some((action) => action.type === "store" || action.type === "quarantine");
+const redirectsForwards = (rule: RuleInput) => rule.active && rule.forwards && rule.actions.some((action) => action.type === "forwardTo");
+const weakensForwardRule = (before: RuleInput, after: RuleInput) => !same({ ...before, name: "", replies: false, sends: false }, { ...after, name: "", replies: false, sends: false });
 
 const blocks = (rule: RuleInput) => rule.active && rule.actions.some((action) => action.type === "block");
 /** Whether a block rule still stops all that it stopped before. */
@@ -216,15 +219,22 @@ function freesOthers(rules: Rule[], at: number, after: RuleInput | null, to = at
 
 /** Whether mail, or word of it, could reach someone it does not reach now, or go there unencrypted. */
 export function ruleNeedsPasskey(proposal: RuleProposal): boolean {
-	if (proposal.tool === "delete_rule") return !!proposal.frees || (proposal.before.active && forcesEncryption(proposal.before));
+	if (proposal.tool === "delete_rule") {
+		const { before } = proposal;
+		return !!proposal.frees || (before.active && forcesEncryption(before)) || keepsLocal(before) || redirectsForwards(before);
+	}
 	const { after } = proposal;
 	if (proposal.tool === "create_rule") return sendsOut(after);
 	const { before, place } = proposal;
 	// Moving an active rule changes which later rule overrides forwardTo/encryption and whether a webhook runs before a block rule.
 	const weakensEncryption = before.active && forcesEncryption(before) && (!same({ ...before, name: "" }, { ...after, name: "" }) || !!place);
-	// Another name, and turning it off (without weakening encryption), let nothing more out.
+	// Deleting, disabling, or weakening an active store/quarantine rule lets locally kept mail start forwarding externally.
+	const releasesKept = keepsLocal(before) && weakensForwardRule(before, after);
+	// Turning off or removing an active forwardTo rule redirects mail to an earlier rule or the default destination.
+	const dropsForwardOverride = redirectsForwards(before) && (!after.active || !after.forwards || !after.actions.some((a) => a.type === "forwardTo"));
+	// Another name, and turning it off (without weakening encryption/forwardTo), let nothing more out.
 	const sendsMore = sendsOut(after) && (!same({ ...before, name: "", active: after.active && before.active }, { ...after, name: "" }) || (after.active && !!place));
-	return weakensEncryption || sendsMore || !!proposal.frees;
+	return weakensEncryption || releasesKept || dropsForwardOverride || sendsMore || !!proposal.frees;
 }
 
 /** Saves an approved rule, unless it changed since it was proposed. */

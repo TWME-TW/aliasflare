@@ -4,16 +4,14 @@
  *
  * S3 signing uses pure Web Crypto AWS SigV4 with zero third-party dependencies.
  */
-import type { AppConfig } from "./config";
-import { bytesToBase64 } from "./crypto";
-import { safeHttpsUrl } from "./format";
+import { ownHosts, type AppConfig } from "./config";
+import { base64ToBytes, bytesToBase64 } from "./crypto";
+import { isPublicHost, safeHttpsUrl } from "./format";
+import { readLimited } from "./streams";
 
-function base64ToBytes(b64: string): Uint8Array {
-	const bin = atob(b64);
-	const out = new Uint8Array(bin.length);
-	for (let i = 0; i < bin.length; i += 1) out[i] = bin.charCodeAt(i);
-	return out;
-}
+/** Defense-in-depth cap for decompressed D1 blobs and S3 GET responses (25 MiB mail + framing headroom). */
+const MAX_BLOB_BYTES = 26 * 1024 * 1024;
+const VIRTUAL_HOST_BUCKET = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$/;
 
 export type StorageBackend = "auto" | "r2" | "s3" | "d1";
 export type ResolvedStorageKind = "r2" | "s3" | "d1" | "headers_only";
@@ -94,6 +92,17 @@ function encodeS3Path(path: string): string {
 		.join("/");
 }
 
+/** Validates that the final S3 target host (including virtual-hosted bucket.host) is public and not an own host. */
+export function validS3Target(s3: S3Options, blockedHosts: string[] = []): boolean {
+	if (!s3Ready(s3)) return false;
+	if (!validS3Endpoint(s3.endpoint, blockedHosts)) return false;
+	if (s3.pathStyle) return true;
+	const bucket = s3.bucket.toLowerCase();
+	if (!VIRTUAL_HOST_BUCKET.test(bucket)) return false;
+	const base = new URL(s3.endpoint);
+	return isPublicHost(`${bucket}.${base.hostname}`, blockedHosts);
+}
+
 /** Builds the S3 object URL and AWS SigV4 signed headers for PUT / GET / DELETE / HEAD. */
 export async function signS3Request(input: {
 	method: "GET" | "PUT" | "DELETE" | "HEAD";
@@ -102,7 +111,11 @@ export async function signS3Request(input: {
 	body?: Uint8Array;
 	contentType?: string;
 	date?: Date;
+	blockedHosts?: string[];
 }): Promise<{ url: string; headers: Record<string, string> }> {
+	if (input.blockedHosts && !validS3Target(input.s3, input.blockedHosts)) {
+		throw new Error("S3 endpoint or bucket host is not an allowed public https host");
+	}
 	const base = new URL(input.s3.endpoint);
 	const cleanKey = input.key.replace(/^\/+/, "");
 	let host = base.host;
@@ -159,10 +172,10 @@ async function compressBytes(raw: Uint8Array): Promise<{ encoding: "gzip" | "raw
 	}
 }
 
-async function decompressBytes(bytes: Uint8Array, encoding: string): Promise<Uint8Array> {
-	if (encoding !== "gzip" || typeof DecompressionStream === "undefined") return bytes;
+async function decompressBytes(bytes: Uint8Array, encoding: string): Promise<Uint8Array | null> {
+	if (encoding !== "gzip" || typeof DecompressionStream === "undefined") return bytes.byteLength <= MAX_BLOB_BYTES ? bytes : null;
 	const stream = new Response(bytes as BodyInit).body!.pipeThrough(new DecompressionStream("gzip"));
-	return new Uint8Array(await new Response(stream).arrayBuffer());
+	return readLimited(stream, MAX_BLOB_BYTES);
 }
 
 /** Picks which backend is actually active given settings, R2 binding, and S3 config. */
@@ -216,6 +229,7 @@ export async function putRawBlob(
 			key,
 			body: raw,
 			contentType: "message/rfc822",
+			blockedHosts: ownHosts(config),
 		});
 		const response = await fetch(url, { method: "PUT", headers, body: raw as BodyInit, redirect: "manual", signal: AbortSignal.timeout(15_000) });
 		await response.body?.cancel().catch(() => undefined);
@@ -242,7 +256,9 @@ export async function getRawBlobBody(
 		return obj.body ?? new Uint8Array(await obj.arrayBuffer());
 	}
 	if (record.storage_kind === "s3" && record.storage_key && s3Ready(config.mailboxS3)) {
-		const { url, headers } = await signS3Request({ method: "GET", s3: config.mailboxS3, key: record.storage_key });
+		const blockedHosts = ownHosts(config);
+		if (!validS3Target(config.mailboxS3, blockedHosts)) return null;
+		const { url, headers } = await signS3Request({ method: "GET", s3: config.mailboxS3, key: record.storage_key, blockedHosts });
 		const response = await fetch(url, { method: "GET", headers, redirect: "manual", signal: AbortSignal.timeout(15_000) });
 		if (!response.ok) {
 			await response.body?.cancel().catch(() => undefined);
@@ -256,6 +272,7 @@ export async function getRawBlobBody(
 			.first<{ encoding: string; raw_base64: string }>();
 		if (!row) return null;
 		const bytes = base64ToBytes(row.raw_base64);
+		if (!bytes) return null;
 		if (row.encoding === "gzip" && typeof DecompressionStream !== "undefined") {
 			return new Response(bytes as BodyInit).body!.pipeThrough(new DecompressionStream("gzip"));
 		}
@@ -264,7 +281,7 @@ export async function getRawBlobBody(
 	return null;
 }
 
-/** Reads raw email bytes back from R2, S3, or D1. Returns null if headers_only or missing. */
+/** Reads raw email bytes back from R2, S3, or D1. Returns null if headers_only, missing, or oversized. */
 export async function getRawBlob(
 	env: Env,
 	config: AppConfig,
@@ -272,23 +289,28 @@ export async function getRawBlob(
 ): Promise<Uint8Array | null> {
 	if (record.storage_kind === "r2" && record.storage_key && env.MAILBOX_BUCKET) {
 		const obj = await env.MAILBOX_BUCKET.get(record.storage_key);
-		return obj ? new Uint8Array(await obj.arrayBuffer()) : null;
+		if (!obj) return null;
+		return obj.body ? readLimited(obj.body, MAX_BLOB_BYTES) : new Uint8Array(await obj.arrayBuffer());
 	}
 	if (record.storage_kind === "s3" && record.storage_key && s3Ready(config.mailboxS3)) {
-		const { url, headers } = await signS3Request({ method: "GET", s3: config.mailboxS3, key: record.storage_key });
+		const blockedHosts = ownHosts(config);
+		if (!validS3Target(config.mailboxS3, blockedHosts)) return null;
+		const { url, headers } = await signS3Request({ method: "GET", s3: config.mailboxS3, key: record.storage_key, blockedHosts });
 		const response = await fetch(url, { method: "GET", headers, redirect: "manual", signal: AbortSignal.timeout(15_000) });
 		if (!response.ok) {
 			await response.body?.cancel().catch(() => undefined);
 			return null;
 		}
-		return new Uint8Array(await response.arrayBuffer());
+		return response.body ? readLimited(response.body, MAX_BLOB_BYTES) : new Uint8Array(await response.arrayBuffer());
 	}
 	if (record.storage_kind === "d1") {
 		const row = await env.DB.prepare("SELECT encoding, raw_base64 FROM mailbox_blobs WHERE message_id = ?")
 			.bind(record.id)
 			.first<{ encoding: string; raw_base64: string }>();
 		if (!row) return null;
-		return decompressBytes(base64ToBytes(row.raw_base64), row.encoding);
+		const bytes = base64ToBytes(row.raw_base64);
+		if (!bytes) return null;
+		return decompressBytes(bytes, row.encoding);
 	}
 	return null;
 }
@@ -304,7 +326,9 @@ export async function deleteRawBlob(
 		return;
 	}
 	if (record.storage_kind === "s3" && record.storage_key && s3Ready(config.mailboxS3)) {
-		const { url, headers } = await signS3Request({ method: "DELETE", s3: config.mailboxS3, key: record.storage_key });
+		const blockedHosts = ownHosts(config);
+		if (!validS3Target(config.mailboxS3, blockedHosts)) return;
+		const { url, headers } = await signS3Request({ method: "DELETE", s3: config.mailboxS3, key: record.storage_key, blockedHosts });
 		const response = await fetch(url, { method: "DELETE", headers, redirect: "manual", signal: AbortSignal.timeout(10_000) }).catch(() => null);
 		await response?.body?.cancel().catch(() => undefined);
 		return;
@@ -315,16 +339,17 @@ export async function deleteRawBlob(
 }
 
 /** Tests connectivity and write/delete permissions against an S3-compatible bucket. */
-export async function testS3Connection(s3: S3Options): Promise<{ ok: boolean; detail: string }> {
+export async function testS3Connection(s3: S3Options, blockedHosts: string[] = []): Promise<{ ok: boolean; detail: string }> {
 	if (!s3Ready(s3)) return { ok: false, detail: "S3 configuration is incomplete" };
+	if (!validS3Target(s3, blockedHosts)) return { ok: false, detail: "S3 endpoint or bucket host is not an allowed public https host" };
 	const probeKey = `${normalizeS3Prefix(s3.prefix)}.aliasflare-probe-${crypto.randomUUID()}`;
 	const body = encoder.encode("aliasflare");
 	try {
-		const put = await signS3Request({ method: "PUT", s3, key: probeKey, body, contentType: "text/plain" });
+		const put = await signS3Request({ method: "PUT", s3, key: probeKey, body, contentType: "text/plain", blockedHosts });
 		const putRes = await fetch(put.url, { method: "PUT", headers: put.headers, body, redirect: "manual", signal: AbortSignal.timeout(10_000) });
 		await putRes.body?.cancel().catch(() => undefined);
 		if (!putRes.ok) return { ok: false, detail: `PUT failed: HTTP ${putRes.status}` };
-		const del = await signS3Request({ method: "DELETE", s3, key: probeKey });
+		const del = await signS3Request({ method: "DELETE", s3, key: probeKey, blockedHosts });
 		const delRes = await fetch(del.url, { method: "DELETE", headers: del.headers, redirect: "manual", signal: AbortSignal.timeout(10_000) });
 		await delRes.body?.cancel().catch(() => undefined);
 		return { ok: true, detail: "Connected (PUT & DELETE succeeded)" };

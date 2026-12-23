@@ -148,12 +148,13 @@ export function redirectsStoredKey(config: AppConfig, values: Partial<Record<Sto
 	}
 	if (config.mailboxS3.secretAccessKey && !values.mailboxS3SecretAccessKey) {
 		// A new endpoint or bucket is redirectsMailCopies' business; the stored secret itself also moves
-		// when the URL style changes, since virtual-host style signs for the bucket's own host.
+		// when the URL style or signing region changes, since virtual-host style signs for the bucket's own host.
 		const endpoint = validS3Endpoint(values.mailboxS3Endpoint ?? config.mailboxS3.endpoint) ?? "";
 		const bucket = normalizeS3Bucket(values.mailboxS3Bucket ?? config.mailboxS3.bucket);
 		const pathStyleRaw = values.mailboxS3PathStyle ?? (config.mailboxS3.pathStyle ? "true" : "false");
 		const pathStyle = pathStyleRaw !== "false" && pathStyleRaw !== "0";
-		if (endpoint && bucket && pathStyle !== config.mailboxS3.pathStyle) return true;
+		const region = values.mailboxS3Region?.trim();
+		if (endpoint && bucket && (pathStyle !== config.mailboxS3.pathStyle || (!!region && region !== config.mailboxS3.region))) return true;
 	}
 	if (!config.outboundApiKey || values.outboundApiKey) return false;
 	if (values.outboundProvider && values.outboundProvider !== config.outboundProvider) return true;
@@ -222,6 +223,9 @@ function checkEnv(env: Env): void {
 	if (value("SETUP_CODE") && value("SETUP_CODE").length < 10) throw new ConfigError("SETUP_CODE must be at least 10 characters long");
 	const worker = value("WORKER_NAME").toLowerCase();
 	if (worker && !WORKER_NAME_PATTERN.test(worker)) throw new ConfigError("WORKER_NAME is not a valid Worker name");
+	if (value("MAILBOX_S3_ENDPOINT") && validS3Endpoint(value("MAILBOX_S3_ENDPOINT")) === null) {
+		throw new ConfigError("MAILBOX_S3_ENDPOINT must be a public https:// URL without a user name or password");
+	}
 }
 
 /**
@@ -277,10 +281,12 @@ export async function loadConfig(env: Env, rows?: { key: string; value: string }
 	}
 	const mailflareUrl = validOrigin(pick("mailflareUrl")) ?? "";
 	const publicUrl = validOrigin(pick("publicUrl")) ?? "";
+	const siteOrigin = publicUrl || (validOrigin(stored.siteOrigin ?? "") ?? "");
+	const s3BlockedHosts = [publicUrl, siteOrigin, mailflareUrl].map(hostnameOf).filter((host): host is string => !!host);
 	const rawS3Endpoint = pick("mailboxS3Endpoint");
 	const s3PathStyleRaw = pick("mailboxS3PathStyle").toLowerCase();
 	const mailboxS3: S3Options = {
-		endpoint: validS3Endpoint(rawS3Endpoint) ?? "",
+		endpoint: validS3Endpoint(rawS3Endpoint, s3BlockedHosts) ?? "",
 		bucket: normalizeS3Bucket(pick("mailboxS3Bucket")),
 		region: pick("mailboxS3Region").replace(/[^a-zA-Z0-9-]/g, "").slice(0, 40) || DEFAULT_S3_OPTIONS.region,
 		accessKeyId: pick("mailboxS3AccessKeyId").replace(/[\u0000-\u001f]/g, "").slice(0, 128),
