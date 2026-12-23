@@ -516,6 +516,8 @@ export async function importAddyExtras(
 	return { labels, rules, rulesSkipped, blocked, unread: extras.unread };
 }
 
+const MAX_CSV_COLS = 128;
+
 /** RFC 4180 CSV: quoted fields, doubled quotes, CRLF or LF. */
 export function parseCsv(input: string, maxRows = Infinity): string[][] {
 	const rows: string[][] = [];
@@ -530,19 +532,21 @@ export function parseCsv(input: string, maxRows = Infinity): string[][] {
 			else if (char === '"') quoted = false;
 			else field += char;
 		} else if (char === '"' && field === "") quoted = true;
-		else if (char === ",") row.push(field), (field = "");
-		else if (char === "\n" || char === "\r") {
+		else if (char === ",") {
+			if (row.length < MAX_CSV_COLS) row.push(field);
+			field = "";
+		} else if (char === "\n" || char === "\r") {
 			if (char === "\r" && source[i + 1] === "\n") i += 1;
-			row.push(field);
+			if (row.length < MAX_CSV_COLS) row.push(field);
 			if (row.some((cell) => cell.trim() !== "")) rows.push(row);
 			row = [];
 			field = "";
 			// Enough rows read: the rest of a long file is not parsed at all.
 			if (rows.length >= maxRows) return rows;
-		} else field += char;
+		} else if (row.length < MAX_CSV_COLS) field += char;
 	}
 	if (field !== "" || row.length) {
-		row.push(field);
+		if (row.length < MAX_CSV_COLS) row.push(field);
 		if (row.some((cell) => cell.trim() !== "")) rows.push(row);
 	}
 	return rows;
@@ -588,7 +592,7 @@ export function parseAliasCsv(input: string): ImportedAlias[] {
 	const out: ImportedAlias[] = [];
 	for (const row of rows) {
 		if (out.length >= MAX_ALIASES) break;
-		const email = extractEmail(cell(row, "email"));
+		const email = extractEmail(unguard(cell(row, "email")));
 		if (!email) continue;
 		const deleted = (cell(row, "deletedAt") ?? "").trim();
 		const isDeletedSentinel = !deleted || /^(null|none|false|0|-|n\/a)$/i.test(deleted);

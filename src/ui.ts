@@ -1498,7 +1498,8 @@ ${cloudflare.setup
 			)}</ul>`,
 		)
 	: ""}
-<form method="post" action="/connection/cloudflare" data-busy>
+<form method="post" action="/connection/cloudflare" data-busy${cloudflare.hasToken ? html` data-reauth` : ""}>
+${errorBox(t)}
 ${cloudflare.domains.length
 	? html`<fieldset><legend>${t("cf.domains")}</legend>
 ${cloudflare.domains.map(
@@ -2318,7 +2319,8 @@ ${cloudflare.setup
 <a class="btn-link" href="/onboarding?step=3">${t("onb.finish")}</a>
 </div>`
 	: ""}
-<form method="post" action="/onboarding/domains" data-busy>
+<form method="post" action="/onboarding/domains" data-busy${cloudflare.hasToken ? html` data-reauth` : ""}>
+${errorBox(t)}
 <label for="onb-domains">${t("set.aliasDomains")}</label>
 <input id="onb-domains" name="aliasDomains" type="text" value="${settings.aliasDomains.join(", ")}" placeholder="a.com, b.net" autocapitalize="none" spellcheck="false" required />
 <p class="help">${t("set.aliasDomainsHelp")}</p>
@@ -2353,7 +2355,7 @@ ${checkbox("wkdHost", false, t("cf.wkdHost"), t("cf.wkdHostHelp"))}
 
 <div class="wizard-actions">
 <button class="primary" name="intent" value="cloudflare">${t("onb.saveAndSetup")}</button>
-<button name="intent" value="save">${t("onb.saveContinue")}</button>
+<button name="intent" value="save" data-no-reauth>${t("onb.saveContinue")}</button>
 <a class="btn-link" href="/onboarding?step=2">${t("onb.skipMigrate")}</a>
 </div>
 </form>
@@ -2445,6 +2447,6 @@ ${stepper}
 ${noticeBox(notice)}
 ${step === 1 ? step1Body : step === 2 ? step2Body : step3Body}
 </main>`,
-		{ t, nav: true, current: "/onboarding", path: `/onboarding?step=${step}` },
+		{ t, nav: true, script: true, current: "/onboarding", path: `/onboarding?step=${step}` },
 	);
 }

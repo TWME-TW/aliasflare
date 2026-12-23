@@ -5,7 +5,7 @@
 import net from "node:net";
 import tls from "node:tls";
 import type { Duplex } from "node:stream";
-import { GatewayError, type GatewayCredentials, type MailGatewayClient, type Pop3MessageSummary } from "./gateway.js";
+import { cleanProtocolText, GatewayError, type GatewayCredentials, type MailGatewayClient, type Pop3MessageSummary } from "./gateway.js";
 import type { BridgeTlsOptions } from "./imap.js";
 
 export type Pop3ServerOptions = {
@@ -155,12 +155,12 @@ export function attachPop3Session(socket: Duplex, opts: Pop3ServerOptions, initi
 					const idx = Number.parseInt(arg, 10) - 1;
 					const msg = messages[idx];
 					if (!msg || deleted.has(idx)) write("-ERR No such message\r\n");
-					else write(`+OK ${idx + 1} ${msg.uidl}\r\n`);
+					else write(`+OK ${idx + 1} ${cleanProtocolText(msg.uidl, 128)}\r\n`);
 					return;
 				}
 				const lines = ["+OK unique-id listing follows"];
 				messages.forEach((m, i) => {
-					if (!deleted.has(i)) lines.push(`${i + 1} ${m.uidl}`);
+					if (!deleted.has(i)) lines.push(`${i + 1} ${cleanProtocolText(m.uidl, 128)}`);
 				});
 				lines.push(".");
 				write(`${lines.join("\r\n")}\r\n`);
@@ -209,7 +209,7 @@ export function attachPop3Session(socket: Duplex, opts: Pop3ServerOptions, initi
 			}
 			write("-ERR Unknown command\r\n");
 		} catch (error) {
-			const msg = error instanceof GatewayError ? error.message : "Server error";
+			const msg = error instanceof GatewayError ? cleanProtocolText(error.message) : "Server error";
 			write(`-ERR ${msg}\r\n`);
 		}
 	};

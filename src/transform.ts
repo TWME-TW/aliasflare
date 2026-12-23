@@ -193,7 +193,9 @@ export async function transformForward(
 			}
 			if (!inserted) {
 				if (atBottom) {
-					const bodyClose = html.search(/<\/body\s*>/i);
+					// When HTMLRewriter ran and found no real <body> element, append directly rather
+					// than regex-searching for </body> (which would match inside an HTML comment).
+					const bodyClose = typeof HTMLRewriter === "undefined" ? findClosingBodyOutsideComments(html) : -1;
 					html = bodyClose >= 0 ? `${html.slice(0, bodyClose)}${block}${html.slice(bodyClose)}` : `${html}${block}`;
 				} else {
 					const lead = leadingHeadBlock(html);
@@ -207,4 +209,14 @@ export async function transformForward(
 		}
 	}
 	return { html, text, trackersRemoved };
+}
+
+/** Finds the first `</body>` tag outside `<!-- ... -->` comments when HTMLRewriter is unavailable. */
+function findClosingBodyOutsideComments(html: string): number {
+	const token = /<!--[\s\S]*?(?:-->|$)|<\/body\s*>/gi;
+	let match: RegExpExecArray | null;
+	while ((match = token.exec(html)) !== null) {
+		if (!match[0].startsWith("<!--")) return match.index;
+	}
+	return -1;
 }

@@ -8,7 +8,7 @@
  */
 import type { AppConfig } from "./config";
 import { bytesToBase64 } from "./crypto";
-import { extractEmail, hostnameOf, isPublicHost, safeHttpsUrl } from "./format";
+import { DOMAIN_PATTERN, extractEmail, hostnameOf, isPublicHost, safeHttpsUrl } from "./format";
 import { buildMime, formatAddress, newMessageId } from "./mime";
 import { sendSmtp, type SmtpSecurity } from "./smtp";
 import { readTextLimited } from "./streams";
@@ -295,7 +295,8 @@ async function viaMailgun(apiKey: string, options: OutboundOptions, message: Out
 	// Mailgun sends for one domain per URL: the alias's own, verified there.
 	const rawFrom = typeof message.from === "string" ? message.from : message.from.email;
 	const address = extractEmail(rawFrom) ?? rawFrom;
-	const domain = address.split("@").pop() ?? "";
+	const domain = (address.split("@").pop() ?? "").toLowerCase();
+	if (!DOMAIN_PATTERN.test(domain)) throw new OutboundError("Invalid Mailgun sending domain");
 	const form = new FormData();
 	form.append("from", mailbox(message.from));
 	form.append("to", message.to);

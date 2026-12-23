@@ -6,7 +6,7 @@
 import net from "node:net";
 import tls from "node:tls";
 import type { Duplex } from "node:stream";
-import { GatewayError, type GatewayCredentials, type MailGatewayClient } from "./gateway.js";
+import { cleanProtocolText, GatewayError, type GatewayCredentials, type MailGatewayClient } from "./gateway.js";
 import type { BridgeTlsOptions } from "./imap.js";
 
 export type SmtpServerOptions = {
@@ -17,6 +17,8 @@ export type SmtpServerOptions = {
 };
 
 const MAX_MESSAGE_BYTES = 10 * 1024 * 1024;
+/** Lines are held one by one: millions of tiny ones take far more memory than their bytes. */
+const MAX_DATA_LINES = 200_000;
 /** Bytes a client may send without a line break before the session is closed. */
 const MAX_LINE_BYTES = 64 * 1024;
 /** An idle session is closed after this long (RFC 5321 4.5.3.2 suggests 5 minutes per command). */
@@ -101,7 +103,7 @@ export function attachSmtpSession(socket: Duplex, opts: SmtpServerOptions, initi
 		const unstuffed = afterCrlf && line.length >= 2 && line[0] === 0x2e && line[1] === 0x2e ? line.subarray(1) : line;
 		dataBytes += unstuffed.byteLength + 2;
 		if (dataOverflow) return;
-		if (dataBytes > MAX_MESSAGE_BYTES) {
+		if (dataBytes > MAX_MESSAGE_BYTES || dataParts.length >= MAX_DATA_LINES) {
 			// Over the limit: stop buffering and remember to refuse the message at ".".
 			dataOverflow = true;
 			dataParts = [];
@@ -126,14 +128,14 @@ export function attachSmtpSession(socket: Duplex, opts: SmtpServerOptions, initi
 			const raw = Buffer.concat(parts.flatMap((part) => [part, CRLF]));
 			try {
 				const result = await opts.gateway.smtpSend(creds!, from, rcpts, raw);
-				write(`250 2.0.0 Queued (${result.messageIds[0] ?? "ok"})\r\n`);
+				write(`250 2.0.0 Queued (${cleanProtocolText(result.messageIds[0] ?? "ok", 128)})\r\n`);
 			} catch (error) {
 				if (error instanceof GatewayError && error.status === 429) {
-					write(`451 4.7.1 ${error.message}\r\n`);
+					write(`451 4.7.1 ${cleanProtocolText(error.message)}\r\n`);
 				} else if (error instanceof GatewayError && error.status >= 400 && error.status < 500) {
-					write(`550 5.7.1 ${error.message}\r\n`);
+					write(`550 5.7.1 ${cleanProtocolText(error.message)}\r\n`);
 				} else {
-					write(`451 4.3.0 ${error instanceof Error ? error.message : "Temporary failure"}\r\n`);
+					write(`451 4.3.0 ${error instanceof GatewayError ? cleanProtocolText(error.message) : "Temporary failure"}\r\n`);
 				}
 			}
 			return;

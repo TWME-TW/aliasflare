@@ -222,12 +222,18 @@ export async function chatState(db: D1Database, t: Translate, id?: string): Prom
 	if (!chat) return { id: null, items: [], waiting: false, busy: false, failed: false };
 	const { messages } = await readMessages(db, chat.id);
 	const { results } = await db.prepare("SELECT * FROM ai_actions WHERE chat_id = ? ORDER BY rowid").bind(chat.id).all<ActionRow>();
+	const actionsBySeq = new Map<number, ActionRow[]>();
+	for (const row of results) {
+		const list = actionsBySeq.get(row.message_seq);
+		if (list) list.push(row);
+		else actionsBySeq.set(row.message_seq, [row]);
+	}
 	const items: ChatItem[] = [];
 	for (const [index, { seq, message }] of messages.entries()) {
 		if (message.role === "user") items.push({ type: "user", text: message.text, seq });
 		if (message.role !== "assistant") continue;
 		if (message.text) items.push({ type: "text", text: message.text, seq });
-		const rows = results.filter((row) => row.message_seq === seq);
+		const rows = actionsBySeq.get(seq) ?? [];
 		const next = messages[index + 1]?.message;
 		const failed = new Set(next?.role === "tool" ? next.results.filter((result) => result.error).map((result) => result.id) : []);
 		for (const call of message.calls) items.push(...stepView(t, call, !failed.has(call.id)));

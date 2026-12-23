@@ -1,4 +1,5 @@
 import PostalMime from "postal-mime";
+import { isReverseDomainOf } from "./domains";
 import { cleanAttachment, cleanSubjectLine, domainOf, extractEmail, parseBareEmail, parseMessageIds, replaceAddresses, sanitizeDisplayName, type Replacement } from "./format";
 import { buildMime } from "./mime";
 import { siteOf } from "./unsubscribe";
@@ -160,15 +161,23 @@ export async function attachmentSearchText(
 	}
 }
 
-function safeMessageId(id: string | undefined, ownSites: Set<string>, scrub: (value: string) => string): string | null {
+type IdDomainScope = { reverseDomain?: string; aliasDomains?: string[] };
+
+function isReverseDomain(domain: string, scope: IdDomainScope): boolean {
+	const lower = domain.toLowerCase();
+	if (scope.reverseDomain && lower === scope.reverseDomain.toLowerCase()) return true;
+	return !!(scope.aliasDomains?.length && isReverseDomainOf(lower, scope.aliasDomains));
+}
+
+function safeMessageId(id: string | undefined, ownSites: Set<string>, scrub: (value: string) => string, scope: IdDomainScope = {}): string | null {
 	if (!id) return null;
 	const parsed = parseMessageIds(id)[0];
 	if (!parsed) return null;
 	const inner = parsed.slice(1, -1);
-	// Drop any Message-ID referencing the owner's mail provider domain or an address that needed scrubbing.
+	// Drop any Message-ID referencing the owner's mail provider domain, reverse domain, or an address that needed scrubbing.
 	if (scrub(inner) !== inner) return null;
 	const domain = inner.split("@").pop() ?? "";
-	if (domain.includes(".") && ownSites.has(siteOf(domain))) return null;
+	if (isReverseDomain(domain, scope) || (domain.includes(".") && ownSites.has(siteOf(domain)))) return null;
 	return parsed;
 }
 
@@ -194,12 +203,12 @@ export function rewriteContentId(html: string, oldCid: string, newCid: string): 
 	return html.replace(new RegExp(`cid:${escaped}`, "gi"), () => `cid:${newCid}`);
 }
 
-/** Replaces a Content-ID that carries the owner's mail domain, address, reverse alias or signed link. */
-export function scrubContentId(contentId: string | undefined, ownSites: Set<string>, scrub: (value: string) => string): string | undefined {
+/** Replaces a Content-ID that carries the owner's mail domain, reverse-alias domain, address, or signed link. */
+export function scrubContentId(contentId: string | undefined, ownSites: Set<string>, scrub: (value: string) => string, scope: IdDomainScope = {}): string | undefined {
 	if (!contentId) return undefined;
 	const scrubbed = scrub(contentId);
 	const cidDomain = scrubbed.split("@").pop() ?? "";
-	if (scrubbed !== contentId || (cidDomain.includes(".") && ownSites.has(siteOf(cidDomain)))) {
+	if (scrubbed !== contentId || isReverseDomain(cidDomain, scope) || (cidDomain.includes(".") && ownSites.has(siteOf(cidDomain)))) {
 		return `${crypto.randomUUID()}@invalid`;
 	}
 	return scrubbed;
@@ -207,6 +216,8 @@ export function scrubContentId(contentId: string | undefined, ownSites: Set<stri
 
 export type ScrubMessageOptions = {
 	ownSites?: Set<string>;
+	reverseDomain?: string;
+	aliasDomains?: string[];
 	removeBanner?: (html: string) => Promise<string>;
 	depth?: number;
 	budget?: EmlParseBudget;
@@ -249,22 +260,22 @@ export async function scrubAttachedMessage(
 		const replyToRaw = parsed.replyTo?.[0]?.address ? scrub(parsed.replyTo[0].address) : undefined;
 		const replyTo = replyToRaw ? (extractEmail(replyToRaw) ?? undefined) : undefined;
 		const headers: Record<string, string> = {};
-		const inReplyTo = safeMessageId(parsed.inReplyTo, ownSites, scrub);
+		const idScope: IdDomainScope = { reverseDomain: options.reverseDomain, aliasDomains: options.aliasDomains };
+		const inReplyTo = safeMessageId(parsed.inReplyTo, ownSites, scrub, idScope);
 		const references = parseMessageIds(parsed.references)
 			.slice(-10)
-			.map((id) => safeMessageId(id, ownSites, scrub))
+			.map((id) => safeMessageId(id, ownSites, scrub, idScope))
 			.filter((id): id is string => !!id);
 		if (inReplyTo) headers["In-Reply-To"] = inReplyTo;
 		if (references.length) headers.References = references.join(" ");
-		let html = parsed.html ? scrub(parsed.html) : undefined;
-		if (html && options.removeBanner) html = await options.removeBanner(html);
+		let html = parsed.html ? (options.removeBanner ? await options.removeBanner(parsed.html) : parsed.html) : undefined;
 		const text = parsed.text ? scrub(parsed.text) : undefined;
 		const attachments = [];
 		for (const [index, attachment] of parsed.attachments.entries()) {
 			const cleaned = cleanAttachment(attachment, index);
 			const nestedKind = carriesAddresses(cleaned.type, cleaned.filename);
 			const scrubbedFilename = cleanAttachment({ filename: scrub(cleaned.filename), mimeType: cleaned.type }, index).filename;
-			const scrubbedCid = scrubContentId(cleaned.contentId, ownSites, scrub);
+			const scrubbedCid = scrubContentId(cleaned.contentId, ownSites, scrub, idScope);
 			if (html && cleaned.contentId && scrubbedCid && scrubbedCid !== cleaned.contentId) {
 				html = rewriteContentId(html, cleaned.contentId, scrubbedCid);
 			}
@@ -282,6 +293,7 @@ export async function scrubAttachedMessage(
 				content: data,
 			});
 		}
+		if (html) html = scrub(html);
 		const rebuilt = buildMime(
 			{
 				from: fromName ? { name: fromName, email: fromEmail } : fromEmail,
@@ -293,7 +305,7 @@ export async function scrubAttachedMessage(
 				headers,
 				attachments,
 			},
-			safeMessageId(parsed.messageId, ownSites, scrub) ?? `<${crypto.randomUUID()}@invalid>`,
+			safeMessageId(parsed.messageId, ownSites, scrub, idScope) ?? `<${crypto.randomUUID()}@invalid>`,
 			safeDate(parsed.date),
 		);
 		return new TextEncoder().encode(rebuilt).buffer as ArrayBuffer;

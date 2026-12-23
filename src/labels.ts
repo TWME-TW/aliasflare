@@ -209,16 +209,26 @@ export async function toggleAliasLabels(db: D1Database, addresses: string[], lab
 export async function labelsOf(db: D1Database, addresses: string[]): Promise<Map<string, LabelRow[]>> {
 	const out = new Map<string, LabelRow[]>();
 	const unique = [...new Set(addresses)];
+	if (!unique.length) return out;
+	const queries: D1PreparedStatement[] = [];
 	for (let i = 0; i < unique.length; i += 90) {
 		const chunk = unique.slice(i, i + 90);
-		const { results } = await db
-			.prepare(
-				`SELECT al.alias_address, l.* FROM alias_labels al JOIN labels l ON l.id = al.label_id
-				 WHERE al.alias_address IN (${chunk.map(() => "?").join(", ")}) ORDER BY l.name COLLATE NOCASE`,
-			)
-			.bind(...chunk)
-			.all<LabelRow & { alias_address: string }>();
-		for (const { alias_address, ...label } of results) out.set(alias_address, [...(out.get(alias_address) ?? []), label]);
+		queries.push(
+			db
+				.prepare(
+					`SELECT al.alias_address, l.* FROM alias_labels al JOIN labels l ON l.id = al.label_id
+					 WHERE al.alias_address IN (${chunk.map(() => "?").join(", ")}) ORDER BY l.name COLLATE NOCASE`,
+				)
+				.bind(...chunk),
+		);
+	}
+	const batches = await db.batch<LabelRow & { alias_address: string }>(queries);
+	for (const batch of batches) {
+		for (const { alias_address, ...label } of batch.results ?? []) {
+			const list = out.get(alias_address);
+			if (list) list.push(label);
+			else out.set(alias_address, [label]);
+		}
 	}
 	return out;
 }

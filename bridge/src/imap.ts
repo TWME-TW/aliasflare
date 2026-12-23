@@ -5,7 +5,7 @@
 import net from "node:net";
 import tls from "node:tls";
 import type { Duplex } from "node:stream";
-import { GatewayError, type GatewayCredentials, type ImapMessageSummary, type MailGatewayClient } from "./gateway.js";
+import { cleanProtocolText, GatewayError, type GatewayCredentials, type ImapMessageSummary, type MailGatewayClient } from "./gateway.js";
 
 export type BridgeTlsOptions = {
 	cert: Buffer;
@@ -64,26 +64,42 @@ function buildEnvelope(msg: ImapMessageSummary): string {
 	return `(${dateStr} ${subject} ${from} ${from} ${from} ${to} NIL NIL NIL ${msgId})`;
 }
 
+const MAX_DISCARD_LITERAL_BYTES = 100 * 1024 * 1024;
+/** RFC 3501 section 9: any printable ASCII except ( ) { % * " \ + */
+const IMAP_TAG_PATTERN = /^[^\x00-\x20\x7f-\uffff(){%*"\\+]{1,64}$/;
+const HEADER_FIELD_PATTERN = /^[A-Za-z0-9-]+$/;
+
 /** Parses an IMAP sequence set like "1,3:5,10:*" against available sequence numbers or UIDs. */
 export function matchSequenceSet<T extends { seq: number; uid: number }>(setStr: string, items: T[], isUid: boolean): T[] {
 	if (!items.length) return [];
 	const maxVal = isUid ? items[items.length - 1]!.uid : items.length;
 	const ranges = setStr.split(",").map((part) => part.trim()).filter(Boolean);
-	const matched = new Set<number>();
+	const intervals: [number, number][] = [];
 	for (const range of ranges) {
 		const [rawStart, rawEnd] = range.split(":");
 		const parseVal = (v: string) => (v === "*" ? maxVal : Number.parseInt(v, 10));
 		const start = parseVal(rawStart!);
 		const end = rawEnd !== undefined ? parseVal(rawEnd) : start;
 		if (!Number.isFinite(start) || !Number.isFinite(end)) continue;
-		const lo = Math.min(start, end);
-		const hi = Math.max(start, end);
-		for (const item of items) {
-			const v = isUid ? item.uid : item.seq;
-			if (v >= lo && v <= hi) matched.add(item.uid);
-		}
+		intervals.push([Math.min(start, end), Math.max(start, end)]);
 	}
-	return items.filter((item) => matched.has(item.uid));
+	if (!intervals.length) return [];
+	// Merge overlapping intervals so matching is O((R + N) log R) instead of O(R * N).
+	intervals.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+	const merged: [number, number][] = [];
+	for (const [lo, hi] of intervals) {
+		const prev = merged[merged.length - 1];
+		if (prev && lo <= prev[1] + 1) prev[1] = Math.max(prev[1], hi);
+		else merged.push([lo, hi]);
+	}
+	const out: T[] = [];
+	let idx = 0;
+	for (const item of items) {
+		const v = isUid ? item.uid : item.seq;
+		while (idx < merged.length && merged[idx]![1] < v) idx += 1;
+		if (idx < merged.length && v >= merged[idx]![0] && v <= merged[idx]![1]) out.push(item);
+	}
+	return out;
 }
 
 function tokenizeArgs(rest: string): string[] {
@@ -207,9 +223,18 @@ export function attachImapSession(socket: Duplex, opts: ImapServerOptions, initi
 
 	const cutOff = (reason: string) => {
 		closing = true;
+		stopIdle();
 		buffer = Buffer.alloc(0);
-		write(`* BYE ${reason}\r\n`);
-		activeSocket.destroy();
+		if (!activeSocket.destroyed && activeSocket.writable) {
+			const timer = setTimeout(() => activeSocket.destroy(), 1_000);
+			timer.unref?.();
+			activeSocket.write(`* BYE ${cleanProtocolText(reason)}\r\n`, () => {
+				clearTimeout(timer);
+				activeSocket.destroy();
+			});
+		} else {
+			activeSocket.destroy();
+		}
 	};
 
 	const stopIdle = () => {
@@ -268,9 +293,13 @@ export function attachImapSession(socket: Duplex, opts: ImapServerOptions, initi
 		const firstSpace = line.indexOf(" ");
 		if (firstSpace <= 0) return;
 		const tag = line.slice(0, firstSpace);
+		if (!IMAP_TAG_PATTERN.test(tag)) {
+			write("* BAD Invalid command tag\r\n");
+			return;
+		}
 		const remainder = line.slice(firstSpace + 1).trim();
 		const cmdSpace = remainder.indexOf(" ");
-		const cmd = (cmdSpace < 0 ? remainder : remainder.slice(0, cmdSpace)).toUpperCase();
+		const cmd = cleanProtocolText((cmdSpace < 0 ? remainder : remainder.slice(0, cmdSpace)).toUpperCase(), 32);
 		const argStr = cmdSpace < 0 ? "" : remainder.slice(cmdSpace + 1).trim();
 
 		try {
@@ -390,13 +419,23 @@ export function attachImapSession(socket: Duplex, opts: ImapServerOptions, initi
 			if (cmd === "SELECT" || cmd === "EXAMINE") {
 				const [rawFolder] = tokenizeArgs(argStr);
 				const folderName = resolveFolderName(rawFolder ?? "");
-				selectedFolder = folderName;
-				readOnly = cmd === "EXAMINE";
-				const data = await refreshSelected();
-				if (!data) {
-					write(`${tag} NO Unable to open folder\r\n`);
+				let data: Awaited<ReturnType<MailGatewayClient["imapMessages"]>>;
+				try {
+					data = await opts.gateway.imapMessages(creds, folderName);
+				} catch (error) {
+					// RFC 3501 §6.3.1: a failed SELECT deselects any previously selected mailbox.
+					selectedFolder = null;
+					readOnly = false;
+					cachedMessages = [];
+					selectedUidNext = 0;
+					const msg = error instanceof GatewayError ? cleanProtocolText(error.message) : "Unable to open folder";
+					write(`${tag} NO ${msg}\r\n`);
 					return;
 				}
+				selectedFolder = folderName;
+				readOnly = cmd === "EXAMINE";
+				cachedMessages = data.messages.map((m, i) => ({ ...m, seq: i + 1 }));
+				selectedUidNext = data.uidnext;
 				const firstUnseen = cachedMessages.find((m) => !m.flags.includes("\\Seen"));
 				write(`* FLAGS (\\Seen \\Answered \\Flagged \\Deleted \\Draft)\r\n`);
 				write(`* OK [PERMANENTFLAGS (\\Seen \\Answered \\Flagged \\Deleted \\Draft \\*)] Flags permitted\r\n`);
@@ -502,19 +541,29 @@ export function attachImapSession(socket: Duplex, opts: ImapServerOptions, initi
 
 			if (subCmd === "SEARCH") {
 				const terms = subArgs.toUpperCase().split(/\s+/).filter(Boolean);
-				const matches = cachedMessages.filter((m) => {
-					for (let i = 0; i < terms.length; i += 1) {
-						const t = terms[i]!;
-						if (t === "UNSEEN" && m.flags.includes("\\Seen")) return false;
-						if (t === "SEEN" && !m.flags.includes("\\Seen")) return false;
-						if (t === "FLAGGED" && !m.flags.includes("\\Flagged")) return false;
-						if (t === "DELETED" && !m.flags.includes("\\Deleted")) return false;
-						if (t === "UID" && terms[i + 1]) {
-							const setMatches = matchSequenceSet(terms[i + 1]!, [m], true);
-							if (!setMatches.length) return false;
-							i += 1;
-						}
+				// Pre-compute any UID sequence filters once instead of re-parsing per message.
+				const uidFilters: Set<number>[] = [];
+				let wantUnseen = false;
+				let wantSeen = false;
+				let wantFlagged = false;
+				let wantDeleted = false;
+				for (let i = 0; i < terms.length; i += 1) {
+					const t = terms[i]!;
+					if (t === "UNSEEN") wantUnseen = true;
+					else if (t === "SEEN") wantSeen = true;
+					else if (t === "FLAGGED") wantFlagged = true;
+					else if (t === "DELETED") wantDeleted = true;
+					else if (t === "UID" && terms[i + 1]) {
+						uidFilters.push(new Set(matchSequenceSet(terms[i + 1]!, cachedMessages, true).map((m) => m.uid)));
+						i += 1;
 					}
+				}
+				const matches = cachedMessages.filter((m) => {
+					if (wantUnseen && m.flags.includes("\\Seen")) return false;
+					if (wantSeen && !m.flags.includes("\\Seen")) return false;
+					if (wantFlagged && !m.flags.includes("\\Flagged")) return false;
+					if (wantDeleted && !m.flags.includes("\\Deleted")) return false;
+					for (const allowed of uidFilters) if (!allowed.has(m.uid)) return false;
 					return true;
 				});
 				const ids = matches.map((m) => (isUid ? m.uid : m.seq)).join(" ");
@@ -562,9 +611,9 @@ export function attachImapSession(socket: Duplex, opts: ImapServerOptions, initi
 							parts.push(Buffer.concat([Buffer.from(`BODY[HEADER] {${headers.byteLength}}\r\n`), headers]));
 						}
 						if (headerFieldsMatch) {
-							const fieldNames = headerFieldsMatch[1]!.trim().split(/\s+/);
+							const fieldNames = headerFieldsMatch[1]!.trim().split(/\s+/).filter((name) => HEADER_FIELD_PATTERN.test(name)).slice(0, 64);
 							const filtered = filterHeaderFields(headers, fieldNames);
-							const label = `BODY[HEADER.FIELDS (${headerFieldsMatch[1]})]`;
+							const label = `BODY[HEADER.FIELDS (${fieldNames.join(" ")})]`;
 							parts.push(Buffer.concat([Buffer.from(`${label} {${filtered.byteLength}}\r\n`), filtered]));
 						}
 						if (wantsText) {
@@ -626,7 +675,7 @@ export function attachImapSession(socket: Duplex, opts: ImapServerOptions, initi
 
 			write(`${tag} BAD Unknown command ${cmd}\r\n`);
 		} catch (error) {
-			const msg = error instanceof GatewayError ? error.message : "Server error";
+			const msg = error instanceof GatewayError ? cleanProtocolText(error.message) : "Server error";
 			write(`${tag} NO ${msg}\r\n`);
 		}
 	};
@@ -684,7 +733,8 @@ export function attachImapSession(socket: Duplex, opts: ImapServerOptions, initi
 							await opts.gateway.imapAppend(creds, job.folder, raw, job.flags);
 							write(`${job.tag} OK APPEND completed\r\n`);
 						} catch (error) {
-							write(`${job.tag} NO ${error instanceof Error ? error.message : "APPEND failed"}\r\n`);
+							const msg = error instanceof GatewayError ? cleanProtocolText(error.message) : "APPEND failed";
+							write(`${job.tag} NO ${msg}\r\n`);
 						}
 					});
 				}
@@ -697,10 +747,17 @@ export function attachImapSession(socket: Duplex, opts: ImapServerOptions, initi
 			buffer = buffer.subarray(nl + 1);
 			// A LITERAL+ literal ({N+}) follows at once, without waiting for "+ Ready".
 			const sentLiteral = line.match(/\{(\d+)\+\}$/);
+			const parseDiscardSize = (raw: string): number | null => {
+				const n = Number(raw);
+				return Number.isSafeInteger(n) && n >= 0 && n <= MAX_DISCARD_LITERAL_BYTES ? n : null;
+			};
 			if (discardLine) {
 				// The refused command can go on with another literal (LOGIN {4+} … {8+} …).
-				if (sentLiteral) discardBytes = Number(sentLiteral[1]);
-				else discardLine = false;
+				if (sentLiteral) {
+					const n = parseDiscardSize(sentLiteral[1]!);
+					if (n === null) return cutOff("Literal too large");
+					discardBytes = n;
+				} else discardLine = false;
 				continue;
 			}
 			const gen = generation;
@@ -719,8 +776,13 @@ export function attachImapSession(socket: Duplex, opts: ImapServerOptions, initi
 					// The command did not take its literal (too large, not logged in, …), but the client has
 					// already sent it. Those bytes, often a whole message someone else wrote, must never be
 					// read as commands (RFC 7888 section 4). After STARTTLS nothing of the old stream is left.
-					if (sentLiteral && !pendingAppend && gen === generation) {
-						discardBytes = Number(sentLiteral[1]);
+					if (sentLiteral && !pendingAppend && gen === generation && !closing) {
+						const n = parseDiscardSize(sentLiteral[1]!);
+						if (n === null) {
+							cutOff("Literal too large");
+							return;
+						}
+						discardBytes = n;
 						discardLine = true;
 					}
 					pump();
@@ -735,6 +797,7 @@ export function attachImapSession(socket: Duplex, opts: ImapServerOptions, initi
 
 	const bindSocketEvents = (sock: Duplex) => {
 		sock.on("data", (chunk: Buffer | string) => {
+			if (closing) return;
 			buffer = Buffer.concat([buffer, typeof chunk === "string" ? Buffer.from(chunk, "utf8") : chunk]);
 			pump();
 		});

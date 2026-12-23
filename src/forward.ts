@@ -19,6 +19,9 @@ import { pgpKind, topEntity } from "./mime";
 import { domainRowStatement, matchesSafeRegex, type DomainRow } from "./domain-settings";
 import { attachedRecipientsStatement, effectiveAliasDestinations, recipientPolicies, recipientPolicy, type AttachedRecipient } from "./recipients";
 import { listLabels, toggleAliasLabels } from "./labels";
+import { listKnownDestinationEmails } from "./compat/aliases";
+import type { Settings } from "./settings";
+import { transformForward, type BannerInfo } from "./transform";
 import {
 	getMailboxMessage,
 	getMailboxMessageByForwardId,
@@ -82,7 +85,7 @@ function isValidPgpMimeEncrypted(email: Email): boolean {
  * An invitation is never kept: its answer would go from the owner's real mailbox to the organizer.
  */
 function mustKeep(email: Email, kind: "encrypted" | "signed"): boolean {
-	if (kind === "encrypted") return !email.html?.trim() && !email.text?.trim();
+	if (kind === "encrypted") return !email.html?.trim() && !email.text?.trim() && (email.attachments.length === 0 || isValidPgpMimeEncrypted(email));
 	const text = (content: ArrayBuffer | string) => (typeof content === "string" ? content : new TextDecoder("latin1").decode(content));
 	return (
 		email.attachments.some((part) => part.mimeType?.trim().toLowerCase() === "application/pgp-signature" && text(part.content as ArrayBuffer | string).includes("-----BEGIN PGP SIGNATURE-----")) &&
@@ -92,9 +95,6 @@ function mustKeep(email: Email, kind: "encrypted" | "signed"): boolean {
 		})
 	);
 }
-import { listKnownDestinationEmails } from "./compat/aliases";
-import type { Settings } from "./settings";
-import { transformForward, type BannerInfo } from "./transform";
 
 export const LOOP_HEADER = "X-Aliasflare";
 const STALE_PROCESSING_SECONDS = 120;
@@ -882,9 +882,18 @@ async function forwardMessage(env: Env, config: AppConfig, input: ForwardInput):
 					? "off"
 					: settings.bannerLocation
 				: (rules.bannerLocation ?? settings.bannerLocation);
+		const inlinePgp = !email.html && !email.attachments.length && isInlinePgpArmor(email.text ?? "");
+		const encryptedAlready = (kept !== null && pgp === "encrypted" && isValidPgpMimeEncrypted(email)) || inlinePgp;
+		// Never prepend a plaintext banner onto an unencrypted inline-PGP message when a recipient requires encryption.
+		const suppressInlineBanner =
+			inlinePgp &&
+			activeTargets.some(
+				({ email: recipient, policy }) =>
+					rules.encryption === true || (rules.encryption === undefined && (policy.shouldEncrypt || settings.pgpRecipients.includes(normalizeEmail(recipient)))),
+			);
 		// Without a known origin there is nowhere for the banner's links to point.
 		const banner: BannerInfo | null =
-			effectiveBannerLocation !== "off" && origin
+			effectiveBannerLocation !== "off" && origin && !suppressInlineBanner
 				? {
 						alias: aliasAddress,
 						sender: contact.name ? `${sanitizeDisplayName(contact.name)} <${contact.email}>` : contact.email,
@@ -893,7 +902,8 @@ async function forwardMessage(env: Env, config: AppConfig, input: ForwardInput):
 						spoofWarning: warnInBanner,
 					}
 				: null;
-		// The owner wants the attachments gone, and they are part of what is signed.
+		// The owner wants the attachments gone, and they are part of what is signed. An encrypted message is
+		// nothing but its two parts: without them the owner would get an empty one.
 		if (rules.removeAttachments && pgp === "signed") kept = null;
 		// Where the banner cannot go (it is off, or the message is kept as it came), its warning is in the subject.
 		const warnInSubject = spoofed && (settings.spamWarningBehaviour === "both" || settings.spamWarningBehaviour === "subject" || (warnInBanner && (!banner || !!kept)));
@@ -948,17 +958,15 @@ async function forwardMessage(env: Env, config: AppConfig, input: ForwardInput):
 		const rawSubject = cleanSubjectLine(rules.subject ?? (settings.defaultEmailSubject || email.subject)) || "(no subject)";
 		const finalSubject = warnInSubject ? cleanSubjectLine(`${translator(settings.language)("banner.spoofSubject")} ${rawSubject}`) : rawSubject;
 
-		const inlinePgp = !email.html && !email.attachments.length && isInlinePgpArmor(email.text ?? "");
-		const encryptedAlready = (kept !== null && pgp === "encrypted" && isValidPgpMimeEncrypted(email)) || inlinePgp;
-
 		// Every key is looked up before anything goes out: a missing key found at the second
 		// recipient would otherwise fail the message after the first had it already.
+		// recipientPolicies() already loaded pgp_keys for every external target above.
 		const plans: { recipient: string; policy: (typeof activeTargets)[number]["policy"]; pgpKey: Awaited<ReturnType<typeof anyPgpKeyFor>> }[] = [];
 		for (const { email: recipient, policy } of activeTargets) {
 			const wantsEncryption =
 				!encryptedAlready &&
 				(rules.encryption !== undefined ? rules.encryption : policy.shouldEncrypt || settings.pgpRecipients.includes(normalizeEmail(recipient)));
-			const pgpKey = wantsEncryption ? (policy.pgpKey ?? (await anyPgpKeyFor(db, recipient))) : null;
+			const pgpKey = wantsEncryption ? policy.pgpKey : null;
 			if (wantsEncryption && !pgpKey) {
 				const errMsg = "not sent: this forwarding address has PGP encryption on, but its key is missing";
 				const archivedId = settings.storeFailed ? await archive("Failed", "failed", errMsg, undefined, true) : null;

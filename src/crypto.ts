@@ -27,12 +27,33 @@ export function toBase64Url(bytes: Uint8Array): string {
 }
 
 export function bytesToBase64(bytes: Uint8Array): string {
+	if (typeof Buffer !== "undefined") return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString("base64");
 	let binary = "";
 	const chunk = 0x8000;
 	for (let index = 0; index < bytes.length; index += chunk) {
 		binary += String.fromCharCode(...bytes.subarray(index, index + chunk));
 	}
 	return btoa(binary);
+}
+
+/** Decodes strict Base64 (ignoring ASCII whitespace) into a Uint8Array, or null if malformed. */
+export function base64ToBytes(b64: string): Uint8Array | null {
+	const cleaned = b64.replace(/\s+/g, "");
+	if (!cleaned) return new Uint8Array(0);
+	// One look for a wrong character: a pattern repeated over a message of some MB overflows the regex stack.
+	if (cleaned.length % 4 || /[^A-Za-z0-9+/]/.test(cleaned.replace(/={1,2}$/, ""))) return null;
+	if (typeof Buffer !== "undefined") {
+		const buf = Buffer.from(cleaned, "base64");
+		return new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
+	}
+	try {
+		const bin = atob(cleaned);
+		const out = new Uint8Array(bin.length);
+		for (let i = 0; i < bin.length; i += 1) out[i] = bin.charCodeAt(i);
+		return out;
+	} catch {
+		return null;
+	}
 }
 
 /** Constant-time string comparison. */

@@ -221,11 +221,13 @@ export async function updateRecipient(db: D1Database, settings: Settings, id: st
 	const match = await findRecipientById(db, settings, id);
 	if (!match) throw new RecipientError(404, "Not found");
 	await ensureRecipientRow(db, match.email);
+	const ts = now();
+	let description = match.description;
 	if (input.description !== undefined) {
-		const desc = input.description === null ? null : input.description.trim().slice(0, MAX_NOTE_LENGTH) || null;
-		await db.prepare("UPDATE recipients SET description = ?, updated_at = ? WHERE email = ?").bind(desc, now(), match.email).run();
+		description = input.description === null ? null : input.description.trim().slice(0, MAX_NOTE_LENGTH) || null;
+		await db.prepare("UPDATE recipients SET description = ?, updated_at = ? WHERE email = ?").bind(description, ts, match.email).run();
 	}
-	return (await findRecipientByEmail(db, settings, match.email))!;
+	return { ...match, description: description ?? (match.isDefault ? "Default" : null), updatedAt: ts };
 }
 
 export async function deleteRecipient(db: D1Database, settings: Settings, id: string): Promise<void> {
@@ -238,6 +240,7 @@ export async function deleteRecipient(db: D1Database, settings: Settings, id: st
 	await db.batch([
 		db.prepare("DELETE FROM alias_recipients WHERE recipient_email = ?").bind(match.email),
 		db.prepare("UPDATE aliases SET destination = NULL, updated_at = ? WHERE destination = ?").bind(ts, match.email),
+		db.prepare("UPDATE contacts SET destination = NULL WHERE lower(destination) = ?").bind(match.email),
 		db.prepare("UPDATE domains SET default_recipient = NULL, updated_at = ? WHERE default_recipient = ?").bind(ts, match.email),
 		db.prepare("DELETE FROM pgp_keys WHERE email = ?").bind(match.email),
 		db.prepare("DELETE FROM recipients WHERE email = ?").bind(match.email),
@@ -274,7 +277,16 @@ export async function setRecipientFlag(db: D1Database, settings: Settings, id: s
 	}
 	await db.batch(statements);
 	if (flag === "should_encrypt") await syncPgpRecipients(db);
-	return (await findRecipientByEmail(db, settings, match.email))!;
+	const fieldMap: Record<RecipientFlag, keyof RecipientView> = {
+		can_reply_send: "canReplySend",
+		should_encrypt: "shouldEncrypt",
+		inline_encryption: "inlineEncryption",
+		protected_headers: "protectedHeaders",
+		remove_pgp_keys: "removePgpKeys",
+		remove_pgp_signatures: "removePgpSignatures",
+		active: "active",
+	};
+	return { ...match, [fieldMap[flag]]: value, updatedAt: ts };
 }
 
 /** Uploads or replaces a recipient's PGP public key (refuses private, expired, invalid, or WKD-shared keys). */
@@ -291,7 +303,7 @@ export async function setRecipientKey(db: D1Database, settings: Settings, id: st
 		db.prepare("UPDATE recipients SET should_encrypt = 1, updated_at = ? WHERE email = ?").bind(ts, match.email),
 	]);
 	await syncPgpRecipients(db);
-	return (await findRecipientByEmail(db, settings, match.email))!;
+	return { ...match, fingerprint: parsed.fingerprint, shouldEncrypt: true, updatedAt: ts };
 }
 
 /** Removes a recipient's PGP public key and turns off PGP encryption flags. */
@@ -306,23 +318,30 @@ export async function deleteRecipientKey(db: D1Database, settings: Settings, id:
 			.bind(ts, match.email),
 	]);
 	await syncPgpRecipients(db);
-	return (await findRecipientByEmail(db, settings, match.email))!;
+	return { ...match, fingerprint: null, shouldEncrypt: false, inlineEncryption: false, protectedHeaders: false, updatedAt: ts };
 }
 
 /** Explicit attached recipient emails for a batch of aliases. */
 export async function attachedRecipientsMap(db: D1Database, aliasAddresses: string[]): Promise<Map<string, string[]>> {
 	const map = new Map<string, string[]>();
 	const unique = [...new Set(aliasAddresses)];
+	if (!unique.length) return map;
+	const queries: D1PreparedStatement[] = [];
 	for (let i = 0; i < unique.length; i += 90) {
 		const chunk = unique.slice(i, i + 90);
-		const { results } = await db
-			.prepare(`SELECT alias_address, recipient_email FROM alias_recipients WHERE alias_address IN (${chunk.map(() => "?").join(", ")}) ORDER BY position ASC`)
-			.bind(...chunk)
-			.all<{ alias_address: string; recipient_email: string }>();
-		for (const row of results) {
-			const list = map.get(row.alias_address) ?? [];
-			list.push(normalizeEmail(row.recipient_email));
-			map.set(row.alias_address, list);
+		queries.push(
+			db
+				.prepare(`SELECT alias_address, recipient_email FROM alias_recipients WHERE alias_address IN (${chunk.map(() => "?").join(", ")}) ORDER BY position ASC`)
+				.bind(...chunk),
+		);
+	}
+	const batches = await db.batch<{ alias_address: string; recipient_email: string }>(queries);
+	for (const batch of batches) {
+		for (const row of batch.results ?? []) {
+			const list = map.get(row.alias_address);
+			const email = normalizeEmail(row.recipient_email);
+			if (list) list.push(email);
+			else map.set(row.alias_address, [email]);
 		}
 	}
 	return map;
@@ -338,23 +357,23 @@ export async function setAliasRecipients(db: D1Database, addresses: string[], em
 	const uniqueEmails = [...new Set(emails.map(normalizeEmail).filter(Boolean))].slice(0, MAX_RECIPIENTS_PER_ALIAS);
 	const ts = now();
 	const primary = uniqueEmails.length === 0 ? null : uniqueEmails.length === 1 && uniqueEmails[0] === defaultDestination ? null : uniqueEmails[0]!;
-	const statements: D1PreparedStatement[] = [];
+	// Flush before exceeding 100 statements so one alias's DELETE/INSERT/UPDATE never splits across batches.
+	let batch: D1PreparedStatement[] = [];
 	for (const address of addresses) {
-		statements.push(db.prepare("DELETE FROM alias_recipients WHERE alias_address = ?").bind(address));
-		for (let pos = 0; pos < uniqueEmails.length; pos += 1) {
-			statements.push(
-				db
-					.prepare("INSERT INTO alias_recipients (alias_address, recipient_email, position) VALUES (?, ?, ?) ON CONFLICT DO NOTHING")
-					.bind(address, uniqueEmails[pos], pos),
-			);
-		}
-		statements.push(
+		const perAlias: D1PreparedStatement[] = [
+			db.prepare("DELETE FROM alias_recipients WHERE alias_address = ?").bind(address),
+			...uniqueEmails.map((email, pos) =>
+				db.prepare("INSERT INTO alias_recipients (alias_address, recipient_email, position) VALUES (?, ?, ?) ON CONFLICT DO NOTHING").bind(address, email, pos),
+			),
 			db.prepare("UPDATE aliases SET destination = ?, updated_at = ? WHERE address = ? AND deleted_at IS NULL").bind(primary, ts, address),
-		);
+		];
+		if (batch.length && batch.length + perAlias.length > 100) {
+			await db.batch(batch);
+			batch = [];
+		}
+		batch.push(...perAlias);
 	}
-	for (let i = 0; i < statements.length; i += 100) {
-		await db.batch(statements.slice(i, i + 100));
-	}
+	if (batch.length) await db.batch(batch);
 }
 
 export type AttachedRecipient = { recipient_email: string };

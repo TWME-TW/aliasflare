@@ -403,6 +403,8 @@ export type StoreMessageInput = {
 	flags?: string[];
 	raw?: Uint8Array | ArrayBuffer | null;
 	parsed?: Email | null;
+	/** Skip PostalMime parsing when metadata fields are already supplied (e.g. IMAP COPY). */
+	skipParse?: boolean;
 };
 
 /** Stores a message in the built-in mailbox (raw blob in R2/S3/D1 if within size & quota limits, else headers_only). */
@@ -417,7 +419,7 @@ export async function storeMailboxMessage(
 	const sizeBytes = rawBytes?.byteLength ?? 0;
 
 	let parsed = input.parsed ?? null;
-	if (!parsed && rawBytes && sizeBytes <= 2 * 1024 * 1024) {
+	if (!input.skipParse && !parsed && rawBytes && sizeBytes <= 2 * 1024 * 1024) {
 		try {
 			parsed = await PostalMime.parse(rawBytes, { attachmentEncoding: "arraybuffer" });
 		} catch {
@@ -512,7 +514,14 @@ export async function storeMailboxMessage(
 			await insertMsg("headers_only", null, rawHeaders).run();
 		}
 	} else {
-		await insertMsg(storageKind, storageKey, rawHeaders).run();
+		try {
+			await insertMsg(storageKind, storageKey, rawHeaders).run();
+		} catch (error) {
+			if (storageKey && (storageKind === "r2" || storageKind === "s3")) {
+				await deleteRawBlob(env, config, { id, storage_kind: storageKind, storage_key: storageKey }).catch(() => undefined);
+			}
+			throw error;
+		}
 	}
 
 	return {
@@ -568,7 +577,7 @@ export type MailboxFolderStats = Record<MailboxFolder, { total: number; unread: 
 
 export async function folderStats(db: D1Database): Promise<MailboxFolderStats> {
 	const { results } = await db
-		.prepare("SELECT folder, COUNT(*) AS total, SUM(CASE WHEN flags NOT LIKE '%\\Seen%' THEN 1 ELSE 0 END) AS unread FROM mailbox_messages GROUP BY folder")
+		.prepare("SELECT folder, COUNT(*) AS total, SUM(CASE WHEN flags NOT LIKE '%\"\\\\Seen\"%' THEN 1 ELSE 0 END) AS unread FROM mailbox_messages GROUP BY folder")
 		.all<{ folder: string; total: number; unread: number }>();
 	const stats: MailboxFolderStats = {
 		INBOX: { total: 0, unread: 0 },
@@ -598,7 +607,7 @@ export async function listMailboxMessages(
 	} else {
 		where.push("folder != 'Trash'");
 	}
-	if (query.unreadOnly) where.push("flags NOT LIKE '%\\Seen%'");
+	if (query.unreadOnly) where.push("flags NOT LIKE '%\"\\\\Seen\"%'");
 	// Mailflare-inspired structured search: from:, to:, subject:, reason:, is:unread, is:read, is:starred, plus free-text terms.
 	if (query.search?.trim()) {
 		const tokens = query.search.trim().slice(0, 200).match(/(?:[^\s"]+|"[^"]*")+/g) ?? [];
@@ -606,15 +615,15 @@ export async function listMailboxMessages(
 			const token = rawToken.replace(/^"|"$/g, "");
 			const lower = token.toLowerCase();
 			if (lower === "is:unread") {
-				where.push("flags NOT LIKE '%\\Seen%'");
+				where.push("flags NOT LIKE '%\"\\\\Seen\"%'");
 				continue;
 			}
 			if (lower === "is:read") {
-				where.push("flags LIKE '%\\Seen%'");
+				where.push("flags LIKE '%\"\\\\Seen\"%'");
 				continue;
 			}
 			if (lower === "is:starred" || lower === "is:flagged") {
-				where.push("flags LIKE '%\\Flagged%'");
+				where.push("flags LIKE '%\"\\\\Flagged\"%'");
 				continue;
 			}
 			const colon = lower.indexOf(":");
@@ -647,8 +656,14 @@ export async function listMailboxMessages(
 		}
 	}
 	const clause = where.length ? `WHERE ${where.join(" AND ")}` : "";
+	const snippetCol = query.withoutSnippet ? "'' AS snippet" : "snippet";
 	const [rowsRes, countRes] = await db.batch([
-		db.prepare(`SELECT * FROM mailbox_messages ${clause} ORDER BY created_at DESC, uid DESC LIMIT ? OFFSET ?`).bind(...params, query.limit, query.offset),
+		db
+			.prepare(
+				`SELECT id, folder, uid, alias_address, forward_id, from_address, from_name, to_address, subject, ${snippetCol}, reason, reason_detail, flags, size_bytes, storage_kind, storage_key, NULL AS raw_headers, created_at, updated_at
+				 FROM mailbox_messages ${clause} ORDER BY created_at DESC, uid DESC LIMIT ? OFFSET ?`,
+			)
+			.bind(...params, query.limit, query.offset),
 		db.prepare(`SELECT COUNT(*) AS total FROM mailbox_messages ${clause}`).bind(...params),
 	]);
 	return {
@@ -720,6 +735,13 @@ export async function deleteMailboxMessage(env: Env, config: AppConfig, id: stri
 		.bind(id)
 		.first<{ id: string; storage_kind: string; storage_key: string | null }>();
 	if (!existing) return false;
+	if (existing.storage_kind === "d1") {
+		const [, deleted] = await env.DB.batch([
+			env.DB.prepare("DELETE FROM mailbox_blobs WHERE message_id = ?").bind(id),
+			env.DB.prepare("DELETE FROM mailbox_messages WHERE id = ?").bind(id),
+		]);
+		return (deleted?.meta.changes ?? 0) > 0;
+	}
 	await deleteRawBlob(env, config, existing);
 	const result = await env.DB.prepare("DELETE FROM mailbox_messages WHERE id = ?").bind(id).run();
 	return (result.meta.changes ?? 0) > 0;

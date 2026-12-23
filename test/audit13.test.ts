@@ -10,7 +10,7 @@ import { importAddyExtras } from "../src/importer";
 import worker, { app } from "../src/index";
 import { buildMime, pgpKind, topEntity } from "../src/mime";
 import { handleReverseAliasMail } from "../src/reply";
-import { callWebhooks } from "../src/rules";
+import { callWebhooks, createRule } from "../src/rules";
 import { loadSettings, saveSettings } from "../src/settings";
 import { sendSmtp, type SmtpSocket } from "../src/smtp";
 import { readWkdKey, wkdHash } from "../src/wkd";
@@ -161,6 +161,22 @@ describe("1. PGP encryption cannot be bypassed by spoofed armor, duplicate Conte
 		expect(sent[0]).toBeInstanceOf(EmailMessage);
 		expect(out).toContain("multipart/encrypted");
 		expect(out).not.toContain("UNENCRYPTED SECRET");
+	});
+
+	it("encrypts a multipart/encrypted message that has nothing but text before its first part", async () => {
+		const type = 'multipart/encrypted; protocol="application/pgp-encrypted"; boundary="b1"';
+		await deliverRaw("shop@a.test", `From: bob@store.test\r\nTo: shop@a.test\r\nSubject: Preamble\r\nMessage-ID: <pre@x>\r\nMIME-Version: 1.0\r\nContent-Type: ${type}\r\n\r\nPREAMBLE SECRET\r\n--b1--\r\n`, type);
+		const out = await rawOf(sent[0] as EmailMessage);
+		expect(out).toContain("multipart/encrypted");
+		expect(out).not.toContain("PREAMBLE SECRET");
+	});
+
+	it("sends an encrypted message on whole when a rule removes attachments: it is nothing but attachments", async () => {
+		await createRule(db, { name: "No files", operator: "AND", conditions: [{ type: "sender", match: "contains", values: ["store.test"] }], actions: [{ type: "removeAttachments", value: "true" }], forwards: true, replies: false, sends: false, active: true });
+		const type = 'multipart/encrypted; protocol="application/pgp-encrypted"; boundary="b1"';
+		const armor = "-----BEGIN PGP MESSAGE-----\r\n\r\nwV4DAAAAAAAAAAASAQdAexample\r\n=abcd\r\n-----END PGP MESSAGE-----";
+		await deliverRaw("shop@a.test", `From: bob@store.test\r\nTo: shop@a.test\r\nSubject: Real\r\nMessage-ID: <real@x>\r\nMIME-Version: 1.0\r\nContent-Type: ${type}\r\n\r\n--b1\r\nContent-Type: application/pgp-encrypted\r\n\r\nVersion: 1\r\n--b1\r\nContent-Type: application/octet-stream\r\n\r\n${armor}\r\n--b1--\r\n`, type);
+		expect(await rawOf(sent[0] as EmailMessage)).toContain("wV4DAAAAAAAAAAASAQdAexample");
 	});
 });
 

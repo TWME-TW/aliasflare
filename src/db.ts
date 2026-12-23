@@ -289,7 +289,7 @@ export function setDestinationStatements(db: D1Database, address: string, destin
 		db
 			.prepare(
 				`DELETE FROM alias_recipients WHERE alias_address = ?1 AND EXISTS (SELECT 1 FROM aliases WHERE address = ?1 AND deleted_at IS NULL)
-				 AND (SELECT recipient_email FROM alias_recipients WHERE alias_address = ?1 ORDER BY position LIMIT 1) IS NOT ?2`,
+				 AND (SELECT lower(recipient_email) FROM alias_recipients WHERE alias_address = ?1 ORDER BY position LIMIT 1) IS NOT lower(?2)`,
 			)
 			.bind(address, destination),
 		db.prepare("UPDATE aliases SET destination = ?, updated_at = ? WHERE address = ? AND deleted_at IS NULL").bind(destination, at, address),

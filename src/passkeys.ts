@@ -136,15 +136,30 @@ export async function issueSetupCode(db: D1Database, replace = false): Promise<{
 		return { created: true, expiresAt };
 	}
 	// Earlier codes keep working until they expire: someone else asking for a new code must not
-	// break the one the owner is typing. Only the newest few are kept.
+	// break the one the owner is typing. Only the newest few are kept, and the cooldown is enforced
+	// atomically in SQL so concurrent POST /setup/code requests cannot evict an active code.
+	const cooldownCutoff = currentTime + SETUP_CODE_TTL_SECONDS - SETUP_CODE_COOLDOWN_SECONDS;
+	const inserted = await db
+		.prepare(
+			`INSERT INTO auth_challenges (id, purpose, challenge, expires_at)
+			 SELECT ?, 'setup', ?, ?
+			 WHERE NOT EXISTS (SELECT 1 FROM auth_challenges WHERE purpose = 'setup' AND expires_at > ?)`,
+		)
+		.bind(newId("ch"), code, expiresAt, cooldownCutoff)
+		.run();
+	if ((inserted.meta.changes ?? 0) === 0) {
+		const raced = await db
+			.prepare("SELECT expires_at FROM auth_challenges WHERE purpose = 'setup' AND expires_at >= ? ORDER BY expires_at DESC LIMIT 1")
+			.bind(currentTime)
+			.first<{ expires_at: number }>();
+		return { created: false, expiresAt: raced?.expires_at ?? expiresAt };
+	}
 	await db.batch([
 		db.prepare("DELETE FROM auth_challenges WHERE purpose = 'setup' AND expires_at < ?").bind(currentTime),
-		db
-			.prepare(
-				`DELETE FROM auth_challenges WHERE purpose = 'setup' AND id NOT IN
-				 (SELECT id FROM auth_challenges WHERE purpose = 'setup' ORDER BY expires_at DESC LIMIT ${MAX_SETUP_CODES - 1})`,
-			),
-		db.prepare("INSERT INTO auth_challenges (id, purpose, challenge, expires_at) VALUES (?, 'setup', ?, ?)").bind(newId("ch"), code, expiresAt),
+		db.prepare(
+			`DELETE FROM auth_challenges WHERE purpose = 'setup' AND id NOT IN
+			 (SELECT id FROM auth_challenges WHERE purpose = 'setup' ORDER BY expires_at DESC LIMIT ${MAX_SETUP_CODES})`,
+		),
 	]);
 	console.log(`[aliasflare] Setup code: ${code} (valid for 60 minutes)`);
 	return { created: true, expiresAt };
@@ -261,14 +276,15 @@ export async function replaceAllPasskeys(
 	const allowed = recovering
 		? "EXISTS (SELECT 1 FROM recovery_code WHERE hash = ?)"
 		: "EXISTS (SELECT 1 FROM sessions s JOIN passkeys p ON p.id = s.passkey_id WHERE s.id = ?)";
-	// Everything after the insert happens only if the insert did.
-	const added = "EXISTS (SELECT 1 FROM passkeys WHERE id = ?)";
+	// Everything after the insert happens only if the insert did (binding both id and created_at so
+	// a colliding existing credential ID can never satisfy `added` when Statement 1 inserted 0 rows).
+	const added = "EXISTS (SELECT 1 FROM passkeys WHERE id = ? AND created_at = ?)";
 	const [inserted] = await db.batch([
-		db.prepare(`${INSERT_PASSKEY} WHERE ${allowed}`).bind(...passkeyValues(row), recovering ? authority.recoveryHash : authority.sessionId),
-		db.prepare(`DELETE FROM sessions WHERE ${added}`).bind(row.id),
-		db.prepare(`DELETE FROM passkeys WHERE id != ? AND ${added}`).bind(row.id, row.id),
-		db.prepare(`UPDATE recovery_code SET hash = NULL WHERE ${added}`).bind(row.id),
-		...(options.revokeKeys ? ["api_keys", "mail_passwords"].map((table) => db.prepare(`DELETE FROM ${table} WHERE ${added}`).bind(row.id)) : []),
+		db.prepare(`${INSERT_PASSKEY} WHERE ${allowed} AND NOT EXISTS (SELECT 1 FROM passkeys WHERE id = ?)`).bind(...passkeyValues(row), recovering ? authority.recoveryHash : authority.sessionId, row.id),
+		db.prepare(`DELETE FROM sessions WHERE ${added}`).bind(row.id, row.created_at),
+		db.prepare(`DELETE FROM passkeys WHERE id != ? AND ${added}`).bind(row.id, row.id, row.created_at),
+		db.prepare(`UPDATE recovery_code SET hash = NULL WHERE ${added}`).bind(row.id, row.created_at),
+		...(options.revokeKeys ? ["api_keys", "mail_passwords"].map((table) => db.prepare(`DELETE FROM ${table} WHERE ${added}`).bind(row.id, row.created_at)) : []),
 	]);
 	return (inserted?.meta.changes ?? 0) > 0 ? row : null;
 }

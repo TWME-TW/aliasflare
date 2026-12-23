@@ -13,7 +13,7 @@
  */
 import { now } from "./db";
 import { readPublicKey } from "./pgp";
-import { bytesToBase64 } from "./crypto";
+import { base64ToBytes, bytesToBase64 } from "./crypto";
 import { extractEmail, normalizeEmail } from "./format";
 
 export const WKD_SUBDOMAIN = "openpgpkey";
@@ -102,5 +102,5 @@ export async function lookupWkdKey(db: D1Database, domain: string, hash: string)
 		.bind(domain, hash)
 		.first<{ key_binary: string }>();
 	if (!row) return null;
-	return Uint8Array.from(atob(row.key_binary), (char) => char.charCodeAt(0));
+	return base64ToBytes(row.key_binary);
 }
