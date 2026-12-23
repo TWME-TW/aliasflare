@@ -17,7 +17,7 @@ import { aliasDomainOfReverse, isOwnAddress } from "./domains";
 import type { Settings } from "./settings";
 import { discard, readTextLimited } from "./streams";
 import { DOMAIN_PATTERN } from "./format";
-import { LABEL_COLOURS, MAX_LABELS, cleanLabelName, nearestColour } from "./labels";
+import { LABEL_COLOURS, MAX_LABELS, cleanLabelName, listLabels, nearestColour } from "./labels";
 import { cleanRule, insertRules, RuleError, type RuleInput } from "./rules";
 
 export type ImportSource = "simplelogin" | "addy" | "csv";
@@ -852,10 +852,12 @@ export async function importAliases(
 		}
 	}
 	// Labels by name (importAddyExtras made them); an alias keeps any labels it already had.
+	// Matched here: SQLite's NOCASE knows A to Z only, and would not find "Éditeurs" by "éditeurs".
+	const labelIds = new Map(list.some((alias) => alias.labels?.length) ? (await listLabels(db)).map((label) => [label.name.toLowerCase(), label.id]) : []);
 	for (const alias of list) {
-		for (const label of new Set((alias.labels ?? []).map((name) => name.toLowerCase()))) {
+		for (const label of new Set((alias.labels ?? []).flatMap((name) => labelIds.get(name.toLowerCase()) ?? []))) {
 			statements.push(
-				db.prepare("INSERT OR IGNORE INTO alias_labels (alias_address, label_id) SELECT ?, id FROM labels WHERE name = ? COLLATE NOCASE").bind(alias.email, label),
+				db.prepare("INSERT OR IGNORE INTO alias_labels (alias_address, label_id) VALUES (?, ?)").bind(alias.email, label),
 			);
 		}
 	}

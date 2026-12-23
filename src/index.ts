@@ -21,6 +21,7 @@ import {
 import { activityPageStmt, activityTotalStmt } from "./activity";
 import { chatState, decide, deleteChat, forkChat, listChats, MAX_CHAT_SEARCH_LENGTH, MAX_MESSAGE_LENGTH, runTurn, searchChats, stopChat, stopRequested, type TurnEvent } from "./ai/agent";
 import { readMail } from "./ai/mail";
+import { contents, encryptionDependsOnOrder, weakensEncryption } from "./ai/rules";
 import { deleteAllMemories, deleteMemory, listMemories } from "./ai/memory";
 import { findModels } from "./ai/models";
 import { ASSISTANT_SCRIPT } from "./ai/client-script";
@@ -33,7 +34,7 @@ import { mcp } from "./mcp";
 import { setUpCloudflare, type DomainSetup } from "./cloudflare";
 import { api, apiThrottled } from "./compat/api";
 import { ClientError, cleanPrefix, createAlias, createRandomAlias, forgetStatements, listDestinations, listKnownDestinationEmails } from "./compat/aliases";
-import { ConfigError, DOMAIN_PATTERN, envOverrides, isWorkersPlan, loadConfig, mailflareReady, missingConnection, ownHosts, redirectsAssistant, redirectsMailCopies, redirectsOutgoingMail, redirectsStoredKey, saveConfig, validOrigin, WORKER_NAME_PATTERN, type AppConfig } from "./config";
+import { ConfigError, DOMAIN_PATTERN, envOverrides, isWorkersPlan, loadConfig, mailflareReady, missingConnection, ownHosts, redirectsAssistant, redirectsLinks, redirectsMailCopies, redirectsOutgoingMail, redirectsStoredKey, saveConfig, validOrigin, WORKER_NAME_PATTERN, type AppConfig } from "./config";
 import { customValues, fillTemplate, isOutboundProvider, normalizeOutboundOptions, parseHeaderLines, SES_REGION, type OutboundOptions } from "./outbound";
 import { aliasDomainOfReverse, clashingDomain, contactReverseAddress, isOwnAddress } from "./domains";
 import { verifyWebhookSignature } from "./crypto";
@@ -405,7 +406,25 @@ const webhookUrls = (rule: Pick<Rule, "actions">): string[] => rule.actions.filt
  */
 async function askForPasskey(c: C, settings: Settings, reach: Reach): Promise<Response | null> {
 	const places = await newPlaces(c, settings, reach);
-	if (!places.length) return null;
+	return places.length ? passkeyAnswer(c, places) : null;
+}
+
+/** Whether a rule as another service gives it would, once imported, let mail out unencrypted. */
+function turnsEncryptionOff(raw: Record<string, unknown>): boolean {
+	try {
+		return weakensEncryption(null, cleanRule(raw));
+	} catch (error) {
+		if (error instanceof RuleError) return false;
+		throw error;
+	}
+}
+
+/** The same for a change that would let mail out unencrypted: `what` names the rule or address. */
+async function askBeforeWeaker(c: C, weaker: boolean, what: string): Promise<Response | null> {
+	return weaker && !(await recentlyVerified(c)) ? passkeyAnswer(c, [what]) : null;
+}
+
+async function passkeyAnswer(c: C, places: string[]): Promise<Response> {
 	if (c.req.header("X-Autosave") === "1") return c.json({ ok: false, reauth: true, message: c.get("t")("err.reauth") }, 403);
 	const fields = [...(await c.req.formData()).entries()].filter((entry): entry is [string, string] => typeof entry[1] === "string");
 	return c.html(confirmPage(c.get("t"), { path: new URL(c.req.url).pathname, fields, places }), 403);
@@ -1888,8 +1907,10 @@ app.post("/connection", async (c) => {
 	// A stored key sent to a new address outlives the session, so it takes a fresh passkey
 	// confirmation (or the key typed again), not just the cookie. Mail copied to a new S3 server or
 	// bucket does too, whoever's key signs it.
-	// The mail itself too, when another provider, account or server is to send it.
-	if ((redirectsStoredKey(config, values) || redirectsMailCopies(config, values) || redirectsOutgoingMail(config, values)) && !(await recentlyVerified(c))) return redirectWithNotice(c, "/connection", "notice.reauth");
+	// The mail itself too, when another provider, account or server is to send it. And the links in it, and
+	// the secret that says which reports of new mail are Mailflare's.
+	const replacesWebhookSecret = !!config.webhookSecret && !!values.webhookSecret && values.webhookSecret !== config.webhookSecret;
+	if ((redirectsStoredKey(config, values) || redirectsMailCopies(config, values) || redirectsOutgoingMail(config, values) || redirectsLinks(config, values, new URL(c.req.url).origin) || replacesWebhookSecret) && !(await recentlyVerified(c))) return redirectWithNotice(c, "/connection", "notice.reauth");
 	await saveConfig(c.env.DB, values);
 	return redirectWithNotice(c, "/connection", "notice.connectionSaved");
 });
@@ -1950,6 +1971,10 @@ app.post("/encryption", async (c) => {
 	if (!email) return redirectWithNotice(c, "/encryption", "notice.pgpBadEmail");
 	try {
 		const key = await readPublicKey(typeof form.key === "string" ? form.key : "");
+		// Another key in place of one: whoever holds it could read the mail, and the owner no longer could.
+		const known = (await listPgpKeys(c.env.DB)).find((row) => row.email === email);
+		const ask = await askBeforeWeaker(c, !!known && known.fingerprint !== key.fingerprint, email);
+		if (ask) return ask;
 		await savePgpKey(c.env.DB, email, key);
 	} catch (error) {
 		if (error instanceof PgpError) return redirectWithNotice(c, "/encryption", PGP_NOTICES[error.reason]);
@@ -1963,6 +1988,9 @@ app.post("/encryption/:email/:field{encrypt|subject|delete}", async (c) => {
 	const email = normalizeEmail(c.req.param("email"));
 	const field = c.req.param("field");
 	const on = (await c.req.parseBody()).on === "1" ? 1 : 0;
+	const known = on ? undefined : (await listPgpKeys(c.env.DB)).find((row) => row.email === email);
+	const ask = await askBeforeWeaker(c, !!known && !!(field === "subject" ? known.hide_subject : known.encrypt), email);
+	if (ask) return ask;
 	const statement =
 		field === "delete"
 			? c.env.DB.prepare("DELETE FROM pgp_keys WHERE email = ?").bind(email)
@@ -2055,6 +2083,8 @@ async function saveRule(c: C, id: string | null): Promise<Response> {
 		}
 		const ask = input.active ? await askForPasskey(c, c.get("settings") ?? (await loadSettings(c.env.DB)), { urls: webhookUrls(input) }) : null;
 		if (ask) return ask;
+		const weaker = await askBeforeWeaker(c, weakensEncryption(existing && contents(existing), input), input.name);
+		if (weaker) return weaker;
 		if (id) await updateRule(c.env.DB, id, input);
 		else await createRule(c.env.DB, input);
 	} catch (error) {
@@ -2083,18 +2113,30 @@ app.get("/rules/:id", async (c) => {
 app.post("/rules/:id", (c) => saveRule(c, c.req.param("id")));
 app.post("/rules/:id/active", async (c) => {
 	const form = await c.req.parseBody();
-	const rule = form.active === "1" ? await getRule(c.env.DB, c.req.param("id")) : null;
-	const ask = rule && (await askForPasskey(c, c.get("settings") ?? (await loadSettings(c.env.DB)), { urls: webhookUrls(rule) }));
+	const active = form.active === "1";
+	const rule = await getRule(c.env.DB, c.req.param("id"));
+	const ask = active && rule && (await askForPasskey(c, c.get("settings") ?? (await loadSettings(c.env.DB)), { urls: webhookUrls(rule) }));
 	if (ask) return ask;
-	await setRuleActive(c.env.DB, c.req.param("id"), form.active === "1");
+	const weaker = rule && (await askBeforeWeaker(c, weakensEncryption(contents(rule), { ...contents(rule), active }), rule.name));
+	if (weaker) return weaker;
+	await setRuleActive(c.env.DB, c.req.param("id"), active);
 	return redirectWithNotice(c, "/rules", "notice.ruleSaved");
 });
 app.post("/rules/:id/move", async (c) => {
 	const form = await c.req.parseBody();
-	await moveRule(c.env.DB, c.req.param("id"), form.step === "-1" ? -1 : 1);
+	const step = form.step === "-1" ? -1 : 1;
+	const rules = await listRules(c.env.DB);
+	const at = rules.findIndex((rule) => rule.id === c.req.param("id"));
+	const [rule, passed] = [rules[at], rules[at + step]];
+	const weaker = rule && passed && (await askBeforeWeaker(c, encryptionDependsOnOrder(contents(rule), contents(passed)), rule.name));
+	if (weaker) return weaker;
+	await moveRule(c.env.DB, c.req.param("id"), step);
 	return c.redirect("/rules");
 });
 app.post("/rules/:id/delete", async (c) => {
+	const rule = await getRule(c.env.DB, c.req.param("id"));
+	const weaker = rule && (await askBeforeWeaker(c, weakensEncryption(contents(rule), null), rule.name));
+	if (weaker) return weaker;
 	await deleteRule(c.env.DB, c.req.param("id"));
 	return redirectWithNotice(c, "/rules", "notice.ruleDeleted");
 });
@@ -2228,7 +2270,9 @@ async function executeImport(c: C, sourceName: string, options: { allowAutoDetec
 		addresses: keepDestinations ? selection.chosen.map((alias) => alias.destination) : [],
 		urls: (extras?.rules ?? []).flatMap((rule) => (Array.isArray(rule.actions) ? (rule.actions as { type?: unknown; value?: unknown }[]) : [])).filter((action) => action?.type === "webhook").map((action) => String(action.value)),
 	};
-	if ((await newPlaces(c, settings, imported)).length) return { domains, sourceLabel: source.label, error: t("err.reauth"), status: 400 };
+	// A rule that turns encryption off is asked about here as it is when it is made on the Rules page.
+	const weaker = (extras?.rules ?? []).some(turnsEncryptionOff) && !(await recentlyVerified(c));
+	if (weaker || (await newPlaces(c, settings, imported)).length) return { domains, sourceLabel: source.label, error: t("err.reauth"), status: 400 };
 
 	// Optionally register imported custom domains into aliasDomains so the user does not have to enter them twice.
 	const addedDomains: string[] = [];

@@ -23,6 +23,14 @@ updates:
     ignore:
       - dependency-name: "@types/node"
         update-types: ["version-update:semver-major"]
+  # Security fixes of the base image. Its Node major version is changed by hand, with the types.
+  - package-ecosystem: docker
+    directory: /bridge
+    schedule:
+      interval: weekly
+    ignore:
+      - dependency-name: "node"
+        update-types: ["version-update:semver-major"]
   - package-ecosystem: github-actions
     directory: /
     schedule:

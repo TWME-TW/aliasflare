@@ -410,6 +410,8 @@ mailGateway.post("/imap/messages/:id/copy", async (c) => {
 		reasonDetail: original.reason_detail,
 		flags: original.flags,
 		raw,
+		// All there is of a message kept with its headers only.
+		...(whole ? {} : { rawHeaders: original.raw_headers, sizeBytes: original.size_bytes }),
 		skipParse: true,
 	});
 	if (!copied) return c.json({ error: "Failed to copy message" }, 500);
@@ -474,12 +476,13 @@ mailGateway.get("/pop3/messages", async (c) => {
 	const { results } = await c.env.DB.prepare(
 		`SELECT id, folder, uid, size_bytes, LENGTH(snippet) AS snippet_len, COALESCE(LENGTH(raw_headers), 0) AS raw_headers_len, created_at FROM mailbox_messages
 		 WHERE folder IN (${placeholders}) AND flags NOT LIKE '%"\\\\Deleted"%' AND flags NOT LIKE '%"$Pop3Archived"%'
-		 ORDER BY created_at ASC, uid ASC LIMIT 2000`,
+		 ORDER BY created_at DESC, uid DESC LIMIT 2000`,
 	)
 		.bind(...folders)
 		.all<{ id: string; folder: string; uid: number; size_bytes: number; snippet_len: number; raw_headers_len: number; created_at: number }>();
+	// The newest, oldest first: an app that leaves its mail here would otherwise never be shown any after the first 2,000.
 	return c.json({
-		messages: results.map((row) => ({
+		messages: results.reverse().map((row) => ({
 			id: row.id,
 			uidl: row.id,
 			folder: row.folder,

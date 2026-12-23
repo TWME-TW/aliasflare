@@ -190,6 +190,9 @@ export function extractEmail(value: string | null | undefined): string | null {
 	return named ? parseBareEmail(named[1]) : null;
 }
 
+/** Lower case for A to Z alone, so every index stays the same: toLowerCase() makes two characters of "\u0130". */
+export const asciiLower = (value: string): string => value.replace(/[A-Z]+/g, (letters) => letters.toLowerCase());
+
 /** Drops control characters (a decoded CR or LF among them) from a subject and caps at RFC 5322 line limit. */
 export function cleanSubjectLine(value: string | null | undefined): string {
 	return (value ?? "").replace(/[\u0000-\u001f\u007f]+/g, " ").trim().slice(0, 998).replace(/[\uD800-\uDBFF]$/, "");

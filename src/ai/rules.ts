@@ -84,7 +84,7 @@ export const RULE_TOOLS: ToolSpec[] = [
 ];
 
 const hostOf = (address: string) => (URL.canParse(address) ? new URL(address).host : "");
-const contents = ({ name, operator, conditions, actions, forwards, replies, sends, active }: Rule): RuleInput => ({ name, operator, conditions, actions, forwards: !!forwards, replies: !!replies, sends: !!sends, active: !!active });
+export const contents = ({ name, operator, conditions, actions, forwards, replies, sends, active }: Rule): RuleInput => ({ name, operator, conditions, actions, forwards: !!forwards, replies: !!replies, sends: !!sends, active: !!active });
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 
 /** The rules in the form the tools take them. A webhook's address can hold a key, so only its host is told. */
@@ -218,6 +218,20 @@ function freesOthers(rules: Rule[], at: number, after: RuleInput | null, to = at
 	const passed = after && stopsAsBefore(before, after) ? rules.slice(at + 1, to) : rules.slice(at + 1);
 	return passed.some((rule) => !!rule.active && sendsOut(contents(rule)));
 }
+
+const setsEncryption = (rule: RuleInput | null): string | undefined => (rule?.active ? rule.actions.filter((action) => action.type === "encryption").at(-1)?.value : undefined);
+
+/** Whether mail that goes out encrypted now may go out readable once a rule is made, changed or (`after` is null) deleted. */
+export function weakensEncryption(before: RuleInput | null, after: RuleInput | null): boolean {
+	const unchanged = !!before && !!after && same({ ...before, name: "" }, { ...after, name: "" });
+	return !unchanged && (setsEncryption(before) === "true" || setsEncryption(after) === "false");
+}
+
+/** Whether it may once these two active rules change places: the last one that matches decides. */
+export const encryptionDependsOnOrder = (a: RuleInput, b: RuleInput): boolean => {
+	const [first, second] = [setsEncryption(a), setsEncryption(b)];
+	return first !== undefined && second !== undefined && first !== second;
+};
 
 /** Whether mail, or word of it, could reach someone it does not reach now, or go there unencrypted. */
 export function ruleNeedsPasskey(proposal: RuleProposal): boolean {

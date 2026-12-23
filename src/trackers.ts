@@ -50,23 +50,36 @@ export function isTrackingParam(name: string): boolean {
 	return TRACKING_PARAMS.has(lower) || TRACKING_PARAM_PREFIXES.some((prefix) => lower.startsWith(prefix));
 }
 
-/** Removes tracking query parameters from an http(s) link while preserving raw encoding of unrelated params. */
-export function cleanLink(href: string): { href: string; changed: boolean } {
+/** "&" as an attribute of an HTML page may hold it. */
+const HTML_AMPERSAND = /(&(?:amp;|#0*38;|#x0*26;)?)/i;
+
+/**
+ * Removes tracking query parameters from an http(s) link while preserving raw encoding of unrelated params.
+ * `inHtml`: the link is as written in the page, which is how HTMLRewriter gives and takes attributes, so its
+ * "&" is mostly "&amp;". What is kept stays exactly as it was written.
+ */
+export function cleanLink(href: string, inHtml = false): { href: string; changed: boolean } {
+	const same = { href, changed: false };
 	let url: URL;
 	try {
 		url = new URL(href);
 	} catch {
-		return { href, changed: false };
+		return same;
 	}
-	if (url.protocol !== "http:" && url.protocol !== "https:") return { href, changed: false };
-	if (!url.search || url.search.length <= 1) return { href, changed: false };
-	const raw = url.search.slice(1);
-	const parts = raw.split("&");
+	if (url.protocol !== "http:" && url.protocol !== "https:") return same;
+	// The "#" of an entity such as &#38; does not start the fragment.
+	const fragment = href.search(inHtml ? /(?<!&)#/ : /#/);
+	const end = fragment < 0 ? href.length : fragment;
+	const start = href.indexOf("?");
+	if (start < 0 || start + 1 >= end) return same;
+	// Parameters at even places, what separates them at odd ones.
+	const parts = href.slice(start + 1, end).split(inHtml ? HTML_AMPERSAND : /(&)/);
 	let changed = false;
-	const kept: string[] = [];
-	for (const part of parts) {
+	let query = "";
+	for (let i = 0; i < parts.length; i += 2) {
+		const part = parts[i]!;
 		const eq = part.indexOf("=");
-		const rawName = eq >= 0 ? part.slice(0, eq) : part;
+		const rawName = (eq >= 0 ? part.slice(0, eq) : part).replace(/[\t\r\n]+/g, "");
 		let decodedName = rawName.replace(/\+/g, " ");
 		try {
 			decodedName = decodeURIComponent(decodedName);
@@ -74,15 +87,9 @@ export function cleanLink(href: string): { href: string; changed: boolean } {
 			// Keep undecodable key as-is.
 		}
 		if (rawName && isTrackingParam(decodedName)) changed = true;
-		else kept.push(part);
+		else query += `${query ? parts[i - 1] : "?"}${part}`;
 	}
-	if (!changed) return { href, changed: false };
-	const query = kept.length ? `?${kept.join("&")}` : "";
-	const qIndex = href.indexOf("?");
-	const hIndex = href.indexOf("#", qIndex >= 0 ? qIndex : 0);
-	const before = qIndex >= 0 ? href.slice(0, qIndex) : href;
-	const hash = hIndex >= 0 ? href.slice(hIndex) : "";
-	return { href: `${before}${query}${hash}`, changed: true };
+	return changed ? { href: `${href.slice(0, start)}${query}${href.slice(end)}`, changed } : same;
 }
 
 function pixelSize(value: string | null): number | null {

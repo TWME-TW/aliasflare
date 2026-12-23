@@ -8,7 +8,7 @@
  */
 import { buildEncryptedMime, buildWithEntity, encryptedPayload, newMessageId, type EncryptedMessage, type Entity } from "./mime";
 import { now } from "./db";
-import { normalizeEmail } from "./format";
+import { asciiLower, normalizeEmail } from "./format";
 import { saveSettingKeys } from "./settings";
 
 export const MAX_KEY_LENGTH = 100_000;
@@ -148,7 +148,7 @@ const LINE_BREAK_ELEMENTS = new Set(["br", "p", "div", "li", "tr", "h1", "h2", "
  */
 export function htmlToPlainText(html: string): string {
 	const entities: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: " " };
-	const lower = html.toLowerCase();
+	const lower = asciiLower(html);
 	let text = "";
 	let skipUntil: string | null = null;
 	let i = 0;
@@ -174,7 +174,7 @@ export function htmlToPlainText(html: string): string {
 		}
 		const close = html.indexOf(">", open + 1);
 		if (close < 0) break;
-		const tag = /^<\s*(\/?)\s*([a-zA-Z0-9]+)/.exec(html.slice(open, close + 1));
+		const tag = /^<\s*(?:(\/)\s*)?([a-zA-Z0-9]+)/.exec(html.slice(open, close + 1));
 		const name = tag?.[2]?.toLowerCase() ?? "";
 		const closing = tag?.[1] === "/";
 		if (!closing && HIDDEN_ELEMENTS.has(name) && !html.slice(open, close).endsWith("/")) {

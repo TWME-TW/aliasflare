@@ -497,13 +497,13 @@ describe("quota eviction protection, webhook rate limiting, and per-sender catch
 		expect(inboxMsg?.storage_kind).toBe("d1");
 		expect(trashMsg?.storage_kind).toBe("d1");
 
-		// Incoming Skipped message (~600 KB) exceeds 1 MB quota: Trash is evicted, INBOX survives,
-		// and since remaining INBOX (600 KB) + Skipped (600 KB) > 1 MB, Skipped falls back to headers_only.
+		// Incoming Skipped message (~600 KB) exceeds 1 MB quota, and would without Trash too, as INBOX is not
+		// evicted for it: it falls back to headers_only, and Trash is not deleted for nothing.
 		const skippedMsg = await storeMailboxMessage(env, config, settings, { folder: "Skipped", subject: "Spam flood", raw: body });
 		expect(skippedMsg?.storage_kind).toBe("headers_only");
 		const remaining = await db.prepare("SELECT id, folder FROM mailbox_messages ORDER BY folder").all<{ id: string; folder: string }>();
 		expect(remaining.results.map((r) => r.id)).toContain(inboxMsg!.id);
-		expect(remaining.results.map((r) => r.id)).not.toContain(trashMsg!.id);
+		expect(remaining.results.map((r) => r.id)).toContain(trashMsg!.id);
 	});
 
 	it("deduplicates rule webhooks per message and rate-limits bursts per target", async () => {

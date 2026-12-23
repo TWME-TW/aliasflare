@@ -1,3 +1,4 @@
+import { asciiLower } from "./format";
 import { textDirection, type Translate } from "./i18n";
 import { cleanLink, cleanText, isTrackerImage } from "./trackers";
 
@@ -17,7 +18,7 @@ export function escapeHtml(value: string): string {
 export function bannerHtml(info: BannerInfo, trackersRemoved: number, t: Translate): string {
 	const link = "color:#0b57d0;text-decoration:none;font-weight:600;";
 	const warning = info.spoofWarning
-		? `<div style="margin:0 0 6px;padding:6px 8px;border-radius:8px;background:#fce8e6;color:#b3261e;">${escapeHtml(t("banner.spoof"))}</div>`
+		? `<div style="display:block!important;visibility:visible!important;opacity:1!important;position:static!important;height:auto!important;max-height:none!important;overflow:visible!important;font-size:12px!important;margin:0 0 6px;padding:6px 8px;border-radius:8px;background:#fce8e6!important;color:#b3261e!important;">${escapeHtml(t("banner.spoof"))}</div>`
 		: "";
 	// Escape the sentence first, then put the escaped alias and sender into it.
 	// One pass with a function: an alias or sender holding "{sender}" or "$&" stays plain text.
@@ -39,7 +40,7 @@ export function bannerText(info: BannerInfo, trackersRemoved: number, t: Transla
 
 /** Linear-time scan for a leading <!doctype>/<html>/<head>...</head> block when HTMLRewriter is unavailable. */
 function leadingHeadBlock(html: string): string {
-	const lower = html.toLowerCase();
+	const lower = asciiLower(html);
 	const len = html.length;
 	let pos = 0;
 	const skipWs = () => {
@@ -126,7 +127,7 @@ export async function transformForward(
 					element(element) {
 						const href = element.getAttribute("href");
 						if (!href) return;
-						const cleaned = cleanLink(href);
+						const cleaned = cleanLink(href, true);
 						if (cleaned.changed) {
 							element.setAttribute("href", cleaned.href);
 							trackersRemoved += 1;

@@ -8,7 +8,7 @@ import tls from "node:tls";
 import type { Duplex } from "node:stream";
 import { cleanProtocolText, GatewayError, type GatewayCredentials, type MailGatewayClient } from "./gateway.js";
 import type { BridgeTlsOptions } from "./imap.js";
-import { drained, MAX_LOGIN_FAILURES, MAX_PREAUTH_BYTES, PREAUTH_TIMEOUT_MS } from "./session.js";
+import { drained, loginDeadline, MAX_LOGIN_FAILURES, MAX_PREAUTH_BYTES, PREAUTH_TIMEOUT_MS } from "./session.js";
 
 export type SmtpServerOptions = {
 	gateway: MailGatewayClient;
@@ -66,6 +66,7 @@ export function attachSmtpSession(socket: Duplex, opts: SmtpServerOptions, initi
 	let generation = 0;
 	let loginFailures = 0;
 	if (socket instanceof net.Socket) socket.setTimeout(PREAUTH_TIMEOUT_MS, () => socket.destroy());
+	loginDeadline(socket, () => !!creds);
 
 	const clearBuffer = () => {
 		buffer = Buffer.alloc(0);

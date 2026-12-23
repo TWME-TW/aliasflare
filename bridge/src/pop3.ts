@@ -7,7 +7,7 @@ import tls from "node:tls";
 import type { Duplex } from "node:stream";
 import { cleanProtocolText, GatewayError, type GatewayCredentials, type MailGatewayClient, type Pop3MessageSummary } from "./gateway.js";
 import type { BridgeTlsOptions } from "./imap.js";
-import { drained, MAX_LOGIN_FAILURES, MAX_PREAUTH_BYTES, PREAUTH_TIMEOUT_MS } from "./session.js";
+import { drained, loginDeadline, MAX_LOGIN_FAILURES, MAX_PREAUTH_BYTES, PREAUTH_TIMEOUT_MS } from "./session.js";
 
 export type Pop3ServerOptions = {
 	gateway: MailGatewayClient;
@@ -15,53 +15,53 @@ export type Pop3ServerOptions = {
 	allowPlaintextAuth?: boolean;
 };
 
-/** Byte-level POP3 dot-stuffing & CRLF normalization (avoids ~4x RAM latin1 string regexes on 25 MiB mail). */
-function dotStuff(raw: Buffer): Buffer {
-	const chunks: Buffer[] = [];
-	const CRLF = Buffer.from("\r\n", "ascii");
-	const DOT = Buffer.from(".", "ascii");
-	let start = 0;
-	let atLineStart = true;
-	let endedWithCrlf = false;
-	for (let i = 0; i < raw.length; i += 1) {
-		const b = raw[i]!;
-		if (atLineStart && b === 0x2e) {
-			if (i > start) chunks.push(raw.subarray(start, i));
-			chunks.push(DOT);
-			start = i;
-			atLineStart = false;
-			endedWithCrlf = false;
-			continue;
-		}
-		if (b === 0x0a) {
-			const hasCr = i > 0 && raw[i - 1] === 0x0d;
-			if (!hasCr) {
-				if (i > start) chunks.push(raw.subarray(start, i));
-				chunks.push(CRLF);
-				start = i + 1;
+const LF = 0x0a;
+const CR = 0x0d;
+const DOT = 0x2e;
+
+/**
+ * Byte-level POP3 dot-stuffing and CRLF normalization, with the end of the answer behind it. Counts first and
+ * fills one buffer then: a piece for every line made 400 MB and more of a 6 MB message of tiny lines.
+ */
+export function dotStuff(raw: Buffer): Buffer {
+	const fill = (out: Buffer | null): number => {
+		let at = 0;
+		let previous = -1;
+		for (let i = 0; i < raw.length; i += 1) {
+			const byte = raw[i]!;
+			// Also after a CR on its own: to a client that ends a line there, "<CR>.<CRLF>" in someone's mail would
+			// end the message, and the rest of it would read as answers.
+			const extra = byte === DOT && (previous === -1 || previous === LF || previous === CR) ? DOT : byte === LF && previous !== CR ? CR : 0;
+			if (extra) {
+				if (out) out[at] = extra;
+				at += 1;
 			}
-			atLineStart = true;
-			endedWithCrlf = true;
-			continue;
+			if (out) out[at] = byte;
+			at += 1;
+			previous = byte;
 		}
-		// Also after a CR on its own: to a client that ends a line there, "<CR>.<CRLF>" in someone's mail would
-		// end the message, and the rest of it would read as answers.
-		atLineStart = b === 0x0d;
-		endedWithCrlf = false;
-	}
-	if (start < raw.length) chunks.push(raw.subarray(start));
-	if (!endedWithCrlf || raw.length === 0) chunks.push(CRLF);
-	chunks.push(Buffer.from(".\r\n", "ascii"));
-	return Buffer.concat(chunks);
+		const end = previous === LF ? ".\r\n" : "\r\n.\r\n";
+		out?.write(end, at, "latin1");
+		return at + end.length;
+	};
+	const out = Buffer.allocUnsafe(fill(null));
+	fill(out);
+	return out;
 }
 
-function topSlice(raw: Buffer, bodyLines: number): Buffer {
-	const normalized = raw.toString("latin1").replace(/\r?\n/g, "\r\n");
-	const split = normalized.indexOf("\r\n\r\n");
-	if (split < 0) return raw;
-	const headers = normalized.slice(0, split + 4);
-	const body = normalized.slice(split + 4).split("\r\n").slice(0, Math.max(0, bodyLines)).join("\r\n");
-	return Buffer.from(`${headers}${body}`, "latin1");
+/** The header section and the first lines of the body. */
+export function topSlice(raw: Buffer, bodyLines: number): Buffer {
+	let inBody = false;
+	let left = bodyLines;
+	let lineStart = 0;
+	for (let nl = raw.indexOf(LF); nl >= 0; nl = raw.indexOf(LF, lineStart)) {
+		const empty = nl === lineStart || (nl === lineStart + 1 && raw[lineStart] === CR);
+		lineStart = nl + 1;
+		if (inBody) left -= 1;
+		else if (empty) inBody = true;
+		if (inBody && left <= 0) return raw.subarray(0, lineStart);
+	}
+	return raw;
 }
 
 export function attachPop3Session(socket: Duplex, opts: Pop3ServerOptions, initialSecure = false): void {
@@ -80,6 +80,7 @@ export function attachPop3Session(socket: Duplex, opts: Pop3ServerOptions, initi
 	let generation = 0;
 	let loginFailures = 0;
 	if (socket instanceof net.Socket) socket.setTimeout(PREAUTH_TIMEOUT_MS, () => socket.destroy());
+	loginDeadline(socket, () => !!creds);
 
 	const write = (text: string | Buffer) => {
 		if (!closing && !activeSocket.destroyed && activeSocket.writable) activeSocket.write(text);
