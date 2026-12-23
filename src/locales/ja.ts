@@ -360,7 +360,7 @@ const dictionary: Dictionary = {
 	"bulk.apply": "適用",
 	"bulk.selected": "{count} 件を選択中",
 	"bulk.confirmDelete": "選択したエイリアスを削除しますか？ 転送が停止されます。「削除済み」から復元できます。",
-	"bulk.confirmForget": "選択したエイリアスを、連絡先とリバースエイリアスも含めて完全に削除しますか？この操作は元に戻せません。",
+	"bulk.confirmForget": "選択したエイリアスを、連絡先、リバースエイリアス、保存済みのメールも含めて完全に削除しますか？この操作は元に戻せません。",
 	"bulk.noneSelected": "先にエイリアスを 1 件以上選択してください。",
 	"notice.bulkDone": "{count} 件のエイリアスを更新しました。",
 	"notice.bulkBad": "操作を選択し、エイリアスを 1 件以上選択してください。",

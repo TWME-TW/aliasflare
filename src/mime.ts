@@ -243,28 +243,36 @@ export function topEntity(raw: ArrayBuffer): Entity | null {
 		break;
 	}
 	if (end < 0) return null;
-	const head = new TextDecoder("utf-8", { fatal: false, ignoreBOM: true }).decode(bytes.subarray(0, end)).replace(/\r?\n/g, CRLF);
+	const head = new TextDecoder("utf-8", { fatal: false, ignoreBOM: true }).decode(bytes.subarray(0, end));
 	const lines: string[] = [];
 	let keep = false;
 	let contentTypes = 0;
 	let transferEncodings = 0;
-	for (const line of head.split(CRLF)) {
-		if (/^[ \t]/.test(line)) {
+	// Scan line-by-line by newline index instead of allocating an array of every non-Content-* header line.
+	let pos = 0;
+	while (pos <= head.length) {
+		const nl = head.indexOf("\n", pos);
+		const rawEnd = nl < 0 ? head.length : nl;
+		const lineEnd = rawEnd > pos && head.charCodeAt(rawEnd - 1) === 13 ? rawEnd - 1 : rawEnd;
+		const line = head.slice(pos, lineEnd);
+		if (line.length > 0 && (line.charCodeAt(0) === 32 || line.charCodeAt(0) === 9)) {
 			if (keep) {
 				if (/[\u0000-\u0008\u000b-\u001f\u007f]/.test(line)) return null;
 				lines.push(line);
 			}
-			continue;
+		} else {
+			const isCt = /^content-type[ \t]*:/i.test(line);
+			const isCte = /^content-transfer-encoding[ \t]*:/i.test(line);
+			keep = isCt || isCte;
+			if (keep) {
+				if (/[\u0000-\u0008\u000b-\u001f\u007f]/.test(line)) return null;
+				if (isCt) contentTypes += 1;
+				if (isCte) transferEncodings += 1;
+				lines.push(line);
+			}
 		}
-		const isCt = /^content-type[ \t]*:/i.test(line);
-		const isCte = /^content-transfer-encoding[ \t]*:/i.test(line);
-		keep = isCt || isCte;
-		if (keep) {
-			if (/[\u0000-\u0008\u000b-\u001f\u007f]/.test(line)) return null;
-			if (isCt) contentTypes += 1;
-			if (isCte) transferEncodings += 1;
-			lines.push(line);
-		}
+		if (nl < 0) break;
+		pos = nl + 1;
 	}
 	if (contentTypes !== 1 || transferEncodings > 1) return null;
 	return { headers: lines.join(CRLF), body: bytes.subarray(start) };

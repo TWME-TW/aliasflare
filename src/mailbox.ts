@@ -307,9 +307,21 @@ export function makeSnippet(text?: string | null, html?: string | null): string 
 	return html ? htmlToSnippet(html) : "";
 }
 
+/** Runs S3 blob deletions with bounded concurrency instead of serializing every HTTP RTT. */
+async function deleteS3BlobsConcurrent(
+	env: Env,
+	config: AppConfig,
+	items: { id: string; storage_kind: string; storage_key: string | null }[],
+	concurrency = 6,
+): Promise<void> {
+	for (let i = 0; i < items.length; i += concurrency) {
+		await Promise.all(items.slice(i, i + concurrency).map((item) => deleteRawBlob(env, config, item)));
+	}
+}
+
 /**
  * Deletes a batch of mailbox messages and their stored blobs (R2 in one delete call, S3 within
- * subrequest budget, and D1 blobs + metadata in grouped IN (...) batches).
+ * subrequest budget with bounded concurrency, and D1 blobs + metadata in grouped IN (...) batches).
  */
 export async function deleteMailboxMessages(
 	env: Env,
@@ -320,17 +332,19 @@ export async function deleteMailboxMessages(
 	if (!items.length) return { deletedIds: [], s3Remaining: s3Budget };
 	const deletedIds: string[] = [];
 	const deletedSet = new Set<string>();
+	const s3Items: { id: string; storage_kind: string; storage_key: string | null }[] = [];
 	let remainingS3 = s3Budget;
 	for (const item of items) {
 		if (item.storage_kind === "s3" && item.storage_key) {
 			if (remainingS3 <= 0) break;
 			remainingS3 -= 1;
-			await deleteRawBlob(env, config, item);
+			s3Items.push(item);
 		}
 		deletedIds.push(item.id);
 		deletedSet.add(item.id);
 	}
 	if (!deletedIds.length) return { deletedIds, s3Remaining: remainingS3 };
+	if (s3Items.length) await deleteS3BlobsConcurrent(env, config, s3Items);
 	const r2Keys = items
 		.filter((item) => deletedSet.has(item.id) && item.storage_kind === "r2" && item.storage_key)
 		.map((item) => item.storage_key!);
@@ -351,6 +365,96 @@ export async function deleteMailboxMessages(
 }
 
 /**
+ * Atomically deletes only messages that are still in their expected folder (closing folder TOCTOU),
+ * then removes their D1/R2/S3 blobs. Respects the S3 subrequest budget before claiming S3 rows.
+ */
+export async function deleteMailboxMessagesInFolder(
+	env: Env,
+	config: AppConfig,
+	items: { id: string; folder: MailboxFolder }[],
+	s3Budget = config.workersPlan === "free" ? 25 : 400,
+): Promise<{ deletedIds: string[]; s3Remaining: number }> {
+	if (!items.length) return { deletedIds: [], s3Remaining: s3Budget };
+	const { results: meta } = await env.DB.prepare(
+		"SELECT id, storage_kind, storage_key FROM mailbox_messages WHERE id IN (SELECT value FROM json_each(?))",
+	)
+		.bind(JSON.stringify(items.map((item) => item.id)))
+		.all<{ id: string; storage_kind: string; storage_key: string | null }>();
+	const byId = new Map(meta.map((row) => [row.id, row]));
+	const claimable: { id: string; folder: MailboxFolder }[] = [];
+	let remainingS3 = s3Budget;
+	for (const item of items) {
+		const row = byId.get(item.id);
+		if (!row) continue;
+		if (row.storage_kind === "s3" && row.storage_key) {
+			if (remainingS3 <= 0) break;
+			remainingS3 -= 1;
+		}
+		claimable.push(item);
+	}
+	if (!claimable.length) return { deletedIds: [], s3Remaining: remainingS3 };
+	const claimed: { id: string; storage_kind: string; storage_key: string | null }[] = [];
+	for (let i = 0; i < claimable.length; i += 100) {
+		const chunk = claimable.slice(i, i + 100);
+		const results = await env.DB.batch<{ id: string; storage_kind: string; storage_key: string | null }>(
+			chunk.map((item) =>
+				env.DB
+					.prepare("DELETE FROM mailbox_messages WHERE id = ? AND folder = ? RETURNING id, storage_kind, storage_key")
+					.bind(item.id, item.folder),
+			),
+		);
+		for (const res of results) {
+			const row = res.results[0];
+			if (row) claimed.push(row);
+		}
+	}
+	if (!claimed.length) return { deletedIds: [], s3Remaining: s3Budget };
+	const s3Items = claimed.filter((row) => row.storage_kind === "s3" && row.storage_key);
+	if (s3Items.length) await deleteS3BlobsConcurrent(env, config, s3Items);
+	const r2Keys = claimed.filter((row) => row.storage_kind === "r2" && row.storage_key).map((row) => row.storage_key!);
+	if (r2Keys.length && env.MAILBOX_BUCKET) {
+		await env.MAILBOX_BUCKET.delete(r2Keys.length === 1 ? r2Keys[0]! : r2Keys).catch(() => undefined);
+	}
+	const deletedIds = claimed.map((row) => row.id);
+	const blobDeletes: D1PreparedStatement[] = [];
+	for (let k = 0; k < deletedIds.length; k += 100) {
+		const ids = deletedIds.slice(k, k + 100);
+		blobDeletes.push(env.DB.prepare(`DELETE FROM mailbox_blobs WHERE message_id IN (${ids.map(() => "?").join(", ")})`).bind(...ids));
+	}
+	for (let i = 0; i < blobDeletes.length; i += 100) {
+		await env.DB.batch(blobDeletes.slice(i, i + 100));
+	}
+	return { deletedIds, s3Remaining: Math.max(0, s3Budget - s3Items.length) };
+}
+
+/** Deletes all mailbox messages and blobs associated with permanently forgotten aliases. */
+export async function deleteAliasMailboxMessages(env: Env, config: AppConfig, addresses: string[]): Promise<number> {
+	if (!addresses.length) return 0;
+	let s3Budget = config.workersPlan === "free" ? 25 : 400;
+	let deleted = 0;
+	for (let i = 0; i < addresses.length; i += 90) {
+		const chunk = addresses.slice(i, i + 90);
+		const marks = chunk.map(() => "?").join(", ");
+		// Until none is left: with the alias gone, nothing would lead back to the rest.
+		for (;;) {
+			const { results } = await env.DB.prepare(
+				`SELECT id, storage_kind, storage_key FROM mailbox_messages WHERE alias_address IN (${marks}) LIMIT 500`,
+			)
+				.bind(...chunk)
+				.all<{ id: string; storage_kind: string; storage_key: string | null }>();
+			if (!results.length) break;
+			const res = await deleteMailboxMessages(env, config, results, s3Budget);
+			s3Budget = res.s3Remaining;
+			deleted += res.deletedIds.length;
+			// The S3 requests of this run are used up; the retention removes what is left.
+			if (res.deletedIds.length < results.length) return deleted;
+			if (results.length < 500) break;
+		}
+	}
+	return deleted;
+}
+
+/**
  * Enforces mailboxQuotaMb before inserting a new blob: either evicts the oldest messages (Trash
  * first, then Skipped, then Failed, then the rest) or refuses blob storage. A message for Skipped,
  * Failed or Trash only evicts from Trash and Skipped, so mail that was refused or could not be
@@ -366,15 +470,30 @@ async function enforceQuota(env: Env, config: AppConfig, settings: Settings, fol
 	// It would not fit in an empty mailbox either: evict nothing for it.
 	if (incomingBytes > quotaBytes) return false;
 
-	// Evict in one batched deletion until under quota.
+	// Query eviction folders in priority order so SQLite streams straight from mailbox_messages_evict_idx
+	// instead of sorting the entire mailbox with ORDER BY CASE folder ...
 	const disposableOnly = folder === "Skipped" || folder === "Failed" || folder === "Trash";
-	const { results } = await env.DB.prepare(
-		`SELECT id, size_bytes, storage_kind, storage_key FROM mailbox_messages
-		 WHERE storage_kind != 'headers_only' ${disposableOnly ? "AND folder IN ('Trash', 'Skipped')" : ""}
-		 ORDER BY CASE folder WHEN 'Trash' THEN 0 WHEN 'Skipped' THEN 1 WHEN 'Failed' THEN 2 ELSE 3 END ASC, created_at ASC LIMIT 50`,
-	).all<{ id: string; size_bytes: number; storage_kind: string; storage_key: string | null }>();
+	const foldersToScan: MailboxFolder[] = disposableOnly ? ["Trash", "Skipped"] : ["Trash", "Skipped", "Failed", "INBOX", "Sent"];
+	const batchResults = await env.DB.batch<{ id: string; size_bytes: number; storage_kind: string; storage_key: string | null; created_at: number }>(
+		foldersToScan.map((f) =>
+			env.DB
+				.prepare(
+					"SELECT id, size_bytes, storage_kind, storage_key, created_at FROM mailbox_messages WHERE storage_kind != 'headers_only' AND folder = ? ORDER BY created_at ASC LIMIT 50",
+				)
+				.bind(f),
+		),
+	);
+	const results: { id: string; size_bytes: number; storage_kind: string; storage_key: string | null }[] = [];
+	if (disposableOnly) {
+		for (const res of batchResults) results.push(...res.results);
+	} else {
+		// Trash (0), Skipped (1), Failed (2), then INBOX + Sent merged oldest-first by created_at ASC.
+		results.push(...batchResults[0]!.results, ...batchResults[1]!.results, ...batchResults[2]!.results);
+		const rest = [...batchResults[3]!.results, ...batchResults[4]!.results].sort((a, b) => a.created_at - b.created_at);
+		results.push(...rest);
+	}
 	const toEvict: { id: string; size_bytes: number; storage_kind: string; storage_key: string | null }[] = [];
-	for (const candidate of results) {
+	for (const candidate of results.slice(0, 50)) {
 		if (current + incomingBytes <= quotaBytes) break;
 		toEvict.push(candidate);
 		current -= Number(candidate.size_bytes ?? 0);
@@ -695,8 +814,13 @@ export async function emptyMailboxFolder(env: Env, config: AppConfig, folder: Ma
 	return deleted;
 }
 
-export async function updateMailboxFlags(db: D1Database, id: string, opts: { add?: string[]; remove?: string[]; set?: string[] }): Promise<MailboxMessage | null> {
-	const existing = await getMailboxMessage(db, id);
+export async function updateMailboxFlags(
+	db: D1Database,
+	id: string,
+	opts: { add?: string[]; remove?: string[]; set?: string[] },
+	existingMsg?: MailboxMessage | null,
+): Promise<MailboxMessage | null> {
+	const existing = existingMsg ?? (await getMailboxMessage(db, id));
 	if (!existing) return null;
 	const flagSet = new Set(opts.set ? validFlags(opts.set) : existing.flags);
 	for (const f of validFlags(opts.add)) flagSet.add(f);

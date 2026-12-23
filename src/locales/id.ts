@@ -366,7 +366,7 @@ const dictionary: Dictionary = {
 	"bulk.apply": "Terapkan",
 	"bulk.selected": "{count} dipilih",
 	"bulk.confirmDelete": "Hapus alias yang dipilih? Alias akan berhenti meneruskan email. Anda dapat memulihkannya dari Dihapus.",
-	"bulk.confirmForget": "Hapus permanen alias yang dipilih beserta kontak dan alias baliknya? Tindakan ini tidak dapat dibatalkan.",
+	"bulk.confirmForget": "Hapus permanen alias yang dipilih beserta kontak, alias baliknya, dan email tersimpan? Tindakan ini tidak dapat dibatalkan.",
 	"bulk.noneSelected": "Pilih setidaknya satu alias terlebih dahulu.",
 	"notice.bulkDone": "{count} alias diperbarui.",
 	"notice.bulkBad": "Pilih tindakan dan setidaknya satu alias.",

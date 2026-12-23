@@ -381,7 +381,7 @@ const dictionary: Dictionary = {
 	"bulk.apply": "Tekeleza",
 	"bulk.selected": "{count} zimechaguliwa",
 	"bulk.confirmDelete": "Futa lakabu zilizochaguliwa? Zitasimama kutuma barua. Unaweza kuzirejesha kutoka kwenye Zilizofutwa.",
-	"bulk.confirmForget": "Futa kabisa lakabu zilizochaguliwa pamoja na anwani zao na lakabu zao za kinyume? Hili haliwezi kutenduliwa.",
+	"bulk.confirmForget": "Futa kabisa lakabu zilizochaguliwa pamoja na anwani zao, lakabu zao za kinyume na barua pepe zilizohifadhiwa? Hili haliwezi kutenduliwa.",
 	"bulk.noneSelected": "Chagua angalau lakabu moja kwanza.",
 	"notice.bulkDone": "Lakabu {count} zimesasishwa.",
 	"notice.bulkBad": "Chagua kitendo na angalau lakabu moja.",

@@ -1,7 +1,7 @@
 import PostalMime, { addressParser, type Email } from "postal-mime";
 import { ownHosts, type AppConfig } from "./config";
 import { signToken } from "./crypto";
-import { CATCH_ALL_NOTE, ensureAlias, ensureContact, mapOriginalToForwarded, matchBlockedSenders, matchBlocklist, matchBlocklistAny, newId, now, SMTP_AUTO_SOURCE, type AliasRow, type ForwardRow } from "./db";
+import { bestBlocklistMatch, blocklistStatements, CATCH_ALL_NOTE, countBlocked, ensureAlias, ensureContact, mapOriginalToForwarded, matchBlockedSenders, matchBlocklist, newId, now, SMTP_AUTO_SOURCE, type AliasRow, type BlocklistRow, type ContactRow, type ForwardRow } from "./db";
 import { cleanAttachment, domainOf, ensureAngle, extractEmail, cleanSubjectLine, formatSenderName, parseBareEmail, normalizeEmail, parseMessageIds, reverseAddress as reverseAddressOf, sanitizeDisplayName } from "./format";
 import { loadLocale, translator } from "./i18n";
 import { getStoredMessage, mailflareConfig, MailflareError, MAX_MESSAGE_BYTES, type StoredMessage } from "./mailflare";
@@ -544,6 +544,7 @@ async function forwardMessage(env: Env, config: AppConfig, input: ForwardInput):
 	 * kept this throws, and the sending server tries again.
 	 */
 	const keepLocally = async (): Promise<{ id: string; note: string | null }> => {
+		if (!settings.mailboxEnabled) throw new Error("not stored: the built-in mailbox is turned off");
 		const stored = await store("INBOX", "local_mailbox", "stored in built-in mailbox", (await loadOnce()).raw);
 		if (!stored) throw new Error("not stored: the built-in mailbox is turned off");
 		return { id: stored.id, note: stored.storage_kind === "headers_only" ? "stored in the built-in mailbox with its headers only: too large, or no room left" : null };
@@ -631,12 +632,17 @@ async function forwardMessage(env: Env, config: AppConfig, input: ForwardInput):
 			if (parsedFrom.length > 20) return await skip("too many From addresses");
 			const senders = [...new Set([envelopeSender, ...parsedFrom].filter((value): value is string => !!value))];
 			if (!senders.length || senders.some((sender) => isReverseDomainOf(domainOf(sender), [...settings.aliasDomains, aliasDomain]))) return await skip("no usable sender");
-			const blocked = await matchBlocklistAny(db, senders);
-			if (blocked) return await skip(`blocklist: ${blocked.value}`, "blocked_sender");
-			const { results: known } = await db
+			const blStatements = blocklistStatements(db, senders);
+			const contactStmt = db
 				.prepare(`SELECT email, blocked, destination FROM contacts WHERE alias_address = ? AND email IN (${senders.map(() => "?").join(", ")})`)
-				.bind(aliasAddress, ...senders)
-				.all<{ email: string; blocked: number; destination: string | null }>();
+				.bind(aliasAddress, ...senders);
+			const [knownRes, ...blRes] = await db.batch<Record<string, unknown>>([contactStmt, ...blStatements]);
+			const blocked = bestBlocklistMatch(blRes.map((res) => res.results[0] as BlocklistRow | undefined));
+			if (blocked) {
+				await countBlocked(db, blocked);
+				return await skip(`blocklist: ${blocked.value}`, "blocked_sender");
+			}
+			const known = (knownRes?.results ?? []) as { email: string; blocked: number; destination: string | null }[];
 			if (known.some((contact) => contact.blocked)) return await skip("sender is blocked", "blocked_sender");
 			// The From header's contact first: that is the sender the user sees.
 			const primarySender = parsedFrom[0] ?? envelopeSender!;
@@ -760,8 +766,9 @@ async function forwardMessage(env: Env, config: AppConfig, input: ForwardInput):
 			const detail = error instanceof Error ? error.message : String(error);
 			return await skip(`unreadable message: ${detail.slice(0, 200)}`, "other");
 		} finally {
-			// Keep stored.raw in cachedStored only while mailbox storage may need it; drop local ref.
+			// Drop local ref; drop cachedStored immediately if mailbox storage is off.
 			stored = null;
+			if (!settings.mailboxEnabled) cachedStored = null;
 		}
 		if (headerValue(email, LOOP_HEADER)) return await skip("already forwarded by this Worker", "other");
 		if (pgp && !mustKeep(email, pgp)) kept = null;
@@ -861,6 +868,9 @@ async function forwardMessage(env: Env, config: AppConfig, input: ForwardInput):
 		const policies = externalTargets.map((addr) => ({ email: addr, policy: policyMap.get(normalizeEmail(addr))! }));
 		const activeTargets = policies.filter((item) => item.policy.active);
 		if (!activeTargets.length && !alsoStoreLocal) return await skip("recipient is deactivated", "alias_off");
+		// Free up to 25 MiB before the message is rebuilt or encrypted, when nothing after this stores it (no
+		// more skips from here). It is kept whole or not at all: a cut one would be stored as if it were complete.
+		if (!settings.storeFailed && !settings.storeForwardedCopy && !alsoStoreLocal) cachedStored = null;
 		const primaryRecipient = activeTargets[0]?.email ?? LOCAL_MAILBOX_ADDRESS;
 		lastRecipientEmail = primaryRecipient;
 
@@ -908,7 +918,8 @@ async function forwardMessage(env: Env, config: AppConfig, input: ForwardInput):
 		// Where the banner cannot go (it is off, or the message is kept as it came), its warning is in the subject.
 		const warnInSubject = spoofed && (settings.spamWarningBehaviour === "both" || settings.spamWarningBehaviour === "subject" || (warnInBanner && (!banner || !!kept)));
 		// A kept body is sent as it came: no banner and no tracker removal can go into it.
-		const needsRebuilt = !kept || (pgp === "signed" && activeTargets.some((t) => t.policy.removePgpSignatures));
+		const hasPgpKey = email.attachments.some(isPgpKeyAttachment);
+		const needsRebuilt = !kept || (pgp === "signed" && activeTargets.some((t) => t.policy.removePgpSignatures || (t.policy.removePgpKeys && hasPgpKey)));
 		const body: { html?: string; text?: string; trackersRemoved: number } = needsRebuilt
 			? await transformForward(
 					{ html: email.html ?? undefined, text: email.text ?? undefined },
@@ -933,10 +944,23 @@ async function forwardMessage(env: Env, config: AppConfig, input: ForwardInput):
 				const { filename, type } = cleanAttachment(attachment, index);
 				return carriesAddresses(type, filename) === "calendar" ? calendarOrganizers(attachment.content as ArrayBuffer) : [];
 			});
-			for (const organizer of [...new Set(organizers)].filter((address) => !ownOrganizer(address)).slice(0, MAX_ORGANIZERS)) {
-				if (await matchBlocklist(db, organizer)) continue;
-				const organizerContact = organizer === contact.email ? contact : await ensureContact(db, aliasAddress, organizer, null, settings.includeSenderInReverseAlias);
-				calendarReplacements.push({ from: organizer, to: reverseAddressOf(organizerContact.reverse_local, reverseDomain) });
+			const candidates = [...new Set(organizers)].filter((address) => !ownOrganizer(address)).slice(0, MAX_ORGANIZERS);
+			if (candidates.length) {
+				const orgBlStatements = blocklistStatements(db, candidates);
+				const existingStmt = db
+					.prepare(`SELECT * FROM contacts WHERE alias_address = ? AND email IN (${candidates.map(() => "?").join(", ")})`)
+					.bind(aliasAddress, ...candidates);
+				const [existingRes, ...orgBlRes] = await db.batch<Record<string, unknown>>([existingStmt, ...orgBlStatements]);
+				const anyBlocked = orgBlRes.some((res) => res.results.length > 0);
+				const existingByEmail = new Map(((existingRes?.results ?? []) as ContactRow[]).map((row) => [row.email, row]));
+				for (const organizer of candidates) {
+					if (anyBlocked && (await matchBlocklist(db, organizer))) continue;
+					const organizerContact =
+						organizer === contact.email
+							? contact
+							: existingByEmail.get(organizer) ?? (await ensureContact(db, aliasAddress, organizer, null, settings.includeSenderInReverseAlias));
+					calendarReplacements.push({ from: organizer, to: reverseAddressOf(organizerContact.reverse_local, reverseDomain) });
+				}
 			}
 		}
 		const answerTo = (organizer: string | null) =>
@@ -987,7 +1011,7 @@ async function forwardMessage(env: Env, config: AppConfig, input: ForwardInput):
 		for (const { recipient, policy, pgpKey } of plans) {
 			const stripKeys = policy.removePgpKeys;
 			const stripSigs = policy.removePgpSignatures;
-			const targetKept = kept && !(pgp === "signed" && stripSigs) ? kept : null;
+			const targetKept = kept && !(pgp === "signed" && (stripSigs || (stripKeys && hasPgpKey))) ? kept : null;
 			const filteredAttachments = (rules.removeAttachments ? [] : email.attachments).filter(
 				(attachment) => !(stripKeys && isPgpKeyAttachment(attachment)) && !(stripSigs && isPgpSignatureAttachment(attachment)),
 			);
@@ -1108,9 +1132,11 @@ async function forwardMessage(env: Env, config: AppConfig, input: ForwardInput):
 export async function resendMailboxMessage(env: Env, config: AppConfig, messageId: string): Promise<{ ok: boolean; detail: string }> {
 	const msg = await getMailboxMessage(env.DB, messageId);
 	if (!msg || !msg.alias_address) return { ok: false, detail: "Message not found or has no target alias." };
-	// A Sent copy is the owner's own outbound mail (from_address is the alias, not the sender):
-	// resending it would push the user's own mail back through the forwarding pipeline.
-	if (msg.folder === "Sent") return { ok: false, detail: "A sent copy cannot be resent." };
+	// A Sent copy or failed outbound send/reply is the owner's own outbound mail (from_address is the alias):
+	// resending it through forwardMessage would push the user's own mail back through the inbound pipeline.
+	if (msg.folder === "Sent" || msg.reason === "smtp_failed" || (msg.from_address === msg.alias_address && msg.to_address !== msg.alias_address)) {
+		return { ok: false, detail: "An outbound message cannot be resent through inbound forwarding." };
+	}
 	const raw = await readMailboxRaw(env, config, msg);
 	if (!raw) return { ok: false, detail: "No raw message copy is stored for this entry." };
 	// Copied only when it is a part of a larger buffer: it can be 25 MB.

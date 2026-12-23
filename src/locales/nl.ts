@@ -366,7 +366,7 @@ const dictionary: Dictionary = {
 	"bulk.apply": "Toepassen",
 	"bulk.selected": "{count} geselecteerd",
 	"bulk.confirmDelete": "De geselecteerde aliassen verwijderen? Ze sturen dan niet meer door. Je kunt ze herstellen via Verwijderd.",
-	"bulk.confirmForget": "De geselecteerde aliassen definitief verwijderen, samen met hun contacten en omgekeerde aliassen? Dit kan niet ongedaan worden gemaakt.",
+	"bulk.confirmForget": "De geselecteerde aliassen definitief verwijderen, samen met hun contacten, omgekeerde aliassen en opgeslagen e-mail? Dit kan niet ongedaan worden gemaakt.",
 	"bulk.noneSelected": "Selecteer eerst minstens één alias.",
 	"notice.bulkDone": "{count} aliassen bijgewerkt.",
 	"notice.bulkBad": "Kies een actie en minstens één alias.",

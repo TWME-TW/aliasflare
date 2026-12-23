@@ -45,14 +45,26 @@ export function s3Ready(s3: S3Options | undefined | null): s3 is S3Options {
 	return !!(s3 && s3.endpoint && s3.bucket && s3.accessKeyId && s3.secretAccessKey);
 }
 
+function hasDotSegment(path: string): boolean {
+	return path.split("/").some((segment) => segment === "." || segment === "..");
+}
+
 export function normalizeS3Prefix(prefix: string): string {
-	const cleaned = prefix.trim().replace(/^\/+/, "").replace(/[^a-zA-Z0-9._/-]/g, "").slice(0, 120);
+	const cleaned = prefix
+		.trim()
+		.replace(/[^a-zA-Z0-9._/-]/g, "")
+		.split("/")
+		.filter((segment) => segment && segment !== "." && segment !== "..")
+		.join("/")
+		.slice(0, 119)
+		.replace(/\/+$/, "");
 	if (!cleaned) return "";
-	return cleaned.endsWith("/") ? cleaned : `${cleaned}/`;
+	return `${cleaned}/`;
 }
 
 export function normalizeS3Bucket(bucket: string): string {
-	return bucket.replace(/[^a-zA-Z0-9._-]/g, "").slice(0, 128);
+	const cleaned = bucket.replace(/[^a-zA-Z0-9._-]/g, "").slice(0, 128);
+	return cleaned === "." || cleaned === ".." ? "" : cleaned;
 }
 
 /** Validates an S3 endpoint URL (public https, optional port for self-hosted MinIO/Garage, never own hosts). */
@@ -95,6 +107,7 @@ function encodeS3Path(path: string): string {
 /** Validates that the final S3 target host (including virtual-hosted bucket.host) is public and not an own host. */
 export function validS3Target(s3: S3Options, blockedHosts: string[] = []): boolean {
 	if (!s3Ready(s3)) return false;
+	if (s3.bucket === "." || s3.bucket === ".." || hasDotSegment(s3.bucket) || hasDotSegment(s3.prefix)) return false;
 	if (!validS3Endpoint(s3.endpoint, blockedHosts)) return false;
 	if (s3.pathStyle) return true;
 	const bucket = s3.bucket.toLowerCase();
@@ -118,12 +131,15 @@ export async function signS3Request(input: {
 	}
 	const base = new URL(input.s3.endpoint);
 	const cleanKey = input.key.replace(/^\/+/, "");
+	if (hasDotSegment(input.s3.bucket) || hasDotSegment(cleanKey)) {
+		throw new Error("S3 bucket or key must not contain dot segments");
+	}
 	let host = base.host;
 	let canonicalUri: string;
 	if (input.s3.pathStyle) {
 		canonicalUri = `/${encodeS3Path(input.s3.bucket)}/${encodeS3Path(cleanKey)}`;
 	} else {
-		host = `${input.s3.bucket}.${base.host}`;
+		host = `${input.s3.bucket.toLowerCase()}.${base.host}`;
 		canonicalUri = `/${encodeS3Path(cleanKey)}`;
 	}
 	const url = `${base.protocol}//${host}${canonicalUri}`;
@@ -241,6 +257,27 @@ export async function putRawBlob(
 	return { storageKind: "d1", storageKey: null, storedBytes };
 }
 
+function boundedStream(stream: ReadableStream<Uint8Array>, maxBytes: number): ReadableStream<Uint8Array> {
+	let total = 0;
+	return stream.pipeThrough(
+		new TransformStream<Uint8Array, Uint8Array>({
+			transform(chunk, controller) {
+				total += chunk.byteLength;
+				if (total > maxBytes) {
+					controller.error(new Error("Blob exceeds maximum size"));
+					return;
+				}
+				controller.enqueue(chunk);
+			},
+		}),
+	);
+}
+
+async function boundedArrayBuffer(source: { arrayBuffer(): Promise<ArrayBuffer> }): Promise<Uint8Array | null> {
+	const buf = new Uint8Array(await source.arrayBuffer());
+	return buf.byteLength <= MAX_BLOB_BYTES ? buf : null;
+}
+
 /**
  * Returns raw email bytes as a stream (for R2/S3/gzipped D1) or Uint8Array so download endpoints
  * avoid buffering up to 25 MB into Worker isolate memory.
@@ -253,7 +290,7 @@ export async function getRawBlobBody(
 	if (record.storage_kind === "r2" && record.storage_key && env.MAILBOX_BUCKET) {
 		const obj = await env.MAILBOX_BUCKET.get(record.storage_key);
 		if (!obj) return null;
-		return obj.body ?? new Uint8Array(await obj.arrayBuffer());
+		return obj.body ? boundedStream(obj.body, MAX_BLOB_BYTES) : boundedArrayBuffer(obj);
 	}
 	if (record.storage_kind === "s3" && record.storage_key && s3Ready(config.mailboxS3)) {
 		const blockedHosts = ownHosts(config);
@@ -264,7 +301,7 @@ export async function getRawBlobBody(
 			await response.body?.cancel().catch(() => undefined);
 			return null;
 		}
-		return response.body ?? new Uint8Array(await response.arrayBuffer());
+		return response.body ? boundedStream(response.body, MAX_BLOB_BYTES) : boundedArrayBuffer(response);
 	}
 	if (record.storage_kind === "d1") {
 		const row = await env.DB.prepare("SELECT encoding, raw_base64 FROM mailbox_blobs WHERE message_id = ?")
@@ -272,9 +309,9 @@ export async function getRawBlobBody(
 			.first<{ encoding: string; raw_base64: string }>();
 		if (!row) return null;
 		const bytes = base64ToBytes(row.raw_base64);
-		if (!bytes) return null;
+		if (!bytes || bytes.byteLength > MAX_BLOB_BYTES) return null;
 		if (row.encoding === "gzip" && typeof DecompressionStream !== "undefined") {
-			return new Response(bytes as BodyInit).body!.pipeThrough(new DecompressionStream("gzip"));
+			return boundedStream(new Response(bytes as BodyInit).body!.pipeThrough(new DecompressionStream("gzip")), MAX_BLOB_BYTES);
 		}
 		return bytes;
 	}
@@ -290,7 +327,7 @@ export async function getRawBlob(
 	if (record.storage_kind === "r2" && record.storage_key && env.MAILBOX_BUCKET) {
 		const obj = await env.MAILBOX_BUCKET.get(record.storage_key);
 		if (!obj) return null;
-		return obj.body ? readLimited(obj.body, MAX_BLOB_BYTES) : new Uint8Array(await obj.arrayBuffer());
+		return obj.body ? readLimited(obj.body, MAX_BLOB_BYTES) : boundedArrayBuffer(obj);
 	}
 	if (record.storage_kind === "s3" && record.storage_key && s3Ready(config.mailboxS3)) {
 		const blockedHosts = ownHosts(config);
@@ -301,7 +338,7 @@ export async function getRawBlob(
 			await response.body?.cancel().catch(() => undefined);
 			return null;
 		}
-		return response.body ? readLimited(response.body, MAX_BLOB_BYTES) : new Uint8Array(await response.arrayBuffer());
+		return response.body ? readLimited(response.body, MAX_BLOB_BYTES) : boundedArrayBuffer(response);
 	}
 	if (record.storage_kind === "d1") {
 		const row = await env.DB.prepare("SELECT encoding, raw_base64 FROM mailbox_blobs WHERE message_id = ?")

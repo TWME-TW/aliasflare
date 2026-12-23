@@ -57,6 +57,10 @@ const maxConnections = Number.isInteger(rawMaxConnections) && rawMaxConnections 
 let tlsOptions: BridgeTlsOptions | undefined;
 const certFile = process.env.TLS_CERT_FILE?.trim();
 const keyFile = process.env.TLS_KEY_FILE?.trim();
+if ((certFile && !keyFile) || (!certFile && keyFile)) {
+	console.error("Both TLS_CERT_FILE and TLS_KEY_FILE must be set together");
+	process.exit(1);
+}
 if (certFile && keyFile) {
 	tlsOptions = {
 		cert: fs.readFileSync(certFile),
@@ -98,10 +102,18 @@ if (enableSmtp) {
 	}
 }
 
+let shuttingDown = false;
 const shutdown = () => {
+	if (shuttingDown) return;
+	shuttingDown = true;
 	console.log("[aliasflare-bridge] Shutting down...");
-	for (const s of servers) s.close();
-	process.exit(0);
+	// Mail apps stay connected (IDLE), and Docker kills what still runs after 10 seconds.
+	const forceExit = setTimeout(() => process.exit(0), 5_000);
+	forceExit.unref?.();
+	Promise.all(servers.map((s) => new Promise<void>((resolve) => s.close(() => resolve())))).finally(() => {
+		clearTimeout(forceExit);
+		process.exit(0);
+	});
 };
 process.on("SIGINT", shutdown);
 process.on("SIGTERM", shutdown);

@@ -14,10 +14,42 @@ export type Pop3ServerOptions = {
 	allowPlaintextAuth?: boolean;
 };
 
+/** Byte-level POP3 dot-stuffing & CRLF normalization (avoids ~4x RAM latin1 string regexes on 25 MiB mail). */
 function dotStuff(raw: Buffer): Buffer {
-	const text = raw.toString("latin1").replace(/\r?\n/g, "\r\n").replace(/^\./gm, "..");
-	const ended = text.endsWith("\r\n") ? text : `${text}\r\n`;
-	return Buffer.from(`${ended}.\r\n`, "latin1");
+	const chunks: Buffer[] = [];
+	const CRLF = Buffer.from("\r\n", "ascii");
+	const DOT = Buffer.from(".", "ascii");
+	let start = 0;
+	let atLineStart = true;
+	let endedWithCrlf = false;
+	for (let i = 0; i < raw.length; i += 1) {
+		const b = raw[i]!;
+		if (atLineStart && b === 0x2e) {
+			if (i > start) chunks.push(raw.subarray(start, i));
+			chunks.push(DOT);
+			start = i;
+			atLineStart = false;
+			endedWithCrlf = false;
+			continue;
+		}
+		if (b === 0x0a) {
+			const hasCr = i > 0 && raw[i - 1] === 0x0d;
+			if (!hasCr) {
+				if (i > start) chunks.push(raw.subarray(start, i));
+				chunks.push(CRLF);
+				start = i + 1;
+			}
+			atLineStart = true;
+			endedWithCrlf = true;
+			continue;
+		}
+		atLineStart = false;
+		endedWithCrlf = false;
+	}
+	if (start < raw.length) chunks.push(raw.subarray(start));
+	if (!endedWithCrlf || raw.length === 0) chunks.push(CRLF);
+	chunks.push(Buffer.from(".\r\n", "ascii"));
+	return Buffer.concat(chunks);
 }
 
 function topSlice(raw: Buffer, bodyLines: number): Buffer {
@@ -39,13 +71,31 @@ export function attachPop3Session(socket: Duplex, opts: Pop3ServerOptions, initi
 	let buffer = "";
 	let processing = Promise.resolve();
 	let pendingCommands = 0;
+	let closing = false;
 	// Raised by STLS: lines that arrived in the clear behind it are dropped, not run under TLS.
 	let generation = 0;
 	// RFC 1939: an inactivity autologout timer of at least 10 minutes.
 	if (socket instanceof net.Socket) socket.setTimeout(10 * 60_000, () => socket.destroy());
 
 	const write = (text: string | Buffer) => {
-		if (!activeSocket.destroyed && activeSocket.writable) activeSocket.write(text);
+		if (!closing && !activeSocket.destroyed && activeSocket.writable) activeSocket.write(text);
+	};
+
+	const writeFlushed = (data: string | Buffer): Promise<void> => {
+		if (closing || activeSocket.destroyed || !activeSocket.writable) return Promise.resolve();
+		if (activeSocket.write(data)) return Promise.resolve();
+		return new Promise((resolve) => {
+			const sock = activeSocket;
+			const done = () => {
+				sock.off("drain", done);
+				sock.off("close", done);
+				sock.off("error", done);
+				resolve();
+			};
+			sock.once("drain", done);
+			sock.once("close", done);
+			sock.once("error", done);
+		});
 	};
 
 	const handleLine = async (line: string) => {
@@ -83,12 +133,19 @@ export function attachPop3Session(socket: Duplex, opts: Pop3ServerOptions, initi
 			}
 			if (cmd === "QUIT") {
 				if (creds && deleted.size > 0) {
-					for (const idx of deleted) {
-						const msg = messages[idx];
-						if (msg) await opts.gateway.pop3Delete(creds, msg.id).catch(() => undefined);
+					const ids = [...deleted].map((idx) => messages[idx]?.id).filter((id): id is string => !!id);
+					if (ids.length > 1 && typeof opts.gateway.pop3DeleteBatch === "function") {
+						for (let i = 0; i < ids.length; i += 100) {
+							await opts.gateway.pop3DeleteBatch(creds, ids.slice(i, i + 100)).catch(() => undefined);
+						}
+					} else {
+						for (const id of ids) {
+							await opts.gateway.pop3Delete(creds, id).catch(() => undefined);
+						}
 					}
 				}
 				write("+OK aliasflare POP3 signing off\r\n");
+				closing = true;
 				activeSocket.end();
 				return;
 			}
@@ -174,8 +231,8 @@ export function attachPop3Session(socket: Duplex, opts: Pop3ServerOptions, initi
 					return;
 				}
 				const raw = await opts.gateway.pop3Raw(creds, msg.id);
-				write(`+OK ${raw.byteLength} octets\r\n`);
-				write(dotStuff(raw));
+				await writeFlushed(`+OK ${raw.byteLength} octets\r\n`);
+				await writeFlushed(dotStuff(raw));
 				return;
 			}
 			if (cmd === "TOP") {
@@ -216,11 +273,14 @@ export function attachPop3Session(socket: Duplex, opts: Pop3ServerOptions, initi
 
 	const bindSocketEvents = (sock: Duplex) => {
 		sock.on("data", (chunk: Buffer | string) => {
+			if (closing) return;
 			buffer += typeof chunk === "string" ? chunk : chunk.toString("utf8");
 			let nl: number;
 			while ((nl = buffer.indexOf("\n")) >= 0) {
 				if (pendingCommands >= 128) {
 					write("-ERR Too many queued commands\r\n");
+					closing = true;
+					buffer = "";
 					sock.destroy();
 					return;
 				}
@@ -229,7 +289,7 @@ export function attachPop3Session(socket: Duplex, opts: Pop3ServerOptions, initi
 				const gen = generation;
 				pendingCommands += 1;
 				processing = processing
-					.then(() => (gen === generation ? handleLine(line) : undefined))
+					.then(() => (gen === generation && !closing ? handleLine(line) : undefined))
 					.catch(() => undefined)
 					.then(() => {
 						pendingCommands = Math.max(0, pendingCommands - 1);
@@ -238,11 +298,21 @@ export function attachPop3Session(socket: Duplex, opts: Pop3ServerOptions, initi
 			// RFC 1939 commands are at most 255 octets; anything this long is not a client.
 			if (buffer.length > 8 * 1024) {
 				write("-ERR Line too long\r\n");
+				closing = true;
+				buffer = "";
 				sock.destroy();
 			}
 		});
+		sock.on("close", () => {
+			closing = true;
+			buffer = "";
+		});
 		// Without a listener, one reset connection would crash the whole bridge.
-		sock.on("error", () => sock.destroy());
+		sock.on("error", () => {
+			closing = true;
+			buffer = "";
+			sock.destroy();
+		});
 	};
 
 	bindSocketEvents(activeSocket);

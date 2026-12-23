@@ -220,8 +220,16 @@ function owesAnswer(chat: ChatRow, last: StoredMessage | undefined, actions: Act
 export async function chatState(db: D1Database, t: Translate, id?: string): Promise<{ id: string | null; items: ChatItem[]; waiting: boolean; busy: boolean; failed: boolean; elapsed?: number }> {
 	const chat = id ? await findChat(db, id) : await db.prepare("SELECT * FROM ai_chats ORDER BY updated_at DESC LIMIT 1").first<ChatRow>();
 	if (!chat) return { id: null, items: [], waiting: false, busy: false, failed: false };
-	const { messages } = await readMessages(db, chat.id);
-	const { results } = await db.prepare("SELECT * FROM ai_actions WHERE chat_id = ? ORDER BY rowid").bind(chat.id).all<ActionRow>();
+	const [msgRes, actionRes] = await db.batch([
+		db.prepare("SELECT seq, content, created_at FROM ai_messages WHERE chat_id = ? ORDER BY seq").bind(chat.id),
+		db.prepare("SELECT * FROM ai_actions WHERE chat_id = ? ORDER BY rowid").bind(chat.id),
+	]);
+	const messages: StoredMessage[] = ((msgRes?.results ?? []) as { seq: number; content: string; created_at: number }[]).map((row) => ({
+		seq: row.seq,
+		message: JSON.parse(row.content) as ChatMessage,
+		at: row.created_at,
+	}));
+	const results = (actionRes?.results ?? []) as ActionRow[];
 	const actionsBySeq = new Map<number, ActionRow[]>();
 	for (const row of results) {
 		const list = actionsBySeq.get(row.message_seq);
@@ -300,22 +308,39 @@ export async function forkChat(db: D1Database, chatId: string, seq: number): Pro
 	if (!copied.length) return { id: null, text };
 	const id = newId("chat");
 	const insert = db.prepare("INSERT INTO ai_messages (chat_id, content, created_at) VALUES (?, ?, ?) RETURNING seq");
-	const [, ...inserted] = await db.batch<{ seq: number }>([
-		db.prepare("INSERT INTO ai_chats (id, created_at, updated_at) VALUES (?, ?, ?)").bind(id, now(), now()),
-		...copied.map((row) => insert.bind(id, row.content, row.created_at)),
-	]);
-	const seqs = Object.fromEntries(copied.map((row, index) => [row.seq, inserted[index]!.results[0]!.seq]));
-	// The cards come along for reading only: an open proposal can be answered in its own conversation, not twice.
+	const newSeqs: number[] = [];
+	// Chunk inserts so long conversations stay well within D1's batch limits.
+	const FORK_CHUNK = 50;
+	try {
+		for (let i = 0; i < copied.length; i += FORK_CHUNK) {
+			const slice = copied.slice(i, i + FORK_CHUNK);
+			const stmts = [
+				...(i === 0 ? [db.prepare("INSERT INTO ai_chats (id, created_at, updated_at) VALUES (?, ?, ?)").bind(id, now(), now())] : []),
+				...slice.map((row) => insert.bind(id, row.content, row.created_at)),
+			];
+			const res = await db.batch<{ seq: number }>(stmts);
+			const offset = i === 0 ? 1 : 0;
+			for (let j = offset; j < res.length; j += 1) newSeqs.push(res[j]!.results[0]!.seq);
+		}
+	} catch (error) {
+		// No half copy is left in the list.
+		await deleteChat(db, id).catch(() => undefined);
+		throw error;
+	}
+	const seqs = Object.fromEntries(copied.map((row, index) => [row.seq, newSeqs[index]!]));
+	// The cards come along for reading only: open or interrupted proposals can never be re-run in the fork.
 	await db
 		.prepare(
 			`INSERT INTO ai_actions (id, chat_id, message_seq, call_id, tool, input, status, result, created_at, expires_at)
-			SELECT 'act_' || lower(hex(randomblob(16))), ?, map.value, a.call_id, a.tool, a.input, CASE a.status WHEN 'pending' THEN 'expired' ELSE a.status END, a.result, a.created_at, a.expires_at
+			SELECT 'act_' || lower(hex(randomblob(16))), ?, map.value, a.call_id, a.tool, a.input, CASE WHEN a.status IN ('pending', 'running') THEN 'expired' ELSE a.status END, a.result, a.created_at, a.expires_at
 			FROM ai_actions a JOIN json_each(?) map ON CAST(map.key AS INTEGER) = a.message_seq WHERE a.chat_id = ? AND a.status != 'auto' ORDER BY a.rowid`,
 		)
 		.bind(id, JSON.stringify(seqs), chatId)
 		.run();
 	return { id, text };
 }
+
+const EXPIRED_CHATS_PER_RUN = 200;
 
 const deleteChats = (db: D1Database, where: string, ...params: unknown[]) => [
 	db.prepare(`DELETE FROM ai_actions WHERE chat_id IN (SELECT id FROM ai_chats WHERE ${where})`).bind(...params),
@@ -327,8 +352,17 @@ export async function deleteChat(db: D1Database, id: string): Promise<void> {
 	await db.batch(deleteChats(db, "id = ?", id));
 }
 
-/** Deletes conversations this many days after their last message; 0 keeps them. */
-export const expiredChatStatements = (db: D1Database, at: number, days: number) => (days > 0 ? deleteChats(db, "updated_at < ?", at - days * 86400) : []);
+/** Deletes up to EXPIRED_CHATS_PER_RUN conversations this many days after their last message; 0 keeps them. */
+export const expiredChatStatements = (db: D1Database, at: number, days: number) => {
+	if (days <= 0) return [];
+	const cutoff = at - days * 86400;
+	const sub = "SELECT id FROM ai_chats WHERE updated_at < ? ORDER BY updated_at ASC LIMIT ?";
+	return [
+		db.prepare(`DELETE FROM ai_actions WHERE chat_id IN (${sub})`).bind(cutoff, EXPIRED_CHATS_PER_RUN),
+		db.prepare(`DELETE FROM ai_messages WHERE chat_id IN (${sub})`).bind(cutoff, EXPIRED_CHATS_PER_RUN),
+		db.prepare(`DELETE FROM ai_chats WHERE id IN (${sub})`).bind(cutoff, EXPIRED_CHATS_PER_RUN),
+	];
+};
 
 const DECLINED = "The owner declined this. It was not done.";
 const NOT_CHOSEN = "The owner chose none of the options. If they wrote something instead, that is their answer.";
@@ -416,6 +450,7 @@ export async function runTurn(context: AiContext, t: Translate, { chat, text, re
 		const add = async (message: ChatMessage) => {
 			const stored = await claim.append(message);
 			history.push(message);
+			length += JSON.stringify(message).length;
 			return stored;
 		};
 		const last = messages.at(-1);
@@ -427,7 +462,7 @@ export async function runTurn(context: AiContext, t: Translate, { chat, text, re
 			}
 			await add(settled);
 			if (text !== null) emit({ type: "withdrawn" });
-		} else if (text === null && last?.message.role === "assistant") return;
+		} else if (text === null && (!last || last.message.role === "assistant")) return;
 		if (length > MAX_HISTORY_LENGTH) return fail("ai.err.long");
 		if (text !== null) emit({ type: "sent", seq: (await add({ role: "user", text, at: now(), ...whereabouts(now(), zone, page) })).seq });
 
@@ -451,6 +486,7 @@ export async function runTurn(context: AiContext, t: Translate, { chat, text, re
 		let calls = 0;
 		for (let step = 0; step < steps; step += 1) {
 			if (claim.stopped) return await stop("");
+			if (length > MAX_HISTORY_LENGTH) return fail("ai.err.long");
 			let answer: Completion;
 			const writing = passOn(t, used.output, emit, () => stopRequested(db, chatId).then((requested) => requested && abort.abort()));
 			try {
