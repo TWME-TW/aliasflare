@@ -29,6 +29,7 @@ function dotStuff(raw: Buffer): Buffer {
 			chunks.push(DOT);
 			start = i;
 			atLineStart = false;
+			endedWithCrlf = false;
 			continue;
 		}
 		if (b === 0x0a) {

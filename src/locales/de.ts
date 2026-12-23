@@ -366,7 +366,7 @@ const dictionary: Dictionary = {
 	"bulk.apply": "Anwenden",
 	"bulk.selected": "{count} ausgewählt",
 	"bulk.confirmDelete": "Die ausgewählten Aliasse löschen? Sie leiten dann nicht mehr weiter. Du kannst sie unter Gelöscht wiederherstellen.",
-	"bulk.confirmForget": "Die ausgewählten Aliasse samt Kontakten und Reverse-Aliassen endgültig löschen? Das lässt sich nicht rückgängig machen.",
+	"bulk.confirmForget": "Die ausgewählten Aliasse samt Kontakten, Reverse-Aliassen und gespeicherten E-Mails endgültig löschen? Das lässt sich nicht rückgängig machen.",
 	"bulk.noneSelected": "Wähle zuerst mindestens einen Alias aus.",
 	"notice.bulkDone": "{count} Aliasse aktualisiert.",
 	"notice.bulkBad": "Wähle eine Aktion und mindestens einen Alias aus.",

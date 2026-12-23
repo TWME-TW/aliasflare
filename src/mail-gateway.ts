@@ -340,7 +340,9 @@ mailGateway.post("/imap/messages/move", async (c) => {
 	)
 		.bind(JSON.stringify(ids))
 		.all<{ id: string; folder: MailboxFolder }>();
-	const valid = results.filter((row) => isMailboxFolder(row.folder));
+	// In the order asked for: the messages get their new UIDs in it.
+	const order = new Map(ids.map((id, index) => [id, index]));
+	const valid = results.filter((row) => isMailboxFolder(row.folder)).sort((a, b) => order.get(a.id)! - order.get(b.id)!);
 	const moved = await moveMailboxMessages(c.env.DB, valid, body.folder);
 	return c.json({ moved: moved.map((row) => row.id) });
 });

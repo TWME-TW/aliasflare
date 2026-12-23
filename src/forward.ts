@@ -1,7 +1,7 @@
 import PostalMime, { addressParser, type Email } from "postal-mime";
 import { ownHosts, type AppConfig } from "./config";
 import { signToken } from "./crypto";
-import { bestBlocklistMatch, blocklistStatements, CATCH_ALL_NOTE, countBlocked, ensureAlias, ensureContact, mapOriginalToForwarded, matchBlockedSenders, matchBlocklist, newId, now, SMTP_AUTO_SOURCE, type AliasRow, type ContactRow, type ForwardRow } from "./db";
+import { bestBlocklistMatch, blocklistStatements, CATCH_ALL_NOTE, countBlocked, ensureAlias, ensureContact, mapOriginalToForwarded, matchBlockedSenders, matchBlocklist, newId, now, SMTP_AUTO_SOURCE, type AliasRow, type BlocklistRow, type ContactRow, type ForwardRow } from "./db";
 import { cleanAttachment, domainOf, ensureAngle, extractEmail, cleanSubjectLine, formatSenderName, parseBareEmail, normalizeEmail, parseMessageIds, reverseAddress as reverseAddressOf, sanitizeDisplayName } from "./format";
 import { loadLocale, translator } from "./i18n";
 import { getStoredMessage, mailflareConfig, MailflareError, MAX_MESSAGE_BYTES, type StoredMessage } from "./mailflare";
@@ -544,6 +544,7 @@ async function forwardMessage(env: Env, config: AppConfig, input: ForwardInput):
 	 * kept this throws, and the sending server tries again.
 	 */
 	const keepLocally = async (): Promise<{ id: string; note: string | null }> => {
+		if (!settings.mailboxEnabled) throw new Error("not stored: the built-in mailbox is turned off");
 		const stored = await store("INBOX", "local_mailbox", "stored in built-in mailbox", (await loadOnce()).raw);
 		if (!stored) throw new Error("not stored: the built-in mailbox is turned off");
 		return { id: stored.id, note: stored.storage_kind === "headers_only" ? "stored in the built-in mailbox with its headers only: too large, or no room left" : null };
@@ -636,7 +637,7 @@ async function forwardMessage(env: Env, config: AppConfig, input: ForwardInput):
 				.prepare(`SELECT email, blocked, destination FROM contacts WHERE alias_address = ? AND email IN (${senders.map(() => "?").join(", ")})`)
 				.bind(aliasAddress, ...senders);
 			const [knownRes, ...blRes] = await db.batch<Record<string, unknown>>([contactStmt, ...blStatements]);
-			const blocked = bestBlocklistMatch(blRes.map((res) => res.results[0] as import("./db").BlocklistRow | undefined));
+			const blocked = bestBlocklistMatch(blRes.map((res) => res.results[0] as BlocklistRow | undefined));
 			if (blocked) {
 				await countBlocked(db, blocked);
 				return await skip(`blocklist: ${blocked.value}`, "blocked_sender");
@@ -863,21 +864,13 @@ async function forwardMessage(env: Env, config: AppConfig, input: ForwardInput):
 		}
 		const externalTargets = targetList.filter((addr) => addr !== LOCAL_MAILBOX_ADDRESS);
 		const alsoStoreLocal = targetList.includes(LOCAL_MAILBOX_ADDRESS);
-		// Free up to 25 MiB raw buffer before transform/PGP encryption when no later mailbox write needs it,
-		// or trim oversized payloads to the 32 KiB header prefix that storeMailboxMessage would keep anyway.
-		const retained = cachedStored as StoredMessage | null;
-		if (retained) {
-			const needsRawLater = settings.mailboxEnabled && (settings.storeFailed || settings.storeForwardedCopy || alsoStoreLocal);
-			if (!needsRawLater) {
-				cachedStored = null;
-			} else if (settings.mailboxMaxMessageKb > 0 && retained.raw.byteLength > settings.mailboxMaxMessageKb * 1024) {
-				cachedStored = { ...retained, raw: retained.raw.slice(0, 32 * 1024) };
-			}
-		}
 		const policyMap = await recipientPolicies(db, externalTargets);
 		const policies = externalTargets.map((addr) => ({ email: addr, policy: policyMap.get(normalizeEmail(addr))! }));
 		const activeTargets = policies.filter((item) => item.policy.active);
 		if (!activeTargets.length && !alsoStoreLocal) return await skip("recipient is deactivated", "alias_off");
+		// Free up to 25 MiB before the message is rebuilt or encrypted, when nothing after this stores it (no
+		// more skips from here). It is kept whole or not at all: a cut one would be stored as if it were complete.
+		if (!settings.storeFailed && !settings.storeForwardedCopy && !alsoStoreLocal) cachedStored = null;
 		const primaryRecipient = activeTargets[0]?.email ?? LOCAL_MAILBOX_ADDRESS;
 		lastRecipientEmail = primaryRecipient;
 

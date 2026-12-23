@@ -107,7 +107,8 @@ const shutdown = () => {
 	if (shuttingDown) return;
 	shuttingDown = true;
 	console.log("[aliasflare-bridge] Shutting down...");
-	const forceExit = setTimeout(() => process.exit(0), 10_000);
+	// Mail apps stay connected (IDLE), and Docker kills what still runs after 10 seconds.
+	const forceExit = setTimeout(() => process.exit(0), 5_000);
 	forceExit.unref?.();
 	Promise.all(servers.map((s) => new Promise<void>((resolve) => s.close(() => resolve())))).finally(() => {
 		clearTimeout(forceExit);

@@ -311,15 +311,21 @@ export async function forkChat(db: D1Database, chatId: string, seq: number): Pro
 	const newSeqs: number[] = [];
 	// Chunk inserts so long conversations stay well within D1's batch limits.
 	const FORK_CHUNK = 50;
-	for (let i = 0; i < copied.length; i += FORK_CHUNK) {
-		const slice = copied.slice(i, i + FORK_CHUNK);
-		const stmts = [
-			...(i === 0 ? [db.prepare("INSERT INTO ai_chats (id, created_at, updated_at) VALUES (?, ?, ?)").bind(id, now(), now())] : []),
-			...slice.map((row) => insert.bind(id, row.content, row.created_at)),
-		];
-		const res = await db.batch<{ seq: number }>(stmts);
-		const offset = i === 0 ? 1 : 0;
-		for (let j = offset; j < res.length; j += 1) newSeqs.push(res[j]!.results[0]!.seq);
+	try {
+		for (let i = 0; i < copied.length; i += FORK_CHUNK) {
+			const slice = copied.slice(i, i + FORK_CHUNK);
+			const stmts = [
+				...(i === 0 ? [db.prepare("INSERT INTO ai_chats (id, created_at, updated_at) VALUES (?, ?, ?)").bind(id, now(), now())] : []),
+				...slice.map((row) => insert.bind(id, row.content, row.created_at)),
+			];
+			const res = await db.batch<{ seq: number }>(stmts);
+			const offset = i === 0 ? 1 : 0;
+			for (let j = offset; j < res.length; j += 1) newSeqs.push(res[j]!.results[0]!.seq);
+		}
+	} catch (error) {
+		// No half copy is left in the list.
+		await deleteChat(db, id).catch(() => undefined);
+		throw error;
 	}
 	const seqs = Object.fromEntries(copied.map((row, index) => [row.seq, newSeqs[index]!]));
 	// The cards come along for reading only: open or interrupted proposals can never be re-run in the fork.

@@ -360,7 +360,7 @@ const dictionary: Dictionary = {
 	"bulk.apply": "应用",
 	"bulk.selected": "已选择 {count} 个",
 	"bulk.confirmDelete": "删除所选别名？删除后它们将停止转发。您可以从“已删除”中恢复。",
-	"bulk.confirmForget": "要永久删除所选别名及其联系人和反向别名吗？此操作无法撤销。",
+	"bulk.confirmForget": "要永久删除所选别名及其联系人、反向别名和存储的邮件吗？此操作无法撤销。",
 	"bulk.noneSelected": "请先至少选择一个别名。",
 	"notice.bulkDone": "已更新 {count} 个别名。",
 	"notice.bulkBad": "请选择一项操作，并至少选择一个别名。",

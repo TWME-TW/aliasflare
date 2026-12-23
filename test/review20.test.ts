@@ -16,9 +16,10 @@ import { matchesSafeRegex, setDomainFlag } from "../src/domain-settings";
 import { resendMailboxMessage } from "../src/forward";
 import { translator } from "../src/i18n";
 import { parseAliasCsv } from "../src/importer";
-import { app } from "../src/index";
+import worker, { app } from "../src/index";
 import { createMailPassword, parseMailCredentials } from "../src/mail-passwords";
-import { storeMailboxMessage, updateMailboxFlags } from "../src/mailbox";
+import { deleteAliasMailboxMessages, readMailboxRaw, storeMailboxMessage, updateMailboxFlags } from "../src/mailbox";
+import { createRecipient, setRecipientFlag } from "../src/recipients";
 import { createRule, evaluateRules } from "../src/rules";
 import { DEFAULT_SETTINGS, loadSettings, saveSettings } from "../src/settings";
 import { DEFAULT_S3_OPTIONS, normalizeS3Bucket, normalizeS3Prefix, signS3Request, validS3Target } from "../src/storage";
@@ -591,5 +592,78 @@ describe("Audit 20: outbound resend guard & Mail Gateway / Bridge fixes", () => 
 		await settle(40);
 		expect(smtpPair.output()).toContain("535 5.7.8 Authentication credentials invalid");
 		expect(smtpGateway.status).not.toHaveBeenCalled();
+	});
+});
+
+describe("follow-up of the review", () => {
+	const deliver = async (raw: string) => {
+		const sent: unknown[] = [];
+		const withMail = { ...env, EMAIL: { send: async (message: unknown) => (sent.push(message), { messageId: "<s@test>" }) } } as unknown as Env;
+		const message = { to: "shop@a.test", from: "bob@store.test", headers: new Headers({ Subject: "Hi" }), raw: new Response(raw).body, rawSize: raw.length, setReject: () => undefined, forward: async () => undefined };
+		await worker.email!(message as never, withMail);
+		return sent;
+	};
+	const mail = (body: string) => `From: bob@store.test\r\nTo: shop@a.test\r\nSubject: Hi\r\nMessage-ID: <${crypto.randomUUID()}@x>\r\nContent-Type: text/plain\r\n\r\n${body}`;
+	const kept = async () => (await db.prepare("SELECT id, folder, storage_kind, storage_key, size_bytes FROM mailbox_messages").all<{ id: string; folder: string; storage_kind: string; storage_key: string | null; size_bytes: number }>()).results;
+
+	it("never keeps a part of a message that is too large as if it were all of it", async () => {
+		await saveSettings(db, { ...(await loadSettings(db)), mailboxMaxMessageKb: 64, storeForwardedCopy: true });
+		const raw = mail("x".repeat(100 * 1024));
+		expect(await deliver(raw)).toHaveLength(1);
+		expect(await kept()).toEqual([expect.objectContaining({ folder: "INBOX", storage_kind: "headers_only", size_bytes: raw.length })]);
+	});
+
+	it("keeps the whole message when it is skipped because its recipient is off", async () => {
+		const settings = { ...(await loadSettings(db)), storeFailed: false, storeForwardedCopy: false, storeSkippedAliasOff: true };
+		await saveSettings(db, settings);
+		await createRecipient(db, settings, "second@dest.test");
+		await ensureAlias(db, "shop@a.test", "", { forwardEnabled: true });
+		await db.prepare("UPDATE aliases SET destination = 'second@dest.test' WHERE address = 'shop@a.test'").run();
+		const { results } = await db.prepare("SELECT id FROM recipients WHERE email = 'second@dest.test'").all<{ id: string }>();
+		await setRecipientFlag(db, settings, results[0]!.id, "active", false);
+		const raw = mail("the text");
+		expect(await deliver(raw)).toHaveLength(0);
+		const [row] = await kept();
+		expect(row!.folder).toBe("Skipped");
+		expect(new TextDecoder().decode((await readMailboxRaw(env, await loadConfig(env), row as never))!)).toBe(raw);
+	});
+
+	it("ends every POP3 message with its dot, also one whose last line is a dot", async () => {
+		for (const [text, wire] of [["a\r\n.", "a\r\n..\r\n.\r\n"], ["a\n.\n", "a\r\n..\r\n.\r\n"], [".", "..\r\n.\r\n"], ["", "\r\n.\r\n"]] as const) {
+			const pair = createPair();
+			const gateway = {
+				status: async () => ({ protocols: { pop3: true } }),
+				pop3Messages: async () => [{ id: "m1", uidl: "m1", size: 1 }],
+				pop3Raw: async () => Buffer.from(text),
+			} as unknown as MailGatewayClient;
+			attachPop3Session(pair.server, { gateway, allowPlaintextAuth: true });
+			pair.send("USER u\r\nPASS afm_secret\r\nRETR 1\r\n");
+			await settle(30);
+			expect(pair.output().split(" octets\r\n")[1], JSON.stringify(text)).toBe(wire);
+		}
+	});
+
+	it("deletes all stored mail of an alias that is gone, however much there is", async () => {
+		const add = db.prepare("INSERT INTO mailbox_messages (id, folder, uid, alias_address, storage_kind, created_at, updated_at) VALUES (?, 'INBOX', ?, ?, 'headers_only', 1, 1)");
+		await db.batch(Array.from({ length: 1201 }, (_, i) => add.bind(`m${i}`, i + 1, i ? "gone@a.test" : "stays@a.test")));
+		expect(await deleteAliasMailboxMessages(env, await loadConfig(env), ["gone@a.test"])).toBe(1200);
+		expect((await kept()).map((row) => row.id)).toEqual(["m0"]);
+	});
+
+	it("moves messages in the order asked for", async () => {
+		const { password } = await createMailPassword(db, { name: "Client", username: "u", allowImap: true });
+		const add = db.prepare("INSERT INTO mailbox_messages (id, folder, uid, storage_kind, created_at, updated_at) VALUES (?, 'INBOX', ?, 'headers_only', 1, 1)");
+		const ids = ["z", "m", "a", "k"];
+		await db.batch(ids.map((id, i) => add.bind(id, i + 1)));
+		const response = await app.fetch(
+			new Request(`${ORIGIN}/mail-api/v1/imap/messages/move`, { method: "POST", headers: { Authorization: `Basic ${btoa(`u:${password}`)}`, "Content-Type": "application/json" }, body: JSON.stringify({ ids, folder: "Trash" }) }),
+			env,
+		);
+		expect(await response.json()).toEqual({ moved: ids });
+		expect((await db.prepare("SELECT id FROM mailbox_messages ORDER BY uid").all<{ id: string }>()).results.map((row) => row.id)).toEqual(ids);
+	});
+
+	it("says that stored mail goes too when an alias is deleted for good", () => {
+		expect(translator("en")("bulk.confirmForget")).toContain("stored mail");
 	});
 });

@@ -366,7 +366,7 @@ const dictionary: Dictionary = {
 	"bulk.apply": "Uygula",
 	"bulk.selected": "{count} seçildi",
 	"bulk.confirmDelete": "Seçili takma adlar silinsin mi? İletmeyi durdururlar. Silinenler bölümünden geri yükleyebilirsiniz.",
-	"bulk.confirmForget": "Seçili takma adlar, kişileri ve ters takma adlarıyla birlikte kalıcı olarak silinsin mi? Bu işlem geri alınamaz.",
+	"bulk.confirmForget": "Seçili takma adlar, kişileri, ters takma adları ve kayıtlı postalarıyla birlikte kalıcı olarak silinsin mi? Bu işlem geri alınamaz.",
 	"bulk.noneSelected": "Önce en az bir takma ad seçin.",
 	"notice.bulkDone": "{count} takma ad güncellendi.",
 	"notice.bulkBad": "Bir işlem ve en az bir takma ad seçin.",

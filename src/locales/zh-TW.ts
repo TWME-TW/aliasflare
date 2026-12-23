@@ -360,7 +360,7 @@ const dictionary: Dictionary = {
 	"bulk.apply": "套用",
 	"bulk.selected": "已選取 {count} 個",
 	"bulk.confirmDelete": "要刪除選取的別名嗎？它們會停止轉寄。你可以從「已刪除」還原。",
-	"bulk.confirmForget": "要永久刪除選取的別名，以及它們的聯絡人和反向別名嗎？這個動作無法復原。",
+	"bulk.confirmForget": "要永久刪除選取的別名，以及它們的聯絡人、反向別名和儲存的郵件嗎？這個動作無法復原。",
 	"bulk.noneSelected": "請先選取至少一個別名。",
 	"notice.bulkDone": "已更新 {count} 個別名。",
 	"notice.bulkBad": "請選擇動作，並至少選取一個別名。",

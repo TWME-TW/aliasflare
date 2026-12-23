@@ -435,16 +435,21 @@ export async function deleteAliasMailboxMessages(env: Env, config: AppConfig, ad
 	for (let i = 0; i < addresses.length; i += 90) {
 		const chunk = addresses.slice(i, i + 90);
 		const marks = chunk.map(() => "?").join(", ");
-		const { results } = await env.DB.prepare(
-			`SELECT id, storage_kind, storage_key FROM mailbox_messages WHERE alias_address IN (${marks}) LIMIT 500`,
-		)
-			.bind(...chunk)
-			.all<{ id: string; storage_kind: string; storage_key: string | null }>();
-		if (!results.length) continue;
-		const res = await deleteMailboxMessages(env, config, results, s3Budget);
-		s3Budget = res.s3Remaining;
-		deleted += res.deletedIds.length;
-		if (res.deletedIds.length < results.length) break;
+		// Until none is left: with the alias gone, nothing would lead back to the rest.
+		for (;;) {
+			const { results } = await env.DB.prepare(
+				`SELECT id, storage_kind, storage_key FROM mailbox_messages WHERE alias_address IN (${marks}) LIMIT 500`,
+			)
+				.bind(...chunk)
+				.all<{ id: string; storage_kind: string; storage_key: string | null }>();
+			if (!results.length) break;
+			const res = await deleteMailboxMessages(env, config, results, s3Budget);
+			s3Budget = res.s3Remaining;
+			deleted += res.deletedIds.length;
+			// The S3 requests of this run are used up; the retention removes what is left.
+			if (res.deletedIds.length < results.length) return deleted;
+			if (results.length < 500) break;
+		}
 	}
 	return deleted;
 }

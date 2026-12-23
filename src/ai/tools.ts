@@ -97,7 +97,7 @@ export const AI_TOOLS: ToolSpec[] = [
 	},
 	{
 		name: "forget_aliases",
-		description: `Proposes deleting aliases for good, at most ${MAX_DELETE} per call, with their contacts, reverse aliases and activity. It cannot be undone. Only for aliases that list_deleted_aliases shows, and only when the owner asked for permanent deletion; delete_aliases comes first. The owner has to approve it with their passkey.`,
+		description: `Proposes deleting aliases for good, at most ${MAX_DELETE} per call, with their contacts, reverse aliases, activity and stored mail. It cannot be undone. Only for aliases that list_deleted_aliases shows, and only when the owner asked for permanent deletion; delete_aliases comes first. The owner has to approve it with their passkey.`,
 		parameters: {
 			type: "object",
 			properties: { addresses: { type: "array", items: { type: "string" }, minItems: 1, maxItems: MAX_DELETE, description: "Full addresses of deleted aliases, all in one call." } },

@@ -286,19 +286,9 @@ function joinBytes(parts: (string | Uint8Array)[]): Uint8Array {
 	return out;
 }
 
-/** Returns [headerBytes, entity.body] so callers can stream a kept message without copying up to 25 MB. */
-export function buildWithEntityParts(
-	message: Pick<OutboundMessage, "from" | "replyTo" | "subject" | "headers"> & { to: OutboundMessage["from"] },
-	messageId: string,
-	entity: Entity,
-	date = new Date(),
-): [Uint8Array, Uint8Array] {
-	return [encoder.encode(`${[...envelope(message, messageId, date), entity.headers].join(CRLF)}${CRLF}${CRLF}`), entity.body];
-}
-
 /** A new message around a kept entity: our headers, then the entity exactly as it came. */
 export function buildWithEntity(message: Pick<OutboundMessage, "from" | "replyTo" | "subject" | "headers"> & { to: OutboundMessage["from"] }, messageId: string, entity: Entity, date = new Date()): Uint8Array {
-	return joinBytes(buildWithEntityParts(message, messageId, entity, date));
+	return joinBytes([`${[...envelope(message, messageId, date), entity.headers].join(CRLF)}${CRLF}${CRLF}`, entity.body]);
 }
 
 export type EncryptedMessage = Pick<OutboundMessage, "from" | "replyTo" | "subject" | "headers" | "text" | "html" | "attachments"> & { to: OutboundMessage["from"] };

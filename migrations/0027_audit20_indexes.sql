@@ -30,9 +30,6 @@ CREATE INDEX IF NOT EXISTS mailbox_messages_evict_idx ON mailbox_messages (folde
 -- Blocklist listing and pagination ordered by created_at DESC, value.
 CREATE INDEX IF NOT EXISTS blocklist_created_idx ON blocklist (created_at DESC, value);
 
--- AI chat listing and retention cleanup ordered by updated_at.
-CREATE INDEX IF NOT EXISTS ai_chats_updated_idx ON ai_chats (updated_at DESC);
-
 -- Sibling mailbox_id lookup during alias creation and active alias compose suggestions.
 CREATE INDEX IF NOT EXISTS aliases_mailbox_updated_idx ON aliases (substr(address, instr(address, '@') + 1), updated_at DESC) WHERE mailbox_id != '';
 CREATE INDEX IF NOT EXISTS aliases_active_created_idx ON aliases (created_at DESC) WHERE deleted_at IS NULL AND forward_mode != 'none';
