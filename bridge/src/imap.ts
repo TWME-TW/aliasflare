@@ -7,7 +7,7 @@ import tls from "node:tls";
 import type { Duplex } from "node:stream";
 import { bodyItem, parseFetchItems } from "./fetch.js";
 import { cleanProtocolText, GatewayError, type GatewayCredentials, type ImapMessageSummary, type MailGatewayClient } from "./gateway.js";
-import { type ListedMessage, SearchError, searchMessages } from "./search.js";
+import { type ListedMessage, MessageIdNeeded, SearchError, searchMessages } from "./search.js";
 import { matchSequenceSet } from "./sequence.js";
 import { drained, MAX_LOGIN_FAILURES, MAX_PREAUTH_BYTES, PREAUTH_TIMEOUT_MS } from "./session.js";
 
@@ -32,6 +32,10 @@ const MAX_PENDING_IMAP_COMMANDS = 128;
 const LIST_PAGE = 1000;
 const BATCH = 100;
 const MAX_LISTED_MESSAGES = 100_000;
+/** How many of the newest messages are looked through for a Message-ID, each a request, and for how many of them in one search. */
+const MESSAGE_ID_LOOKUPS = 50;
+const MAX_MESSAGE_IDS = 4;
+const MESSAGE_ID_HEADER = parseFetchItems("BODY.PEEK[HEADER.FIELDS (Message-ID)]").bodies[0]!;
 /** While idle, a look at the next UID shows new mail; every so often the whole folder is counted for what was removed elsewhere. */
 const IDLE_FULL_CHECK_EVERY = 10;
 /** The Worker allows a number of requests a minute for each password: a long FETCH waits its turn. */
@@ -296,6 +300,34 @@ export function attachImapSession(socket: Duplex, opts: ImapServerOptions, initi
 		}
 	};
 
+	/**
+	 * Which message has this Message-ID. Mail apps ask right after they saved a draft or a sent message, to
+	 * learn its UID, and some save it again when they get no answer. So the newest are looked at first.
+	 */
+	const findMessageId = async (as: GatewayCredentials, wanted: string): Promise<string | null> => {
+		const newest = cachedMessages.slice(-MESSAGE_ID_LOOKUPS).reverse();
+		for (const msg of newest) {
+			if (closing || activeSocket.destroyed) return null;
+			const [, value] = bodyItem(MESSAGE_ID_HEADER, await readRaw(as, msg.id, true, false));
+			if (value.toString("latin1").toLowerCase().includes(wanted)) return msg.id;
+		}
+		if (newest.length < cachedMessages.length) throw new SearchError(`Not among the newest ${MESSAGE_ID_LOOKUPS} messages, and older ones are not looked through`);
+		return null;
+	};
+
+	const search = async (as: GatewayCredentials, args: string): Promise<ListedMessage[]> => {
+		const byMessageId = new Map<string, string | null>();
+		for (;;) {
+			try {
+				return searchMessages(args, cachedMessages, byMessageId);
+			} catch (error) {
+				if (!(error instanceof MessageIdNeeded)) throw error;
+				if (byMessageId.size >= MAX_MESSAGE_IDS) throw new SearchError("Too many Message-IDs");
+				byMessageId.set(error.wanted, await findMessageId(as, error.wanted));
+			}
+		}
+	};
+
 	const handleLine = async (line: string) => {
 		if (idleTag) {
 			if (line.trim().toUpperCase() === "DONE") {
@@ -555,7 +587,7 @@ export function attachImapSession(socket: Duplex, opts: ImapServerOptions, initi
 
 			if (subCmd === "SEARCH") {
 				try {
-					const ids = searchMessages(subArgs, cachedMessages).map((m) => (isUid ? m.uid : m.seq)).join(" ");
+					const ids = (await search(creds, subArgs)).map((m) => (isUid ? m.uid : m.seq)).join(" ");
 					write(`* SEARCH${ids ? ` ${ids}` : ""}\r\n${tag} OK SEARCH completed\r\n`);
 				} catch (error) {
 					if (!(error instanceof SearchError)) throw error;
@@ -741,6 +773,8 @@ export function attachImapSession(socket: Duplex, opts: ImapServerOptions, initi
 						try {
 							const raw = Buffer.concat(job.chunks);
 							await opts.gateway.imapAppend(creds, job.folder, raw, job.flags);
+							// The client looks for it at once, and this folder is not read again before that (RFC 3501 6.3.11).
+							if (job.folder === selectedFolder) await refreshSelected().catch(() => undefined);
 							write(`${job.tag} OK APPEND completed\r\n`);
 						} catch (error) {
 							const msg = error instanceof GatewayError ? cleanProtocolText(error.message) : "APPEND failed";

@@ -14,6 +14,13 @@ const DAY = 86_400;
 /** A search this server cannot answer. Leaving a condition out would answer another question. */
 export class SearchError extends Error {}
 
+/** The search is for a Message-ID, which the listing does not have: who has it must be looked up first. */
+export class MessageIdNeeded extends Error {
+	constructor(public readonly wanted: string) {
+		super("Message-ID needed");
+	}
+}
+
 type Token = { text: string; quoted: boolean };
 
 function tokenize(input: string): Token[] {
@@ -43,8 +50,8 @@ function dayOf(text: string): number {
 
 const FLAGS: Record<string, string> = { ANSWERED: "\\Answered", DELETED: "\\Deleted", DRAFT: "\\Draft", FLAGGED: "\\Flagged", SEEN: "\\Seen" };
 
-/** The messages that meet every condition of a SEARCH command. */
-export function searchMessages(args: string, messages: ListedMessage[]): ListedMessage[] {
+/** The messages that meet every condition of a SEARCH command. `byMessageId` has who carries each Message-ID looked up so far. */
+export function searchMessages(args: string, messages: ListedMessage[], byMessageId: ReadonlyMap<string, string | null> = new Map()): ListedMessage[] {
 	const tokens = tokenize(args);
 	let at = 0;
 	const next = (): Token => {
@@ -134,7 +141,14 @@ export function searchMessages(args: string, messages: ListedMessage[]): ListedM
 				if (field === "from") return contains(sender);
 				if (field === "to") return contains((message) => message.to);
 				if (field === "subject") return contains((message) => message.subject);
-				throw new SearchError("Only From, To and Subject can be searched");
+				if (field === "message-id") {
+					const wanted = next().text.toLowerCase();
+					if (!wanted) throw new SearchError("Expected a Message-ID");
+					const found = byMessageId.get(wanted);
+					if (found === undefined) throw new MessageIdNeeded(wanted);
+					return (message) => message.id === found;
+				}
+				throw new SearchError("Only From, To, Subject and Message-ID can be searched");
 			}
 			default:
 				throw new SearchError("Unknown search term");

@@ -2982,7 +2982,7 @@ export default {
 				]);
 				if (contactDest) ownerCandidates.add(normalizeEmail(contactDest));
 				if (ownerCandidates.has(sender)) {
-					if (addressedTo((await source.head()) ?? "", address)) {
+					if (addressedTo((await source.head()) ?? "", address, domainOf(sender))) {
 						await handleReverseAliasMail(message, env, config, settings, { aliasAddress, recipient: inline.recipient }, () => source.body());
 						return;
 					}

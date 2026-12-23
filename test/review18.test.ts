@@ -94,7 +94,7 @@ describe("stored S3 secret", () => {
 		const page = async () => (await app.fetch(new Request(`${ORIGIN}/connection`, { headers: { cookie: await signIn(db) } }), env)).text();
 		expect(await page()).toMatch(/<form method="post" action="\/connection" class="sections" data-reauth>/);
 		await saveConfig(db, { mailboxS3SecretAccessKey: "" });
-		expect(await page()).toContain('<form method="post" action="/connection" class="sections" data-reauth="mailflareUrl outboundProvider outboundApiKey smtpHost customUrl mailboxS3Endpoint mailboxS3Bucket">');
+		expect(await page()).toContain('<form method="post" action="/connection" class="sections" data-reauth="mailflareUrl outboundProvider outboundApiKey smtpHost smtpPort smtpSecurity customUrl customHeaders customBody mailboxS3Endpoint mailboxS3Bucket">');
 	});
 
 	it("is reported by redirectsStoredKey only when the URL style changes and the stored secret stays", async () => {

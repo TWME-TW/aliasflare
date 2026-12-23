@@ -313,21 +313,46 @@ function isAutoReply(headers: { key: string; value: string }[]): boolean {
 	});
 }
 
-/** A send addressed inline (`alias+recipient=domain@alias-domain`): the alias it goes out from and who it goes to. */
 /**
  * Whether the message says it is for this address. Anyone the owner once wrote to has a message signed
  * by the owner's server; sent again to an address that sends as the alias it would pass, go out, and
- * show whose alias it is. What it cannot do is name that address: To is signed too. A message without
- * anyone in To or Cc went to Bcc recipients only.
+ * show whose alias it is. What it cannot do is name that address where it counts:
+ * - A second To or Cc header, put in front of the signed one, leaves the signature intact. Mail has one of each.
+ * - Not every server signs To and Cc (Microsoft 365 signs neither). One that is not signed counts only
+ *   when the message came straight from the owner's server, which SPF shows and a repeated message does not have.
+ * A message without anyone in To or Cc went to Bcc recipients only.
  */
-export function addressedTo(rawHeaders: string, recipient: string): boolean {
-	const lines = rawHeaders.replace(/\r?\n[ \t]+/g, " ").split(/\r?\n/).filter((line) => /^(?:to|cc|bcc)\s*:/i.test(line));
-	const addresses = lines.flatMap((line) => addressParser(line.slice(line.indexOf(":") + 1), { flatten: true })).map((entry) => normalizeEmail(entry.address ?? "")).filter(Boolean);
-	return !addresses.length || addresses.includes(normalizeEmail(recipient));
+export function addressedTo(rawHeaders: string, recipient: string, fromDomain: string): boolean {
+	const lines = rawHeaders.replace(/\r?\n[ \t]+/g, " ").split(/\r?\n/);
+	const valuesOf = (name: string) => lines.filter((line) => line.slice(0, Math.max(0, line.indexOf(":"))).trim().toLowerCase() === name).map((line) => line.slice(line.indexOf(":") + 1));
+	const [to, cc] = [valuesOf("to"), valuesOf("cc")];
+	if (to.length > 1 || cc.length > 1) return false;
+	const site = siteOf(fromDomain);
+	const signatures = valuesOf("dkim-signature")
+		.map((value) => new Map(value.split(";").map((tag) => [tag.slice(0, Math.max(0, tag.indexOf("="))).trim().toLowerCase(), tag.slice(tag.indexOf("=") + 1).replace(/\s+/g, "").toLowerCase()] as const)))
+		.filter((tags) => siteOf(tags.get("d") ?? "") === site);
+	const vouchedFor = (name: string) => signatures.every((tags) => (tags.get("h") ?? "").split(":").includes(name)) || spfPassedForSite(firstAuthenticationResults(rawHeaders), site);
+	const named = (values: string[]) => values.flatMap((value) => addressParser(value, { flatten: true })).map((entry) => normalizeEmail(entry.address ?? "")).filter(Boolean);
+	const wanted = normalizeEmail(recipient);
+	const [toNames, ccNames] = [named(to), named(cc)];
+	if (toNames.includes(wanted) && vouchedFor("to")) return true;
+	if (ccNames.includes(wanted) && vouchedFor("cc")) return true;
+	return !toNames.length && !ccNames.length && vouchedFor("to");
 }
 
-export const NOT_ADDRESSED = "this address is not in To or Cc";
+/** Whether Cloudflare's SPF check passed for a sending address of this site. */
+function spfPassedForSite(authResults: string | null, site: string): boolean {
+	const [authserv, ...results] = authResultClauses(authResults ?? "");
+	if (authserv?.split(/\s+/)[0]?.toLowerCase() !== "mx.cloudflare.net") return false;
+	return results.some((result) => {
+		const mailFrom = /^spf\s*=\s*pass\b/i.test(result) ? result.match(/(?:^|\s)smtp\.mailfrom\s*=\s*"?([^\s"]+)/i)?.[1] : undefined;
+		return !!mailFrom && siteOf(mailFrom.slice(mailFrom.lastIndexOf("@") + 1)) === site;
+	});
+}
 
+export const NOT_ADDRESSED = "this address is not in To or Cc, or your mail server did not sign those";
+
+/** A send addressed inline (`alias+recipient=domain@alias-domain`): the alias it goes out from and who it goes to. */
 export type InlineSend = { aliasAddress: string; recipient: string };
 
 /**
@@ -421,7 +446,7 @@ export async function handleReverseAliasMail(message: ForwardableEmailMessage, e
 	// Only the alias owner may write through a reverse alias, or anyone could send as the alias.
 	const destination = owners.find((owner) => normalizeEmail(owner) === headerFrom) ?? owners[0] ?? "";
 	const dmarcPass = !!destination && dmarcPassedByCloudflare(authResults, domainOf(destination));
-	const namedHere = headers === null || addressedTo(headers, recipient);
+	const namedHere = headers === null || addressedTo(headers, recipient, domainOf(destination));
 	if (!destination || headerFrom !== normalizeEmail(destination) || !dmarcPass || !namedHere) {
 		const claimedOwner = !!headerFrom && owners.some((owner) => normalizeEmail(owner) === headerFrom);
 		// Inline sends carry no secret token, so skip D1 event writes for strangers and nonexistent aliases.

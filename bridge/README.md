@@ -41,7 +41,7 @@ docker compose up -d
 
 - **Update the Worker before the bridge.** A newer bridge works with an older Worker, but reads whole messages where it needs only the headers.
 - New mail reaches an idle mail app within about a minute. Messages removed or flagged elsewhere follow when the app checks the folder, and otherwise within about ten minutes.
-- `SEARCH` covers flags, dates, sizes, message numbers and the text in From, To, Subject and the preview. `TEXT` and `BODY` look at those, not at whole messages. A search the bridge cannot answer is refused, not answered in part.
+- `SEARCH` covers flags, dates, sizes, message numbers and the text in From, To, Subject and the preview. `TEXT` and `BODY` look at those, not at whole messages. A Message-ID is looked for among the newest 50 messages. A search the bridge cannot answer is refused, not answered in part.
 - A connection is closed after five wrong passwords, or two minutes without logging in.
 
 ## Security Notes

@@ -290,7 +290,7 @@ describe("5. only what the owner wrote to a reverse alias goes out through it", 
 		// Both are ordinary mail to the alias. Another answer would tell whose alias this is.
 		expect(replayed).toEqual(stranger);
 		expect(sent.map((message) => message.to)).not.toContain("bob@store.test");
-		expect(await db.prepare("SELECT detail FROM events").first("detail")).toBe("Not sent to bob@store.test: this address is not in To or Cc");
+		expect(await db.prepare("SELECT detail FROM events").first("detail")).toContain("Not sent to bob@store.test: this address is not in To or Cc");
 	});
 
 	it("nor to a reverse alias", async () => {
@@ -312,6 +312,25 @@ describe("5. only what the owner wrote to a reverse alias goes out through it", 
 	])("one addressed to it does: %s", async (_name, head) => {
 		expect(await deliver(letter("From: me@home.test", ...head), { to: INLINE, from: "me@home.test" })).toEqual({});
 		expect(sent.map((message) => message.to)).toEqual(["bob@store.test"]);
+	});
+
+	const SPF = "; spf=pass (mx.cloudflare.net: allowed) smtp.mailfrom=me@mail.home.test";
+	const signed = (names: string) => `DKIM-Signature: v=1; a=rsa-sha256; d=home.test; s=k1;\r\n h=${names};\r\n bh=x; b=y`;
+	it.each<[string, boolean, string, string[]]>([
+		["a second To in front of the signed one", false, "", [`To: ${INLINE}`, signed("from:to"), "To: friend@else.test"]],
+		["a second Cc", false, "", [`Cc: ${INLINE}`, signed("from:to:cc"), "To: friend@else.test", "Cc: ann@else.test"]],
+		["a Cc the signature does not have", false, "", [`Cc: ${INLINE}`, signed("from:to:subject"), "To: friend@else.test"]],
+		["a To the signature does not have", false, "; spf=pass smtp.mailfrom=friend@else.test", [`To: ${INLINE}`, signed("From:Date:Subject")]],
+		["To taken out where it is not signed", false, "", [signed("From:Date:Subject")]],
+		["a Bcc put in", false, "", [`Bcc: ${INLINE}`, signed("from:to"), "To: friend@else.test"]],
+		["a signature of its own that names To", false, "", [`To: ${INLINE}`, "DKIM-Signature: v=1; d=home.test; h=from:to; b=z", signed("From:Date:Subject")]],
+		["To signed", true, "", [signed("from : to : subject"), `To: ${INLINE}`]],
+		["Cc signed", true, "", [signed("from:to:cc"), "To: friend@else.test", `Cc: ${INLINE}`]],
+		["To not signed, but sent straight from the owner's server", true, SPF, [signed("From:Date:Subject"), `To: ${INLINE}`]],
+		["only the provider's own signature", true, SPF, ["DKIM-Signature: v=1; d=provider.test; h=from; b=z", `To: ${INLINE}`]],
+	])("whoever repeats a message cannot add the address to it: %s", async (_name, goes, spf, head) => {
+		await deliver([PASS + spf, "From: me@home.test", ...head, "Subject: Hello", `Message-ID: <${crypto.randomUUID()}@x>`, "", "Hi", ""], { to: INLINE, from: goes ? "me@home.test" : "friend@else.test" });
+		expect(sent.map((message) => message.to).includes("bob@store.test")).toBe(goes);
 	});
 
 	it.each([
@@ -437,6 +456,16 @@ describe("7. a stolen session cannot send mail somewhere new", () => {
 		expect(await everything()).toBe(before);
 		expect((await upload("/import/csv", await signIn(db))).status).toBe(200);
 		expect(await everything()).toContain(NEW);
+	});
+});
+
+describe("7b. a form the server asks the passkey for asks for it in the browser", () => {
+	it("also for the options of a provider without a key, and for webhooks that come with an import from addy.io", async () => {
+		const cookie = await signIn(db, TEST_SECRET);
+		const page = async (path: string) => (await app.fetch(new Request(ORIGIN + path, { headers: { cookie } }), env)).text();
+		const fields = /action="\/connection" class="sections" data-reauth="([^"]*)"/.exec(await page("/connection"))![1]!.split(" ");
+		expect(fields).toEqual(expect.arrayContaining(["smtpHost", "smtpPort", "smtpSecurity", "customUrl", "customHeaders", "customBody"]));
+		expect(await page("/import")).toMatch(/action="\/import\/addy" data-import data-reauth>/);
 	});
 });
 

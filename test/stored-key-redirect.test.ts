@@ -106,6 +106,6 @@ describe("stored keys on the Connection page", () => {
 		expect(withKeys).toMatch(/<form method="post" action="\/connection" class="sections" data-reauth>/);
 		expect(withKeys).toContain("/assets/passkey.js");
 		await saveConfig(db, { mailflareApiKey: "", outboundApiKey: "" });
-		expect(await html()).toContain('<form method="post" action="/connection" class="sections" data-reauth="mailflareUrl outboundProvider outboundApiKey smtpHost customUrl mailboxS3Endpoint mailboxS3Bucket">');
+		expect(await html()).toContain('<form method="post" action="/connection" class="sections" data-reauth="mailflareUrl outboundProvider outboundApiKey smtpHost smtpPort smtpSecurity customUrl customHeaders customBody mailboxS3Endpoint mailboxS3Bucket">');
 	});
 });

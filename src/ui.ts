@@ -1533,7 +1533,7 @@ ${checkbox("wkdHost", false, t("cf.wkdHost"), t("cf.wkdHostHelp"))}
 </ol>
 </details>
 </section>
-<form method="post" action="/connection" class="sections"${hasOutboundKey || hasApiKey || hasS3Secret ? html` data-reauth` : html` data-reauth="mailflareUrl outboundProvider outboundApiKey smtpHost customUrl mailboxS3Endpoint mailboxS3Bucket"`}>
+<form method="post" action="/connection" class="sections"${hasOutboundKey || hasApiKey || hasS3Secret ? html` data-reauth` : html` data-reauth="mailflareUrl outboundProvider outboundApiKey smtpHost smtpPort smtpSecurity customUrl customHeaders customBody mailboxS3Endpoint mailboxS3Bucket"`}>
 ${errorBox(t)}
 <section id="sending">
 <h2>${t("conn.sendingTitle")}</h2>
@@ -2022,7 +2022,7 @@ ${serverField("sl", "https://app.simplelogin.io")}${domainsField}
 </section>
 <section>
 <h2>${t("imp.fromAddy")}</h2>
-<form method="post" action="/import/addy" data-import data-reauth="destinations">${errorBox(t)}
+<form method="post" action="/import/addy" data-import data-reauth>${errorBox(t)}
 ${keyField("addy", "imp.addyKeyHelp")}${serverField("addy", "https://app.addy.io")}${domainsField}
 <p><button class="primary">${t("imp.button")}</button></p>
 </form>
@@ -2428,7 +2428,7 @@ ${serverField("https://app.simplelogin.io")}${domainsHidden}
 </section>
 <section>
 <h2>${t("imp.fromAddy")}</h2>
-<form method="post" action="/onboarding/import/addy" data-import data-reauth="destinations">${errorBox(t)}
+<form method="post" action="/onboarding/import/addy" data-import data-reauth>${errorBox(t)}
 ${keyField("addy", "imp.addyKeyHelp")}${serverField("https://app.addy.io")}${domainsHidden}
 <p><button class="primary">${t("imp.button")}</button></p>
 </form>

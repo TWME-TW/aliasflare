@@ -248,6 +248,40 @@ describe("IMAP SEARCH", () => {
 		expect(await session.say(`c SEARCH ${query}`)).toBe(`* SEARCH${found ? ` ${found}` : ""}\r\nc OK SEARCH completed\r\n`);
 	});
 
+	describe("for a Message-ID, which mail apps look up right after saving a draft or a sent message", () => {
+		const carrying = async (count: number, holder: number) => {
+			const session = await open(Array.from({ length: count }, (_, i) => message(i + 1)));
+			(session.gateway as unknown as { imapRaw: unknown }).imapRaw = async (_creds: unknown, id: string, headersOnly: boolean) => {
+				session.calls.push(`raw ${id}${headersOnly ? " headers" : ""}`);
+				return Buffer.from(`Subject: x\r\nReferences: <Draft.1@app>\r\nMessage-ID: ${id === `mb_${holder}` ? "\r\n <Draft.1@app>" : `<${id}@else>`}\r\n\r\n`);
+			};
+			return session;
+		};
+
+		it("finds it, the newest first", async () => {
+			const session = await carrying(60, 59);
+			expect(await session.say('c UID SEARCH UNDELETED HEADER Message-ID "<draft.1@app>"')).toBe("* SEARCH 59\r\nc OK SEARCH completed\r\n");
+			expect(session.calls).toEqual(["raw mb_60 headers", "raw mb_59 headers"]);
+			expect(await (await carrying(3, 2)).say("c SEARCH NOT HEADER Message-ID <Draft.1@app>")).toContain("* SEARCH 1 3\r\n");
+		});
+
+		it("says there is none only when it looked at all of them", async () => {
+			expect(await (await carrying(3, 99)).say("c SEARCH HEADER MESSAGE-ID <Draft.1@app>")).toBe("* SEARCH\r\nc OK SEARCH completed\r\n");
+			const many = await carrying(60, 2);
+			expect(await many.say("c SEARCH HEADER MESSAGE-ID <Draft.1@app>")).toMatch(/^c BAD Not among the newest 50/);
+			expect(many.calls).toHaveLength(50);
+			expect(await many.say(`d SEARCH ${[1, 2, 3, 4, 5].map((i) => `HEADER Message-ID <mb_${61 - i}@else>`).join(" ")}`)).toMatch(/^d BAD Too many/);
+		});
+
+		it("also one just saved to the open folder", async () => {
+			const session = await open([message(1)]);
+			(session.gateway as unknown as { imapAppend: unknown }).imapAppend = async () => (session.box.messages.push(message(2)), (session.box.uidnext = 3), { id: "mb_2", uid: 2 });
+			session.server.push("c APPEND INBOX {5+}\r\nabcde\r\n");
+			expect(await session.say()).toContain("* 2 EXISTS\r\nc OK APPEND completed\r\n");
+			expect(await session.say("d UID SEARCH 2")).toContain("* SEARCH 2\r\n");
+		});
+	});
+
 	it("refuses what it does not know, rather than answer another question", async () => {
 		const session = await open(listed);
 		for (const query of ["MODSEQ 5", "NOT", "OR SEEN", "(SEEN", "HEADER X-Spam yes", "BEFORE yesterday", "", "TEXT {5}", "NOT ".repeat(60) + "SEEN"]) {
