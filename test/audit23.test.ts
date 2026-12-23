@@ -2,10 +2,10 @@ import { Duplex } from "node:stream";
 import { generateKey } from "openpgp";
 import { beforeEach, describe, expect, it } from "vitest";
 import { type MailGatewayClient } from "../bridge/src/gateway";
-import { attachPop3Session, dotStuff } from "../bridge/src/pop3";
+import { attachPop3Session } from "../bridge/src/pop3";
 import { attachSmtpSession } from "../bridge/src/smtp";
 import { createApiKey } from "../src/apikeys";
-import { latestContacts } from "../src/compat/aliases";
+import { destinationIds, latestContacts } from "../src/compat/aliases";
 import worker, { app } from "../src/index";
 import { listRecipients } from "../src/recipients";
 import { addressedTo } from "../src/reply";
@@ -288,7 +288,7 @@ describe("bridge SMTP AUTH hardening and POP3 streaming dot-stuffing", () => {
 		expect(asked).toBe(0);
 	});
 
-	it("streams POP3 RETR across 64 KiB chunk boundaries identically to dotStuff and handles split UTF-8 commands", async () => {
+	it("streams POP3 RETR across 64 KiB chunk boundaries and handles split UTF-8 commands", async () => {
 		// Construct a > 130 KiB payload with leading dots and bare LFs right across 64 KiB chunk boundaries.
 		const partA = Buffer.concat([Buffer.from("From: a@b.test\r\n\r\n"), Buffer.alloc(65536 - 19, 0x61), Buffer.from("\n.dot-at-boundary\r\n"), Buffer.alloc(65536, 0x62), Buffer.from("\r.after-cr")]);
 		const gw = gateway({
@@ -304,7 +304,8 @@ describe("bridge SMTP AUTH hardening and POP3 streaming dot-stuffing", () => {
 		const retr = await pop.sayRaw(Buffer.from("RETR 1\r\n", "utf8"));
 		const firstLineEnd = retr.indexOf("\r\n");
 		expect(retr.subarray(0, firstLineEnd).toString("utf8")).toBe(`+OK ${partA.length} octets`);
-		expect(retr.subarray(firstLineEnd + 2).equals(dotStuff(partA))).toBe(true);
+		const expected = partA.toString("latin1").replace(/\n\.dot/, "\r\n..dot").replace(/\r\.after/, "\r..after");
+		expect(retr.subarray(firstLineEnd + 2).toString("latin1") === `${expected}\r\n.\r\n`).toBe(true);
 	});
 });
 
@@ -322,6 +323,64 @@ describe("memory and D1 optimizations", () => {
 		expect(row?.storage_kind).toBe("headers_only");
 		expect(row?.size_bytes).toBe(raw.length);
 		expect(row?.raw_headers).toContain("Subject: Big Mail");
+	});
+
+	it("a message that cannot be read is tried again, not kept as an empty one", async () => {
+		// Receive-only mode, for the built-in mailbox and an address with encryption on: whether the message is
+		// encrypted already is looked up first, and that is when reading it fails.
+		await change({ mailboxEnabled: true, forwardMethod: "direct" });
+		for (const [i, email] of ["mailbox@local.aliasflare", "ext@home.test"].entries()) await db.prepare("INSERT INTO alias_recipients (alias_address, recipient_email, position) VALUES ('shop@a.test', ?, ?)").bind(email, i).run();
+		await db.prepare("INSERT INTO recipients (id, email, active, should_encrypt, created_at, updated_at) VALUES ('r', 'ext@home.test', 1, 1, 1, 1)").run();
+		const type = 'multipart/encrypted; protocol="application/pgp-encrypted"; boundary="b"';
+		const deliver = async (broken: boolean) => {
+			const head = ["From: a@ext.test", "To: shop@a.test", "Subject: Hi", "Message-ID: <broken@ext.test>", `Content-Type: ${type}`].join("\r\n");
+			const parts = [`${head}\r\n\r\n`, "--b--\r\n"];
+			const body = new ReadableStream<Uint8Array>(
+				{
+					pull(controller) {
+						// The connection breaks after the headers were read.
+						if (broken && parts.length === 1) return controller.error(new Error("connection lost"));
+						const part = parts.shift();
+						if (part === undefined) controller.close();
+						else controller.enqueue(new TextEncoder().encode(part));
+					},
+				},
+				{ highWaterMark: 0 },
+			);
+			const headers = new Headers({ From: "a@ext.test", Subject: "Hi", "Message-ID": "<broken@ext.test>", "Content-Type": type });
+			let answer = "accepted";
+			await Promise.resolve(worker.email!({ to: "shop@a.test", from: "a@ext.test", headers, raw: body, rawSize: 300, forward: async () => undefined, setReject: () => void (answer = "refused") } as never, env)).catch(() => (answer = "try again"));
+			return answer;
+		};
+		const kept = async () => (await db.prepare("SELECT storage_kind, size_bytes FROM mailbox_messages WHERE folder = 'INBOX'").all()).results;
+		expect(await deliver(true)).toBe("try again");
+		expect(await kept()).toEqual([]);
+		expect(await deliver(false)).toBe("accepted");
+		expect(await kept()).toEqual([{ storage_kind: "d1", size_bytes: expect.any(Number) }]);
+	});
+
+	it("a failed reply that is too large to keep still shows its beginning", async () => {
+		await change({ mailboxEnabled: true, storeFailed: true, mailboxMaxMessageKb: 64 });
+		failing = true;
+		const auth = "mx.cloudflare.net; dmarc=pass header.from=home.test; spf=pass smtp.mailfrom=me@home.test";
+		const raw = [`Authentication-Results: ${auth}`, "From: me@home.test", "To: shop+bob=store.test@a.test", "Subject: Big reply", "Message-ID: <r1@home.test>", "Content-Type: text/plain", "", `Hello Bob, ${"x ".repeat(40 * 1024)}`, ""].join("\r\n");
+		const headers = new Headers({ "Authentication-Results": auth, From: "me@home.test", Subject: "Big reply", "Message-ID": "<r1@home.test>" });
+		await worker.email!({ to: "shop+bob=store.test@a.test", from: "me@home.test", headers, raw: new Response(raw).body, rawSize: raw.length, forward: async () => undefined, setReject: () => undefined } as never, env);
+		expect(await db.prepare("SELECT storage_kind, size_bytes, snippet, raw_headers FROM mailbox_messages WHERE folder = 'Failed'").first()).toMatchObject({ storage_kind: "headers_only", size_bytes: raw.length, snippet: expect.stringMatching(/^Hello Bob, x x/), raw_headers: expect.stringContaining("Subject: Big reply") });
+	});
+
+	it("an app can point an alias only at an address it is shown", async () => {
+		const { key } = await createApiKey(db, "app", "apps");
+		// Only an alias that is deleted still names it.
+		await db.prepare("INSERT INTO aliases (address, num_id, uid, forward_mode, forward_enabled, deleted_at, created_at, updated_at) VALUES ('gone@a.test', 2, 'u2', 'all', 1, 5, 1, 1)").run();
+		await db.prepare("INSERT INTO alias_recipients (alias_address, recipient_email, position) VALUES ('gone@a.test', 'former@home.test', 0)").run();
+		const call = (path: string, body?: unknown) =>
+			app.fetch(new Request(`${ORIGIN}/api${path}`, { method: body ? "POST" : "GET", headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json" }, body: body ? JSON.stringify(body) : undefined }), env);
+		const shown = ((await (await call("/v1/recipients")).json()) as { data: { email: string }[] }).data.map((item) => item.email);
+		expect(shown).toEqual(["me@home.test"]);
+		const { uid } = await destinationIds("former@home.test");
+		expect((await call("/v1/alias-recipients", { alias_id: "u1", recipient_ids: [uid] })).status).toBe(400);
+		expect(await db.prepare("SELECT COUNT(*) AS n FROM alias_recipients WHERE alias_address = 'shop@a.test'").first("n")).toBe(0);
 	});
 
 	it("fetches latestContacts in one window query and discovers recipients without count scans", async () => {

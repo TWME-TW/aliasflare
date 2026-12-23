@@ -235,19 +235,12 @@ function slContact(c: C, contact: ContactRow, existed?: boolean) {
 	};
 }
 
-async function slAlias(c: C, alias: AliasView, preloadedContact?: ContactRow | null, destIdCache?: Map<string, number>) {
+/** `ids` is shared by the aliases of a page: most go to the same few addresses. */
+async function slAlias(c: C, alias: AliasView, preloadedContact?: ContactRow | null, ids = new Map<string, ReturnType<typeof destinationIds>>()) {
 	const settings = c.get("settings");
 	const destination = destinationOf(alias, settings);
-	let mailboxId = 0;
-	if (destination) {
-		const cached = destIdCache?.get(destination);
-		if (cached !== undefined) mailboxId = cached;
-		else {
-			mailboxId = (await destinationIds(destination)).numId;
-			destIdCache?.set(destination, mailboxId);
-		}
-	}
-	const mailbox = destination ? { id: mailboxId, email: destination } : { id: 0, email: "" };
+	if (destination && !ids.has(destination)) ids.set(destination, destinationIds(destination));
+	const mailbox = destination ? { id: (await ids.get(destination)!).numId, email: destination } : { id: 0, email: "" };
 	const contact = preloadedContact !== undefined ? preloadedContact : await latestContact(c.env.DB, alias.address);
 	let latest = null;
 	if (contact) {
@@ -414,8 +407,8 @@ async function slListAliases(c: C) {
 	};
 	const { aliases } = await listAliasViews(c.env.DB, { ...filter, search: query, limit: SL_PAGE_SIZE, offset: pageId(c) * SL_PAGE_SIZE });
 	const latest = await latestContacts(c.env.DB, aliases.map((alias) => alias.address));
-	const destIdCache = new Map<string, number>();
-	return c.json({ aliases: await Promise.all(aliases.map((alias) => slAlias(c, alias, latest.get(alias.address) ?? null, destIdCache))) });
+	const ids = new Map<string, ReturnType<typeof destinationIds>>();
+	return c.json({ aliases: await Promise.all(aliases.map((alias) => slAlias(c, alias, latest.get(alias.address) ?? null, ids))) });
 }
 api.get("/v2/aliases", slListAliases);
 api.post("/v2/aliases", slListAliases);
@@ -1057,7 +1050,7 @@ async function resolveRecipientIds(db: D1Database, settings: Settings, rawIds: u
 	const ids = [...new Set(rawIds.filter((id): id is string => typeof id === "string" && !!id))];
 	if (rawIds.length > 0 && ids.length === 0) throw new ClientError(400, "Unknown mailbox");
 	if (!ids.length) return [];
-	const all = await listRecipients(db, settings, { includeCounts: false });
+	const all = await listRecipients(db, settings);
 	const emails: string[] = [];
 	for (const id of ids) {
 		const match = all.find((r) => r.id === id || String(r.numId) === id);

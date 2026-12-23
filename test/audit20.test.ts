@@ -132,7 +132,7 @@ describe("2. a reply carries nothing signed with the owner's own key or certific
 		await deliver(mail());
 		const reverse = (sent[0]!.from as { email: string }).email;
 		sent = [];
-		return deliver(lines, { to: reverse, from: OWNER });
+		return deliver([lines[0]!, `To: ${reverse}`, ...lines.slice(1)], { to: reverse, from: OWNER });
 	}
 	const event = () => db.prepare("SELECT status, detail FROM events ORDER BY rowid DESC LIMIT 1").first<{ status: string; detail: string | null }>();
 
@@ -307,8 +307,6 @@ describe("5. only what the owner wrote to a reverse alias goes out through it", 
 		["in To", [`To: "Bob" <${INLINE.toUpperCase()}>`]],
 		["in Cc", ["To: friend@else.test", `Cc: x@y.test, ${INLINE}`]],
 		["in a group", [`To: Team: x@y.test, ${INLINE};`]],
-		["by Bcc alone, without any To", []],
-		["by Bcc alone, with an empty To", ["To: undisclosed-recipients:;"]],
 	])("one addressed to it does: %s", async (_name, head) => {
 		expect(await deliver(letter("From: me@home.test", ...head), { to: INLINE, from: "me@home.test" })).toEqual({});
 		expect(sent.map((message) => message.to)).toEqual(["bob@store.test"]);
@@ -327,6 +325,10 @@ describe("5. only what the owner wrote to a reverse alias goes out through it", 
 		["To signed", true, "", [signed("from : to : subject"), `To: ${INLINE}`]],
 		["Cc signed", true, "", [signed("from:to:cc"), "To: friend@else.test", `Cc: ${INLINE}`]],
 		["To not signed, but sent straight from the owner's server", true, SPF, [signed("From:Date:Subject"), `To: ${INLINE}`]],
+		["nobody in To or Cc", false, "; spf=pass smtp.mailfrom=friend@else.test", [signed("from:to:cc")]],
+		["nobody in To or Cc, with a signature that is not recognized", false, "", ["To: undisclosed-recipients:;", "DKIM-Signature: v=1; h=from:to; b=z"]],
+		["nobody in To or Cc, but sent straight from the owner's server", true, SPF, [signed("from:to:cc")]],
+		["an empty To, but sent straight from the owner's server", true, SPF, ["To: undisclosed-recipients:;"]],
 		["only the provider's own signature", true, SPF, ["DKIM-Signature: v=1; d=provider.test; h=from; b=z", `To: ${INLINE}`]],
 	])("whoever repeats a message cannot add the address to it: %s", async (_name, goes, spf, head) => {
 		await deliver([PASS + spf, "From: me@home.test", ...head, "Subject: Hello", `Message-ID: <${crypto.randomUUID()}@x>`, "", "Hi", ""], { to: INLINE, from: goes ? "me@home.test" : "friend@else.test" });

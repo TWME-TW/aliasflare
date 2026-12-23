@@ -100,8 +100,8 @@ export function attachSmtpSession(socket: Duplex, opts: SmtpServerOptions, initi
 			countFailure();
 			return;
 		}
+		// Nobody has an empty name or password. Not asking the Worker, it does not count against the address either.
 		if (!username || !password) {
-			loginLimiter.failed(address);
 			write("535 5.7.8 Authentication credentials invalid\r\n");
 			countFailure();
 			return;

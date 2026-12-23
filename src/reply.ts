@@ -320,7 +320,8 @@ function isAutoReply(headers: { key: string; value: string }[]): boolean {
  * - A second To or Cc header, put in front of the signed one, leaves the signature intact. Mail has one of each.
  * - Not every server signs To and Cc (Microsoft 365 signs neither). One that is not signed counts only
  *   when the message came straight from the owner's server, which SPF shows and a repeated message does not have.
- * A message without anyone in To or Cc went to Bcc recipients only.
+ * A message without anyone in To or Cc went to Bcc recipients only. No signature says who they are, and each of
+ * them has the message, so it counts only when it came straight from the owner's server.
  */
 export function addressedTo(rawHeaders: string, recipient: string, fromDomain: string): boolean {
 	const lines = rawHeaders.replace(/\r?\n[ \t]+/g, " ").split(/\r?\n/);
@@ -332,16 +333,13 @@ export function addressedTo(rawHeaders: string, recipient: string, fromDomain: s
 		.map((value) => new Map(value.split(";").map((tag) => [tag.slice(0, Math.max(0, tag.indexOf("="))).trim().toLowerCase(), tag.slice(tag.indexOf("=") + 1).replace(/\s+/g, "").toLowerCase()] as const)))
 		.filter((tags) => siteOf(tags.get("d") ?? "") === site);
 	const directFromSite = spfPassedForSite(firstAuthenticationResults(rawHeaders), site);
-	const vouchedFor = (name: string) =>
-		(signatures.length > 0 ? signatures.every((tags) => (tags.get("h") ?? "").split(":").includes(name)) : true) || directFromSite;
+	const vouchedFor = (name: string) => directFromSite || signatures.every((tags) => (tags.get("h") ?? "").split(":").includes(name));
 	const named = (values: string[]) => values.flatMap((value) => addressParser(value, { flatten: true })).map((entry) => normalizeEmail(entry.address ?? "")).filter(Boolean);
 	const wanted = normalizeEmail(recipient);
 	const [toNames, ccNames] = [named(to), named(cc)];
 	if (toNames.includes(wanted) && vouchedFor("to")) return true;
 	if (ccNames.includes(wanted) && vouchedFor("cc")) return true;
-	// A Bcc-only message names no recipient in To/Cc for DKIM to sign: a DKIM-signed one is
-	// accepted only when SPF confirms it came straight from the owner's server, not a replay.
-	return !toNames.length && !ccNames.length && (signatures.length === 0 || directFromSite);
+	return !toNames.length && !ccNames.length && directFromSite;
 }
 
 /** Whether Cloudflare's SPF check passed for a sending address of this site. */
@@ -748,6 +746,7 @@ export async function handleReverseAliasMail(message: ForwardableEmailMessage, e
 				reason: "failed",
 				reasonDetail: detail,
 				raw: rawForFailed,
+				parsed: email,
 				...(rawForFailed === null && rawHeadersForFailed !== null ? { rawHeaders: rawHeadersForFailed, sizeBytes: rawSizeForFailed } : {}),
 			}).catch(() => undefined);
 		}

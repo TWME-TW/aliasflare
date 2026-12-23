@@ -228,8 +228,7 @@ export async function latestContacts(db: D1Database, addresses: string[]): Promi
 		const chunk = unique.slice(i, i + 200);
 		const { results } = await db
 			.prepare(
-				`SELECT id, alias_address, email, name, reverse_local, blocked, destination, forward_count, reply_count, sent_count, last_forward_at, last_reply_at, num_id, created_at
-				 FROM (
+				`SELECT * FROM (
 				   SELECT c.*, ROW_NUMBER() OVER (
 				     PARTITION BY c.alias_address
 				     ORDER BY MAX(COALESCE(c.last_forward_at, 0), COALESCE(c.last_reply_at, 0)) DESC, c.rowid ASC

@@ -578,8 +578,10 @@ async function forwardMessage(env: Env, config: AppConfig, input: ForwardInput):
 	 */
 	const keepLocally = async (): Promise<{ id: string; note: string | null }> => {
 		if (!settings.mailboxEnabled) throw new Error("not stored: the built-in mailbox is turned off");
-		if (!loadedOnce) await loadOnce();
-		const stored = await store("INBOX", "local_mailbox", "stored in built-in mailbox", cachedStored?.raw ?? null);
+		// Too large to keep whole, it was let go with only its headers left. Otherwise there has to be a message here.
+		const raw = cachedHeaders === null ? (await loadOnce())?.raw : null;
+		if (raw === undefined) throw new Error("not stored: the message could not be read");
+		const stored = await store("INBOX", "local_mailbox", "stored in built-in mailbox", raw);
 		if (!stored) throw new Error("not stored: the built-in mailbox is turned off");
 		return { id: stored.id, note: stored.storage_kind === "headers_only" ? "stored in the built-in mailbox with its headers only: too large, or no room left" : null };
 	};

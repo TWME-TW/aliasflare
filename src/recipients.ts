@@ -100,7 +100,8 @@ export async function ensureRecipientRow(db: D1Database, rawEmail: string, descr
 /**
  * Lists every known recipient: rows in `recipients`, the default destination, any address in
  * `aliases.destination` / `alias_recipients`, and any address in `pgp_keys`.
- * Pass `includeCounts: false` when `aliasCount` is unused to skip full-table alias/domain joins.
+ * `includeCounts: false` leaves `aliasCount` at 0 and spares counting every alias. It is for showing addresses only:
+ * the list then also has those that only a deleted alias names, which nobody may be allowed to choose from.
  */
 export async function listRecipients(db: D1Database, settings: Settings, options: { includeCounts?: boolean } = {}): Promise<RecipientView[]> {
 	const includeCounts = options.includeCounts !== false;
