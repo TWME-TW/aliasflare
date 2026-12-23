@@ -9,7 +9,7 @@ import { bodyItem, parseFetchItems } from "./fetch.js";
 import { cleanProtocolText, GatewayError, type GatewayCredentials, type ImapMessageSummary, type MailGatewayClient } from "./gateway.js";
 import { type ListedMessage, MessageIdNeeded, SearchError, searchMessages } from "./search.js";
 import { matchSequenceSet } from "./sequence.js";
-import { drained, loginDeadline, MAX_LOGIN_FAILURES, MAX_PREAUTH_BYTES, PREAUTH_TIMEOUT_MS } from "./session.js";
+import { drained, loginDeadline, loginLimiter, MAX_LOGIN_FAILURES, MAX_PREAUTH_BYTES, PREAUTH_TIMEOUT_MS } from "./session.js";
 
 export { matchSequenceSet };
 
@@ -27,6 +27,8 @@ export type ImapServerOptions = {
 };
 
 const MAX_IMAP_BUFFER_BYTES = 10 * 1024 * 1024 + 64 * 1024;
+/** A command line, literals aside, is never this long. */
+const MAX_LINE_BYTES = 64 * 1024;
 const MAX_PENDING_IMAP_COMMANDS = 128;
 /** Messages the Worker lists, and changes or moves, at a time (see its routes), and the most one folder shows. */
 const LIST_PAGE = 1000;
@@ -175,6 +177,7 @@ export function attachImapSession(socket: Duplex, opts: ImapServerOptions, initi
 	const idlePollMs = Math.max(15_000, opts.idlePollMs ?? 60_000);
 	if (socket instanceof net.Socket) socket.setTimeout(PREAUTH_TIMEOUT_MS, () => socket.destroy());
 	loginDeadline(socket, () => !!creds);
+	const address = socket instanceof net.Socket ? socket.remoteAddress : undefined;
 
 	const flushChunks = () => {
 		if (!pendingChunks.length) return;
@@ -285,20 +288,25 @@ export function attachImapSession(socket: Duplex, opts: ImapServerOptions, initi
 		await refreshSelected(stillIdle);
 	};
 
-	/** A message, or at least its headers. Waits while the Worker says there were too many requests. */
-	const readRaw = async (as: GatewayCredentials, id: string, headersOnly: boolean, inPieces: boolean): Promise<Buffer> => {
-		if (openMessage?.id === id) return openMessage.raw;
-		openMessage = null;
+	/** Asks again while the Worker says there were too many requests. */
+	const patiently = async <T>(ask: () => Promise<T>): Promise<T> => {
 		for (let tries = 1; ; tries += 1) {
 			try {
-				const raw = await opts.gateway.imapRaw(as, id, headersOnly);
-				if (inPieces && !headersOnly) openMessage = { id, raw };
-				return raw;
+				return await ask();
 			} catch (error) {
 				if (!(error instanceof GatewayError) || error.status !== 429 || tries >= RATE_LIMIT_TRIES || activeSocket.destroyed) throw error;
 				await new Promise((resolve) => setTimeout(resolve, RATE_LIMIT_WAIT_MS));
 			}
 		}
+	};
+
+	/** A message, or at least its headers. */
+	const readRaw = async (as: GatewayCredentials, id: string, headersOnly: boolean, inPieces: boolean): Promise<Buffer> => {
+		if (openMessage?.id === id) return openMessage.raw;
+		openMessage = null;
+		const raw = await patiently(() => opts.gateway.imapRaw(as, id, headersOnly));
+		if (inPieces && !headersOnly) openMessage = { id, raw };
+		return raw;
 	};
 
 	/**
@@ -445,7 +453,7 @@ export function attachImapSession(socket: Duplex, opts: ImapServerOptions, initi
 					write(`* ${cmd} (\\Noselect) "/" ""\r\n${tag} OK ${cmd} completed\r\n`);
 					return;
 				}
-				const folders = await opts.gateway.imapFolders(creds);
+				const folders = await opts.gateway.imapFolderNames(creds);
 				for (const f of folders) {
 					if (pattern !== "*" && pattern !== "%" && f.name.toLowerCase() !== pattern.toLowerCase()) continue;
 					const attrs = ["\\HasNoChildren"];
@@ -609,6 +617,7 @@ export function attachImapSession(socket: Duplex, opts: ImapServerOptions, initi
 				const headersOnly = items.bodies.every((item) => item.part !== "all" && item.part !== "text");
 				const partial = items.bodies.some((item) => item.partial);
 
+				const as = creds;
 				for (const msg of matchSequenceSet(setStr, cachedMessages, isUid)) {
 					// Nobody is left to read the rest, and each message is a request to the Worker.
 					if (closing || activeSocket.destroyed) return;
@@ -617,7 +626,7 @@ export function attachImapSession(socket: Duplex, opts: ImapServerOptions, initi
 					const raw = items.bodies.length ? await readRaw(creds, msg.id, headersOnly, partial) : null;
 					if (closing) return;
 					if (raw && !readOnly && items.bodies.some((item) => item.marksSeen) && !msg.flags.includes("\\Seen")) {
-						msg.flags = await opts.gateway.imapFlags(creds, msg.id, { add: ["\\Seen"] });
+						msg.flags = await patiently(() => opts.gateway.imapFlags(as, msg.id, { add: ["\\Seen"] }));
 						if (!items.flags) parts.push(`FLAGS (${formatFlags(msg.flags)})`);
 					}
 					if (items.flags) parts.push(`FLAGS (${formatFlags(msg.flags)})`);
@@ -715,13 +724,16 @@ export function attachImapSession(socket: Duplex, opts: ImapServerOptions, initi
 
 	const verifyAndLogin = async (tag: string, username: string, password: string) => {
 		const candidate = { username, password };
-		const status = await opts.gateway.status(candidate).catch((error) => {
-			if (!(error instanceof GatewayError) || error.status !== 401) throw error;
-			return null;
-		});
-		if (!status) {
+		const status = loginLimiter.blocked(address)
+			? 429
+			: await opts.gateway.status(candidate).catch((error) => {
+					if (!(error instanceof GatewayError) || (error.status !== 401 && error.status !== 429)) throw error;
+					return error.status;
+				});
+		if (typeof status === "number") {
+			if (status === 401) loginLimiter.failed(address);
 			loginFailures += 1;
-			write(`${tag} NO [AUTHENTICATIONFAILED] Invalid credentials\r\n`);
+			write(`${tag} NO ${status === 401 ? "[AUTHENTICATIONFAILED] Invalid credentials" : "[UNAVAILABLE] Too many logins, try again later"}\r\n`);
 			if (loginFailures >= MAX_LOGIN_FAILURES) cutOff("Too many failed logins");
 			return;
 		}
@@ -792,6 +804,8 @@ export function attachImapSession(socket: Duplex, opts: ImapServerOptions, initi
 			}
 			const nl = buffer.indexOf(10);
 			if (nl < 0) break;
+			// One that came in while a literal was awaited is complete by now, so the check below never saw it.
+			if (nl > MAX_LINE_BYTES) return cutOff("Line too long");
 			if (pendingCommands >= MAX_PENDING_IMAP_COMMANDS) return cutOff("Too many queued commands");
 			const line = buffer.subarray(0, nl).toString("utf8").replace(/\r$/, "");
 			buffer = buffer.subarray(nl + 1);
@@ -843,7 +857,7 @@ export function attachImapSession(socket: Duplex, opts: ImapServerOptions, initi
 			if (literalAhead) break;
 		}
 		// A command line (literals aside, which are counted above) is never this long.
-		if (!pendingAppend && !awaitingLiteral && buffer.length > 64 * 1024) cutOff("Line too long");
+		if (!pendingAppend && !awaitingLiteral && buffer.length > MAX_LINE_BYTES) cutOff("Line too long");
 	};
 
 	const bindSocketEvents = (sock: Duplex) => {

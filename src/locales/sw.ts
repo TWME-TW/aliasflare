@@ -349,6 +349,8 @@ const dictionary: Dictionary = {
 	"hist.sourceId": "ID kwenye chanzo",
 	"set.appSettings": "Ruhusu programu zibadilishe mipangilio",
 	"set.appSettingsHelp": "Programu za SimpleLogin na addy.io zinaweza kubadilisha kinachoonyeshwa kwenye skrini zao za mipangilio: muundo wa lakabu, kikoa chaguomsingi cha lakabu, muundo wa anwani ya mtumaji, anwani chaguomsingi ya kutuma, orodha ya waliozuiwa na sheria. Mipangilio ya muunganisho, API na funguo inaweza kubadilishwa hapa tu.",
+	"set.appSensitive": "Ruhusu programu zitume barua kwenye sehemu mpya",
+	"set.appSensitiveHelp": "Programu zinaweza pia kuongeza anwani za kusambaza, kuongeza kanuni zinazoita webhook mpya, kuongeza au kubadilisha funguo za usimbaji fiche, na kuzima usimbaji fiche. Hapa mabadiliko haya yanahitaji passkey yako; programu inahitaji ufunguo wake tu, kwa hiyo yeyote atakayeupata ufunguo anaweza kufanya barua zako zitumwe kwake. Acha hii ikiwa imezimwa isipokuwa unasimamia mambo haya kwenye programu.",
 	"set.uiLanguage": "Lugha ya dashibodi",
 	"set.uiLanguageHelp": "Huhifadhiwa kwenye kivinjari hiki. Hadi uchague, dashibodi hufuata lugha ya kivinjari chako.",
 	"dash.search": "Tafuta lakabu",

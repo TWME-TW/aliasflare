@@ -349,6 +349,8 @@ const dictionary: Dictionary = {
 	"hist.sourceId": "ID na origem",
 	"set.appSettings": "Permitir que os apps alterem configurações",
 	"set.appSettingsHelp": "Os apps do SimpleLogin e do addy.io podem alterar o que as telas de configurações deles mostram: o formato do alias, o domínio de alias padrão, o formato do endereço do remetente, o endereço de encaminhamento padrão, a lista de bloqueio e as regras. As configurações de conexão, de API e de chaves só podem ser alteradas aqui.",
+	"set.appSensitive": "Permitir que os apps enviem e-mails para novos destinos",
+	"set.appSensitiveHelp": "Os apps também podem adicionar endereços de encaminhamento, adicionar regras que chamam um novo webhook, adicionar ou substituir chaves de criptografia e desativar a criptografia. Aqui, essas mudanças pedem sua chave de acesso; um app só precisa da chave dele, então quem a obtiver pode fazer com que seus e-mails sejam enviados para si. Deixe desativado, a menos que você gerencie isso em um app.",
 	"set.uiLanguage": "Idioma do painel",
 	"set.uiLanguageHelp": "Salvo neste navegador. Até você escolher um, o painel segue o idioma do seu navegador.",
 	"dash.search": "Pesquisar aliases",

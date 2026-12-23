@@ -334,6 +334,8 @@ const dictionary: Dictionary = {
 	"hist.sourceId": "Kaynaktaki ID",
 	"set.appSettings": "Uygulamaların ayarları değiştirmesine izin ver",
 	"set.appSettingsHelp": "SimpleLogin ve addy.io uygulamaları, kendi ayar ekranlarında gösterilenleri değiştirebilir: takma ad biçimi, varsayılan takma ad alan adı, gönderen adresi biçimi, varsayılan yönlendirme adresi, engelleme listesi ve kurallar. Bağlantı, API ve anahtar ayarları yalnızca buradan değiştirilebilir.",
+	"set.appSensitive": "Uygulamaların yeni yerlere posta göndermesine izin ver",
+	"set.appSensitiveHelp": "Uygulamalar yönlendirme adresi ekleyebilir, yeni bir webhook çağıran kurallar ekleyebilir, şifreleme anahtarı ekleyebilir veya değiştirebilir ve şifrelemeyi kapatabilir. Burada bu değişiklikler geçiş anahtarınızı ister; bir uygulamaya ise yalnızca kendi anahtarı yeter, bu yüzden anahtarı ele geçiren biri postanızı kendisine göndertebilir. Bunları bir uygulamada yönetmiyorsanız kapalı bırakın.",
 	"set.uiLanguage": "Panel dili",
 	"set.uiLanguageHelp": "Bu tarayıcıda saklanır. Siz bir dil seçene kadar panel, tarayıcınızın dilini kullanır.",
 	"dash.search": "Takma adlarda ara",

@@ -352,6 +352,8 @@ export const en = {
 	"hist.sourceId": "ID at the source",
 	"set.appSettings": "Let apps change settings",
 	"set.appSettingsHelp": "SimpleLogin and addy.io apps may change what their settings screens show: the alias format, the default alias domain, the sender address format, the default forwarding address, the blocklist and rules. Connection, API and key settings can only be changed here.",
+	"set.appSensitive": "Let apps send mail to new places",
+	"set.appSensitiveHelp": "Apps may also add forwarding addresses, add rules that call a new webhook, add or replace encryption keys, and turn encryption off. Here these changes ask for your passkey; an app needs only its key, so anyone who gets hold of the key could have your mail sent to them. Leave this off unless you manage these things in an app.",
 	"set.uiLanguage": "Dashboard language",
 	"set.uiLanguageHelp": "Saved in this browser. Until you choose one, the dashboard follows your browser's language.",
 	"dash.search": "Search aliases",

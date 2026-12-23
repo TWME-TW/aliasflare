@@ -101,6 +101,8 @@ const STALE_PROCESSING_SECONDS = 120;
 const MAX_REFERENCES = 10;
 /** A message that failed this many times is given up on, so Mailflare stops retrying it. */
 const MAX_ATTEMPTS = 5;
+/** The outcome's status then. Mail delivered directly is refused, so its sender learns that it did not arrive. */
+export const GAVE_UP = 410;
 /** Forwards go out with Cloudflare Email Sending, which takes at most 32 attachments. */
 const MAX_ATTACHMENTS = 32;
 const MAX_UNSUBSCRIBE_LENGTH = 4096;
@@ -127,7 +129,7 @@ async function claim(
 	db: D1Database,
 	messageId: string,
 	aliasAddress: string,
-): Promise<{ id: string; alias: AliasRow | null; recipients: AttachedRecipient[] } | ForwardOutcome> {
+): Promise<{ id: string; alias: AliasRow | null; recipients: AttachedRecipient[]; /** The copy an earlier attempt kept. */ copyId?: string | null } | ForwardOutcome> {
 	const timestamp = now();
 	const id = newId("fw");
 	const [inserted, current, attached] = await db.batch([
@@ -145,7 +147,7 @@ async function claim(
 	if (!existing) return { status: 409, result: "busy" };
 	if (existing.status === "sent" || existing.status === "skipped") return { status: 200, result: `duplicate (${existing.status})` };
 	if ((existing.status === "failed" || (existing.status === "processing" && existing.updated_at < timestamp - STALE_PROCESSING_SECONDS)) && (existing.attempts ?? 0) >= MAX_ATTEMPTS) {
-		return { status: 200, result: `gave up after ${MAX_ATTEMPTS} attempts` };
+		return { status: GAVE_UP, result: `gave up after ${MAX_ATTEMPTS} attempts` };
 	}
 	const reclaimed = await db
 		.prepare(
@@ -153,7 +155,7 @@ async function claim(
 		)
 		.bind(timestamp, existing.id, timestamp - STALE_PROCESSING_SECONDS)
 		.run();
-	if (reclaimed.meta.changes > 0) return { id: existing.id, alias, recipients };
+	if (reclaimed.meta.changes > 0) return { id: existing.id, alias, recipients, copyId: existing.mailbox_message_id };
 	// Another delivery is working on it; Mailflare retries later and finds it sent.
 	return { status: 409, result: "in progress" };
 }
@@ -305,7 +307,7 @@ export async function handleInbound(env: Env, config: AppConfig, event: InboundE
 	});
 	// Mailflare has already accepted the message; there is nothing to refuse, and nothing to retry.
 	if (outcome.status === 404) return { status: 200, result: "skipped: no such alias" };
-	return outcome.status === 413 ? { status: 200, result: outcome.result } : outcome;
+	return outcome.status === 413 || outcome.status === GAVE_UP ? { status: 200, result: outcome.result } : outcome;
 }
 
 /** Reads a message stream up to MAX_MESSAGE_BYTES. */
@@ -565,6 +567,8 @@ async function forwardMessage(env: Env, config: AppConfig, input: ForwardInput):
 		if (!stored) throw new Error("not stored: the built-in mailbox is turned off");
 		return { id: stored.id, note: stored.storage_kind === "headers_only" ? "stored in the built-in mailbox with its headers only: too large, or no room left" : null };
 	};
+	/** Whether the message itself, not just its headers, was kept by archive(). */
+	let archivedWhole = false;
 	const archive = async (
 		folder: MailboxFolder,
 		reason: string,
@@ -574,6 +578,11 @@ async function forwardMessage(env: Env, config: AppConfig, input: ForwardInput):
 	): Promise<string | null> => {
 		if (!settings.mailboxEnabled) return null;
 		try {
+			// The sending server tries a failed message again, and one copy of it is enough.
+			if (folder === "Failed" && claimed.copyId) {
+				const kept = await db.prepare("SELECT id FROM mailbox_messages WHERE id = ? AND folder = 'Failed' AND storage_kind != 'headers_only'").bind(claimed.copyId).first<string>("id");
+				if (kept) return kept;
+			}
 			let rawData: ArrayBuffer | Uint8Array | null = overrideRaw ?? cachedStored?.raw ?? null;
 			if (!rawData && !loadedOnce && !input.avoidExternalLoad) {
 				try {
@@ -584,6 +593,7 @@ async function forwardMessage(env: Env, config: AppConfig, input: ForwardInput):
 			}
 			const storedMsg = await store(folder, reason, reasonDetail, rawData);
 			if (storedMsg) {
+				archivedWhole = storedMsg.storage_kind !== "headers_only";
 				if (!deferForwardLink) {
 					await db.prepare("UPDATE forwards SET mailbox_message_id = ? WHERE id = ?").bind(storedMsg.id, forwardId).run();
 				}
@@ -844,7 +854,11 @@ async function forwardMessage(env: Env, config: AppConfig, input: ForwardInput):
 		if (blocked.blocklist) return await skip(`blocklist: ${blocked.blocklist.value}`, "blocked_sender");
 		if (blocked.contact) return await skip("sender is blocked", "blocked_sender");
 		if (alias.forward_mode === "no_promotions" && isPromotional(email.headers)) return await skip("promotional mail is blocked for this alias", "promotions");
-		if (email.attachments.length > MAX_ATTACHMENTS) return await skip(`${email.attachments.length} attachments (at most ${MAX_ATTACHMENTS})`, "other");
+		if (email.attachments.length > MAX_ATTACHMENTS) {
+			const skipped = await skip(`${email.attachments.length} attachments (at most ${MAX_ATTACHMENTS})`, "other");
+			// With no copy in the built-in mailbox either, the sender has to learn that it did not arrive.
+			return archivedWhole ? skipped : { ...skipped, status: 413 };
+		}
 
 		// A display name from a message that failed DMARC is not trusted to rename a contact, but rules see it.
 		const writtenName = email.from?.name?.replace(/[\u0000-\u001f\u007f]+/g, " ").trim().slice(0, MAX_NAME_LENGTH) || null;

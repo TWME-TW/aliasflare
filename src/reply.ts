@@ -2,7 +2,7 @@ import PostalMime, { addressParser, type Email } from "postal-mime";
 import type { AppConfig } from "./config";
 import { bytesToBase64 } from "./crypto";
 import { siteOf } from "./unsubscribe";
-import { ensureAlias, ensureContact, getAlias, type ContactRow, getContactByReverseLocal, getContactsByReverseLocals, mapForwardedToOriginal, now, recordEvent } from "./db";
+import { ensureAlias, ensureContact, type AliasRow, type ContactRow, getContactByReverseLocal, getContactsByReverseLocals, mapForwardedToOriginal, now, recordEvent } from "./db";
 import {
 	cleanSubjectLine,
 	domainOf,
@@ -26,7 +26,7 @@ import { FREE_PLAN_REWRITE_BYTES, LOOP_HEADER } from "./forward";
 import { headerSection, readLimited } from "./streams";
 import { attachmentSearchText, carriesAddresses, isOpaqueSigned, MAX_NESTED_EML_PARSES, namesOwner, rewriteAttachment, rewriteContentId, scrubAttachedMessage, scrubContentId, topMediaType } from "./attachments";
 import { listKnownDestinationEmails } from "./compat/aliases";
-import { getDomainRow } from "./domain-settings";
+import { domainRowStatement, type DomainRow } from "./domain-settings";
 import { effectiveAliasDestinations, recipientPolicy } from "./recipients";
 import { ruleForwardAddresses, runRules } from "./rules";
 import { OUTBOUND_ATTACHMENT_LIMITS, sendOutbound, unsendableAttachments } from "./outbound";
@@ -394,7 +394,8 @@ export async function handleReverseAliasMail(message: ForwardableEmailMessage, e
 		message.setReject("This address does not exist");
 		return;
 	}
-	let alias = await getAlias(db, contact.alias_address);
+	const [aliasRows, domainRows] = await db.batch<Record<string, unknown>>([db.prepare("SELECT * FROM aliases WHERE address = ?").bind(contact.alias_address), domainRowStatement(db, aliasDomain)]);
+	let alias = (aliasRows!.results[0] as AliasRow | undefined) ?? null;
 	if (alias?.deleted_at || (!alias && !inlineTarget)) {
 		message.setReject("This address does not exist");
 		return;
@@ -404,7 +405,7 @@ export async function handleReverseAliasMail(message: ForwardableEmailMessage, e
 		message.setReject("This address does not exist");
 		return;
 	}
-	const domainRow = await getDomainRow(db, aliasDomain);
+	const domainRow = (domainRows!.results[0] as DomainRow | undefined) ?? null;
 	// For existing reverse aliases (which carry an unguessable token), deactivated domains fail fast.
 	// For inline sends, verify the owner + DMARC first so strangers neither learn domain status nor write events.
 	if (!inlineTarget && domainRow && domainRow.active === 0) {
