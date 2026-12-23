@@ -33,6 +33,16 @@
     form.requestSubmit();
   });
 
+  // The note at the top can be closed. It stays closed in this tab, and is back on the next visit.
+  const NOTE = "aliasflare-demo-note";
+  const closeNote = () => { document.documentElement.dataset.demoNote = "closed"; };
+  try { if (sessionStorage.getItem(NOTE)) closeNote(); } catch { /* Then it shows on every page. */ }
+  addEventListener("click", (event) => {
+    if (!(event.target instanceof Element) || !event.target.closest("[data-demo-close]")) return;
+    closeNote();
+    try { sessionStorage.setItem(NOTE, "closed"); } catch { /* Closed on this page alone. */ }
+  });
+
   addEventListener("submit", (event) => {
     const form = event.target;
     const action = form.dataset.demoAction || "";

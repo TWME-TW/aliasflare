@@ -34,6 +34,7 @@ describe("the demo site", () => {
 			expect(html).toContain("form-action 'none'");
 			expect(html).toContain('<script src="../demo.js"></script>');
 			expect(html).toContain(messages.en.note);
+			expect(html).toMatch(/<button [^>]*data-demo-close aria-label="Close"/);
 			expect([...html.matchAll(/<form\b[^>]* action="([^"]*)"/g)].every(([, action]) => action === "#"), file).toBe(true);
 			expect(html).not.toMatch(/<(?:script|img|iframe|link)[^>]* (?:src|href)="https?:/);
 		}
