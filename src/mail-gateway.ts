@@ -428,7 +428,8 @@ mailGateway.post("/imap/folders/:folder/expunge", async (c) => {
 	const { deletedIds } = await deleteMailboxMessages(c.env, c.get("config"), results);
 	const deletedSet = new Set(deletedIds);
 	const expunged = results.filter((row) => deletedSet.has(row.id)).map((row) => row.uid);
-	return c.json({ folder, expunged });
+	// The next request goes on where this one stopped: more than fit in the list, or in the requests to S3.
+	return c.json({ folder, expunged, more: results.length === 500 || expunged.length < results.length });
 });
 
 mailGateway.post("/imap/folders/:folder/append", async (c) => {

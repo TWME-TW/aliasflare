@@ -9,7 +9,7 @@ import { bodyItem, parseFetchItems } from "./fetch.js";
 import { cleanProtocolText, GatewayError, type GatewayCredentials, type ImapMessageSummary, type MailGatewayClient } from "./gateway.js";
 import { type ListedMessage, SearchError, searchMessages } from "./search.js";
 import { matchSequenceSet } from "./sequence.js";
-import { drained, MAX_LOGIN_FAILURES, PREAUTH_TIMEOUT_MS } from "./session.js";
+import { drained, MAX_LOGIN_FAILURES, MAX_PREAUTH_BYTES, PREAUTH_TIMEOUT_MS } from "./session.js";
 
 export { matchSequenceSet };
 
@@ -28,11 +28,8 @@ export type ImapServerOptions = {
 
 const MAX_IMAP_BUFFER_BYTES = 10 * 1024 * 1024 + 64 * 1024;
 const MAX_PENDING_IMAP_COMMANDS = 128;
-/** Before a login nothing a client sends is longer than a command line and its password. */
-const MAX_PREAUTH_BUFFER_BYTES = 64 * 1024;
-/** Messages the Worker lists, removes, and changes or moves at a time (see its routes), and the most one folder shows. */
+/** Messages the Worker lists, and changes or moves, at a time (see its routes), and the most one folder shows. */
 const LIST_PAGE = 1000;
-const EXPUNGE_BATCH = 500;
 const BATCH = 100;
 const MAX_LISTED_MESSAGES = 100_000;
 /** While idle, a look at the next UID shows new mail; every so often the whole folder is counted for what was removed elsewhere. */
@@ -160,6 +157,7 @@ export function attachImapSession(socket: Duplex, opts: ImapServerOptions, initi
 	let pendingBytes = 0;
 	let processing = Promise.resolve();
 	let pendingCommands = 0;
+	let queuedBytes = 0;
 	// Raised by STARTTLS: lines that arrived in the clear behind it are dropped, not run under TLS.
 	let generation = 0;
 	// Set while a line that announced a literal waits for its handler.
@@ -298,10 +296,6 @@ export function attachImapSession(socket: Duplex, opts: ImapServerOptions, initi
 		}
 	};
 
-	const expungeAll = async (as: GatewayCredentials, folder: string) => {
-		while ((await opts.gateway.imapExpunge(as, folder)).length >= EXPUNGE_BATCH);
-	};
-
 	const handleLine = async (line: string) => {
 		if (idleTag) {
 			if (line.trim().toUpperCase() === "DONE") {
@@ -349,6 +343,8 @@ export function attachImapSession(socket: Duplex, opts: ImapServerOptions, initi
 			if (cmd === "LOGOUT") {
 				stopIdle();
 				write(`* BYE aliasflare IMAP closing\r\n${tag} OK LOGOUT completed\r\n`);
+				// Nothing that was sent behind it runs.
+				closing = true;
 				activeSocket.end();
 				return;
 			}
@@ -479,7 +475,7 @@ export function attachImapSession(socket: Duplex, opts: ImapServerOptions, initi
 
 			if (cmd === "CLOSE") {
 				if (selectedFolder && !readOnly) {
-					await expungeAll(creds, selectedFolder);
+					await opts.gateway.imapExpunge(creds, selectedFolder);
 				}
 				selectedFolder = null;
 				cachedMessages = [];
@@ -496,7 +492,7 @@ export function attachImapSession(socket: Duplex, opts: ImapServerOptions, initi
 					write(`${tag} NO Folder is read-only\r\n`);
 					return;
 				}
-				await expungeAll(creds, selectedFolder);
+				await opts.gateway.imapExpunge(creds, selectedFolder);
 				await refreshSelected();
 				write(`${tag} OK EXPUNGE completed\r\n`);
 				return;
@@ -714,10 +710,10 @@ export function attachImapSession(socket: Duplex, opts: ImapServerOptions, initi
 
 	const pump = () => {
 		if (closing) return;
-		// Counted before anything else, also while a literal is awaited: unauthenticated clients must not
-		// have 10 MiB kept for them behind a pending command.
+		// Counted before anything else, also while a literal is awaited, and with the lines that wait behind a
+		// login being checked: unauthenticated clients must not have megabytes kept for them.
 		const buffered = buffer.length + pendingBytes;
-		if (buffered > (creds ? MAX_IMAP_BUFFER_BYTES : MAX_PREAUTH_BUFFER_BYTES)) return cutOff(creds ? "Buffer limit exceeded" : "Line too long");
+		if (creds ? buffered > MAX_IMAP_BUFFER_BYTES : buffered + queuedBytes > MAX_PREAUTH_BYTES) return cutOff(creds ? "Buffer limit exceeded" : "Line too long");
 		if (!awaitingLiteral) flushChunks();
 		while (buffer.length > 0 && !awaitingLiteral && !closing) {
 			if (discardBytes > 0) {
@@ -780,12 +776,14 @@ export function attachImapSession(socket: Duplex, opts: ImapServerOptions, initi
 			const literalAhead = /\{\d+\+?\}$/.test(line);
 			if (literalAhead) awaitingLiteral = true;
 			pendingCommands += 1;
+			queuedBytes += nl + 1;
 			processing = processing
 				.then(() => (gen === generation && !closing ? handleLine(line) : undefined))
 				.catch(() => undefined)
 				.then(() => drained(activeSocket))
 				.then(() => {
 					pendingCommands = Math.max(0, pendingCommands - 1);
+					queuedBytes -= nl + 1;
 					if (!literalAhead) return;
 					awaitingLiteral = false;
 					// The command did not take its literal (too large, not logged in, …), but the client has

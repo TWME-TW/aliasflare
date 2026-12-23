@@ -8,7 +8,7 @@ import tls from "node:tls";
 import type { Duplex } from "node:stream";
 import { cleanProtocolText, GatewayError, type GatewayCredentials, type MailGatewayClient } from "./gateway.js";
 import type { BridgeTlsOptions } from "./imap.js";
-import { drained, MAX_LOGIN_FAILURES, PREAUTH_TIMEOUT_MS } from "./session.js";
+import { drained, MAX_LOGIN_FAILURES, MAX_PREAUTH_BYTES, PREAUTH_TIMEOUT_MS } from "./session.js";
 
 export type SmtpServerOptions = {
 	gateway: MailGatewayClient;
@@ -59,6 +59,7 @@ export function attachSmtpSession(socket: Duplex, opts: SmtpServerOptions, initi
 	let pendingBytes = 0;
 	let processing = Promise.resolve();
 	let pendingLines = 0;
+	let queuedBytes = 0;
 	let paused = false;
 	let closing = false;
 	// Raised by STARTTLS: lines that arrived in the clear behind it are dropped, not run under TLS.
@@ -316,7 +317,8 @@ export function attachSmtpSession(socket: Duplex, opts: SmtpServerOptions, initi
 		sock.on("data", (chunk: Buffer | string) => {
 			if (closing) return;
 			const incoming = typeof chunk === "string" ? Buffer.from(chunk, "utf8") : chunk;
-			if (buffer.length + pendingBytes + incoming.length > MAX_LINE_BYTES && incoming.indexOf(0x0a) < 0) {
+			const held = buffer.length + pendingBytes + incoming.length;
+			if ((held > MAX_LINE_BYTES && incoming.indexOf(0x0a) < 0) || (!creds && held + queuedBytes > MAX_PREAUTH_BYTES)) {
 				write("500 5.5.6 Line too long\r\n");
 				closing = true;
 				clearBuffer();
@@ -340,6 +342,7 @@ export function attachSmtpSession(socket: Duplex, opts: SmtpServerOptions, initi
 				if (crlf) line = line.subarray(0, line.length - 1);
 				const gen = generation;
 				pendingLines += 1;
+				queuedBytes += nl + 1;
 				if (!paused && pendingLines >= 512 && typeof sock.pause === "function") {
 					paused = true;
 					sock.pause();
@@ -361,6 +364,7 @@ export function attachSmtpSession(socket: Duplex, opts: SmtpServerOptions, initi
 					.then(() => drained(activeSocket))
 					.then(() => {
 						pendingLines = Math.max(0, pendingLines - 1);
+						queuedBytes -= nl + 1;
 						if (paused && pendingLines < 128 && typeof sock.resume === "function") {
 							paused = false;
 							sock.resume();

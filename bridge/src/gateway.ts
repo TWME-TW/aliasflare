@@ -264,11 +264,15 @@ export class MailGatewayClient {
 		});
 	}
 
+	/** Removes every message marked as deleted. The Worker does so many at a time, few of them where each is a request to S3. */
 	async imapExpunge(creds: GatewayCredentials, folder: string): Promise<number[]> {
-		const res = await this.requestJson<{ expunged: number[] }>(creds, `/imap/folders/${encodeURIComponent(folder)}/expunge`, {
-			method: "POST",
-		});
-		return res.expunged;
+		const gone: number[] = [];
+		for (;;) {
+			const res = await this.requestJson<{ expunged: number[]; more?: boolean }>(creds, `/imap/folders/${encodeURIComponent(folder)}/expunge`, { method: "POST" });
+			gone.push(...res.expunged);
+			// A Worker from before `more` removes 500 at most.
+			if (!res.expunged.length || !(res.more ?? res.expunged.length >= 500)) return gone;
+		}
 	}
 
 	async imapAppend(creds: GatewayCredentials, folder: string, raw: Buffer, flags: string[] = []): Promise<{ id: string; uid: number }> {
@@ -299,12 +303,29 @@ export class MailGatewayClient {
 		await this.requestJson(creds, `/pop3/messages/${encodeURIComponent(id)}`, { method: "DELETE" });
 	}
 
+	/** Deletes messages, however many. The Worker takes 100 at a time and answers with those it got to. */
 	async pop3DeleteBatch(creds: GatewayCredentials, ids: string[]): Promise<void> {
-		await orOneByOne(
-			() => this.requestJson<unknown>(creds, "/pop3/messages/delete", { method: "POST", body: JSON.stringify({ ids }) }).then(() => []),
-			ids,
-			(id) => this.pop3Delete(creds, id),
-		);
+		for (let i = 0; i < ids.length; i += 100) {
+			let left = ids.slice(i, i + 100);
+			while (left.length) {
+				const some = left;
+				const done = new Set(
+					await orOneByOne(
+						() => this.requestJson<{ deleted: string[] }>(creds, "/pop3/messages/delete", { method: "POST", body: JSON.stringify({ ids: some }) }).then((res) => res.deleted),
+						some,
+						async (id) => {
+							await this.pop3Delete(creds, id).catch((error) => {
+								if (!notFound(error)) throw error;
+							});
+							return id;
+						},
+					),
+				);
+				// What is left when none was deleted is not there any more.
+				if (!done.size) break;
+				left = some.filter((id) => !done.has(id));
+			}
+		}
 	}
 
 	async smtpSend(creds: GatewayCredentials, mailFrom: string, rcptTo: string[], raw: Buffer): Promise<{ ok: boolean; messageIds: string[] }> {

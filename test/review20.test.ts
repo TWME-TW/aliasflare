@@ -333,7 +333,7 @@ describe("Audit 20: AI assistant hardening (deleteMail TOCTOU, list_mail search,
 		const forked = await forkChat(db, "chat_1", msg!.seq);
 		expect(forked?.id).toBeTruthy();
 		const forkedAction = await db.prepare("SELECT status FROM ai_actions WHERE chat_id = ?").bind(forked!.id).first<{ status: string }>();
-		expect(forkedAction?.status).toBe("expired");
+		expect(forkedAction?.status).toBe("failed");
 
 		// Empty chat resume does not call provider.
 		await db.prepare("INSERT INTO ai_chats (id, created_at, updated_at) VALUES ('chat_empty', ?, ?)").bind(ts, ts).run();

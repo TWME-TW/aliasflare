@@ -7,7 +7,7 @@ import tls from "node:tls";
 import type { Duplex } from "node:stream";
 import { cleanProtocolText, GatewayError, type GatewayCredentials, type MailGatewayClient, type Pop3MessageSummary } from "./gateway.js";
 import type { BridgeTlsOptions } from "./imap.js";
-import { drained, MAX_LOGIN_FAILURES, PREAUTH_TIMEOUT_MS } from "./session.js";
+import { drained, MAX_LOGIN_FAILURES, MAX_PREAUTH_BYTES, PREAUTH_TIMEOUT_MS } from "./session.js";
 
 export type Pop3ServerOptions = {
 	gateway: MailGatewayClient;
@@ -44,7 +44,9 @@ function dotStuff(raw: Buffer): Buffer {
 			endedWithCrlf = true;
 			continue;
 		}
-		atLineStart = false;
+		// Also after a CR on its own: to a client that ends a line there, "<CR>.<CRLF>" in someone's mail would
+		// end the message, and the rest of it would read as answers.
+		atLineStart = b === 0x0d;
 		endedWithCrlf = false;
 	}
 	if (start < raw.length) chunks.push(raw.subarray(start));
@@ -72,6 +74,7 @@ export function attachPop3Session(socket: Duplex, opts: Pop3ServerOptions, initi
 	let buffer = "";
 	let processing = Promise.resolve();
 	let pendingCommands = 0;
+	let queuedBytes = 0;
 	let closing = false;
 	// Raised by STLS: lines that arrived in the clear behind it are dropped, not run under TLS.
 	let generation = 0;
@@ -116,19 +119,13 @@ export function attachPop3Session(socket: Duplex, opts: Pop3ServerOptions, initi
 				return;
 			}
 			if (cmd === "QUIT") {
+				let removed = true;
 				if (creds && deleted.size > 0) {
 					const ids = [...deleted].map((idx) => messages[idx]?.id).filter((id): id is string => !!id);
-					if (ids.length > 1) {
-						for (let i = 0; i < ids.length; i += 100) {
-							await opts.gateway.pop3DeleteBatch(creds, ids.slice(i, i + 100)).catch(() => undefined);
-						}
-					} else {
-						for (const id of ids) {
-							await opts.gateway.pop3Delete(creds, id).catch(() => undefined);
-						}
-					}
+					removed = await opts.gateway.pop3DeleteBatch(creds, ids).then(() => true, () => false);
 				}
-				write("+OK aliasflare POP3 signing off\r\n");
+				// RFC 1939 section 6: a client that is told so asks again next time, instead of taking them for gone.
+				write(removed ? "+OK aliasflare POP3 signing off\r\n" : "-ERR some deleted messages not removed\r\n");
 				closing = true;
 				activeSocket.end();
 				return;
@@ -273,6 +270,13 @@ export function attachPop3Session(socket: Duplex, opts: Pop3ServerOptions, initi
 		sock.on("data", (chunk: Buffer | string) => {
 			if (closing) return;
 			buffer += typeof chunk === "string" ? chunk : chunk.toString("utf8");
+			if (!creds && buffer.length + queuedBytes > MAX_PREAUTH_BYTES) {
+				write("-ERR Line too long\r\n");
+				closing = true;
+				buffer = "";
+				sock.destroy();
+				return;
+			}
 			let nl: number;
 			while ((nl = buffer.indexOf("\n")) >= 0) {
 				if (pendingCommands >= 128) {
@@ -286,12 +290,14 @@ export function attachPop3Session(socket: Duplex, opts: Pop3ServerOptions, initi
 				buffer = buffer.slice(nl + 1);
 				const gen = generation;
 				pendingCommands += 1;
+				queuedBytes += nl + 1;
 				processing = processing
 					.then(() => (gen === generation && !closing ? handleLine(line) : undefined))
 					.catch(() => undefined)
 					.then(() => drained(activeSocket))
 					.then(() => {
 						pendingCommands = Math.max(0, pendingCommands - 1);
+						queuedBytes -= nl + 1;
 					});
 			}
 			// RFC 1939 commands are at most 255 octets; anything this long is not a client.

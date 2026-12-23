@@ -644,14 +644,15 @@ function addyRecipientFromView(r: RecipientView) {
 
 async function addyAlias(c: C, alias: AliasView, labels?: LabelRow[], preloadedRecipients?: Map<string, RecipientView>, preloadedAttached?: string[]) {
 	const settings = c.get("settings");
-	const [attached, resolvedLabels, loadedRecipients] = await Promise.all([
+	const [attached, resolvedLabels] = await Promise.all([
 		preloadedAttached !== undefined
 			? Promise.resolve(preloadedAttached)
 			: attachedRecipientsMap(c.env.DB, [alias.address]).then((map) => map.get(alias.address) ?? []),
 		labels !== undefined ? Promise.resolve(labels) : labelsOf(c.env.DB, [alias.address]).then((map) => map.get(alias.address) ?? []),
-		preloadedRecipients !== undefined ? Promise.resolve(preloadedRecipients) : listRecipients(c.env.DB, settings).then((list) => new Map(list.map((r) => [r.email, r]))),
 	]);
 	const targetEmails = attached.length > 0 ? attached : alias.destination ? [alias.destination.toLowerCase()] : [];
+	// The list counts every alias: it is read only for an alias that has addresses of its own.
+	const loadedRecipients = preloadedRecipients ?? new Map((targetEmails.length ? await listRecipients(c.env.DB, settings) : []).map((r) => [r.email, r]));
 	const recipients = targetEmails
 		.map((email) => loadedRecipients.get(email))
 		.filter((r): r is RecipientView => !!r)
@@ -1328,14 +1329,15 @@ api.patch("/v1/domains/:id/default-recipient", async (c) => {
 		throw new ClientError(422, "The default_recipient field must be a string or null.");
 	}
 	const recId = input.default_recipient === null || input.default_recipient === "" ? null : str(input.default_recipient, 64);
-	const recipients = await listRecipients(c.env.DB, settings);
 	let recipientEmail: string | null = null;
 	if (recId) {
-		const rec = recipients.find((r) => r.id === recId || String(r.numId) === recId);
+		const rec = await findRecipientById(c.env.DB, settings, recId);
 		if (!rec) throw new ClientError(422, "The selected default recipient is invalid.");
 		recipientEmail = rec.email;
 	}
 	const updated = await updateDomainConfig(c.env.DB, settings, c.req.param("id"), { defaultRecipient: recipientEmail });
+	// Read after the change: whose aliases these are depends on it.
+	const recipients = await listRecipients(c.env.DB, settings);
 	return c.json({ data: addyDomainFromView(updated, new Map(recipients.map((r) => [r.email, r]))) });
 });
 

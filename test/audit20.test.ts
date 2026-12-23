@@ -7,7 +7,8 @@ import { LOCAL_MAILBOX_ADDRESS, storeMailboxMessage } from "../src/mailbox";
 import { setAliasRecipients } from "../src/recipients";
 import { loadSettings, saveSettings, type Settings } from "../src/settings";
 import { testDb } from "./helpers/d1";
-import { cleanupMailbox } from "../src/mailbox";
+import { cleanupMailbox, deleteAliasMailboxMessages, deleteMailboxMessagesInFolder, listMailboxMessages } from "../src/mailbox";
+import { forkChat } from "../src/ai/agent";
 import { createApiKey } from "../src/apikeys";
 import { createRule, listRules } from "../src/rules";
 import { headerBytes } from "../src/streams";
@@ -530,5 +531,101 @@ describe("9. the assistant and PGP", () => {
 	it("runs the regular expressions the README says, and no others", () => {
 		expect(["^order-\\d+$", ".*invoice.*"].map(isSafeRegex)).toEqual([true, true]);
 		expect(["(a)\\1", "a(?=b)", "(?<!a)b"].map(isSafeRegex)).toEqual([false, false, false]);
+	});
+});
+
+describe("findings in the changes merged as #75", () => {
+	const S3 = { mailboxS3Endpoint: "https://s3.example.com", mailboxS3Bucket: "mail", mailboxS3AccessKeyId: "key", mailboxS3SecretAccessKey: "secret" };
+	const row = (id: string, uid: number, over: Record<string, unknown> = {}) => {
+		const values = { id, folder: "INBOX", uid, alias_address: "gone@a.test", subject: "Hi", storage_kind: "headers_only", storage_key: null, flags: "[]", created_at: uid, updated_at: 5, ...over };
+		return db.prepare(`INSERT INTO mailbox_messages (${Object.keys(values).join(", ")}) VALUES (${Object.keys(values).map(() => "?").join(", ")})`).bind(...Object.values(values));
+	};
+	const left = async () => (await db.prepare("SELECT id, folder, uid, updated_at FROM mailbox_messages ORDER BY uid").all<{ id: string; folder: string; uid: number; updated_at: number }>()).results;
+	const onS3 = async () => {
+		await db.batch(Object.entries({ ...S3, workersPlan: "free" }).map(([key, value]) => db.prepare("INSERT INTO config (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value").bind(key, value)));
+		const deleted: string[] = [];
+		vi.stubGlobal("fetch", async (url: string | URL | Request) => (deleted.push(String(url)), new Response(null, { status: 204 })));
+		return { deleted, config: await loadConfig(env) };
+	};
+	afterEach(() => vi.unstubAllGlobals());
+
+	it("mail of an alias deleted for good that one request cannot delete is overdue in Trash, and goes with the next cleanups", async () => {
+		const { deleted, config } = await onS3();
+		await db.batch([
+			row("old", 7, { folder: "Trash", alias_address: "shop@a.test", updated_at: 2_000_000_000 }),
+			row("mine", 8, { folder: "Trash" }),
+			db.prepare("INSERT INTO mailbox_uid_state (folder, uidvalidity, uidnext) VALUES ('Trash', 1, 9)"),
+			...Array.from({ length: 60 }, (_, i) => row(`s${i}`, i + 1, { folder: i % 2 ? "INBOX" : "Failed", storage_kind: "s3", storage_key: `k${i}` })),
+		]);
+		expect(await deleteAliasMailboxMessages(env, config, ["gone@a.test"])).toBe(26);
+		expect(deleted).toHaveLength(25);
+		const rest = (await left()).filter((item) => item.id !== "old");
+		expect(rest).toHaveLength(35);
+		expect(rest.every((item) => item.folder === "Trash" && item.updated_at === 0 && item.uid > 8)).toBe(true);
+		expect((await db.prepare("SELECT uidnext FROM mailbox_uid_state WHERE folder = 'Trash'").first<{ uidnext: number }>())!.uidnext).toBeGreaterThan(Math.max(...rest.map((item) => item.uid)));
+		// "Keep everything" is no reason to keep these.
+		await change({ mailboxRetentionDays: 0 });
+		for (let day = 0; day < 2; day += 1) await cleanupMailbox(env, config, await loadSettings(db), 2_000_000_000);
+		expect((await left()).map((item) => item.id)).toEqual(["old"]);
+		expect(deleted).toHaveLength(60);
+	});
+
+	it("a failure behind the deletion of the alias itself is not one of the request", async () => {
+		await db.batch([row("a", 1), row("b", 2, { alias_address: "shop@a.test" })]);
+		const failing = { ...env, DB: new Proxy(db, { get: (target, key) => (key === "prepare" ? (sql: string) => { if (sql.startsWith("SELECT id, storage_kind")) throw new Error("Too many subrequests"); return target.prepare(sql); } : Reflect.get(target, key).bind(target)) }) } as Env;
+		expect(await deleteAliasMailboxMessages(failing, await loadConfig(env), ["gone@a.test"])).toBe(0);
+		expect((await left()).find((item) => item.id === "a")).toMatchObject({ folder: "Trash", updated_at: 0 });
+		expect((await left()).find((item) => item.id === "b")).toMatchObject({ folder: "INBOX", updated_at: 5 });
+	});
+
+	it("expunging tells that there is more, and messages elsewhere do not wait for S3", async () => {
+		const { config } = await onS3();
+		await change({ mailboxEnabled: true, imapEnabled: true });
+		const { password } = await createMailPassword(db, { name: "Client", username: "u", allowImap: true });
+		const flags = '["\\\\Deleted"]';
+		await db.batch([...Array.from({ length: 30 }, (_, i) => row(`s${i}`, i + 1, { flags, storage_kind: "s3", storage_key: `k${i}` })), row("z", 99, { flags })]);
+		const expunge = async () => (await (await app.fetch(new Request(`${ORIGIN}/mail-api/v1/imap/folders/INBOX/expunge`, { method: "POST", headers: { Authorization: `Basic ${btoa(`u:${password}`)}` } }), env)).json()) as { expunged: number[]; more: boolean };
+		const first = await expunge();
+		expect([first.expunged.length, first.expunged.at(-1), first.more]).toEqual([26, 99, true]);
+		const second = await expunge();
+		expect([second.expunged.length, second.more]).toEqual([5, false]);
+		await db.batch([...Array.from({ length: 26 }, (_, i) => row(`t${i}`, i + 1, { storage_kind: "s3", storage_key: `t${i}` })), row("y", 99)]);
+		const ids = (await left()).map((item) => ({ id: item.id, folder: "INBOX" as const }));
+		expect((await deleteMailboxMessagesInFolder(env, config, ids)).deletedIds).toContain("y");
+		expect((await left()).map((item) => item.id)).toEqual(["t25"]);
+	});
+
+	it("a search for quoted words behind a field finds them", async () => {
+		await db.batch([row("a", 1, { subject: "The Quarterly report" }), row("b", 2, { subject: "report, quarterly" })]);
+		const find = async (search: string) => (await listMailboxMessages(db, { search, limit: 10, offset: 0 })).messages.map((item) => item.id);
+		expect(await find('subject:"quarterly report"')).toEqual(["a"]);
+		expect(await find('"quarterly report"')).toEqual(["a"]);
+		expect((await find('subject:quarterly ""')).sort()).toEqual(["a", "b"]);
+	});
+
+	it("a change that was cut short is not shown as declined in a copy of the conversation", async () => {
+		await db.prepare("INSERT INTO ai_chats (id, created_at, updated_at) VALUES ('c', 1, 1)").run();
+		const calls = ["one", "two"].map((id) => ({ id, name: "delete_mail", args: {} }));
+		const { seq } = (await db.prepare("INSERT INTO ai_messages (chat_id, content, created_at) VALUES ('c', ?, 1) RETURNING seq").bind(JSON.stringify({ role: "assistant", text: "", calls })).first<{ seq: number }>())!;
+		const action = db.prepare("INSERT INTO ai_actions (id, chat_id, message_seq, call_id, tool, input, status, created_at, expires_at) VALUES (?, 'c', ?, ?, 'delete_mail', '{}', ?, 1, 1)");
+		await db.batch([action.bind("x", seq, "one", "running"), action.bind("y", seq, "two", "pending")]);
+		const copy = (await forkChat(db, "c", seq))!;
+		const { results } = await db.prepare("SELECT call_id, status, result FROM ai_actions WHERE chat_id = ? ORDER BY call_id").bind(copy.id).all();
+		expect(results).toEqual([{ call_id: "one", status: "failed", result: "It may or may not have been done. Look it up." }, { call_id: "two", status: "expired", result: null }]);
+		// When the cards cannot be copied, no copy without them stays behind.
+		const broken = new Proxy(db, { get: (target, key) => (key === "prepare" ? (sql: string) => { if (sql.startsWith("INSERT INTO ai_actions")) throw new Error("no"); return target.prepare(sql); } : Reflect.get(target, key).bind(target)) });
+		await expect(forkChat(broken, "c", seq)).rejects.toThrow("no");
+		expect((await db.prepare("SELECT COUNT(*) AS n FROM ai_chats").first<{ n: number }>())!.n).toBe(2);
+	});
+
+	it("the addy.io API counts a new default recipient's aliases as they are after the change", async () => {
+		await change({ addyApi: true, appSettings: true, aliasDomains: ["a.test", "b.test"] });
+		const { key } = await createApiKey(db, "app", "apps");
+		const call = async (path: string, init: RequestInit = {}) => ((await (await app.fetch(new Request(`${ORIGIN}/api${path}`, { ...init, headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json", "X-Requested-With": "XMLHttpRequest" } }), env)).json()) as { data: any }).data;
+		await db.prepare("INSERT INTO aliases (address, num_id, uid, forward_mode, forward_enabled, created_at, updated_at) VALUES ('x@b.test', 2, 'u2', 'all', 1, 1, 1)").run();
+		const other = await call("/v1/recipients", { method: "POST", body: JSON.stringify({ email: "other@home.test" }) });
+		const domain = (await call("/v1/domains")).find((item: { domain: string }) => item.domain === "b.test");
+		const changed = await call(`/v1/domains/${domain.id}/default-recipient`, { method: "PATCH", body: JSON.stringify({ default_recipient: other.id }) });
+		expect(changed.default_recipient).toMatchObject({ email: "other@home.test", aliases_count: 1 });
 	});
 });

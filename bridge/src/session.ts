@@ -5,6 +5,8 @@ import type { Duplex } from "node:stream";
 export const PREAUTH_TIMEOUT_MS = 2 * 60_000;
 /** Wrong passwords on one connection before it is closed. */
 export const MAX_LOGIN_FAILURES = 5;
+/** What is held of a connection before it has logged in, the lines that wait their turn included: more than a login takes. */
+export const MAX_PREAUTH_BYTES = 64 * 1024;
 
 /**
  * Waits until the client has taken what was written to it. A client that sends commands and never reads

@@ -66,7 +66,7 @@ function mailbox(messages: ImapMessageSummary[]) {
 			return ids;
 		},
 		imapExpunge: async () => {
-			const gone = box.messages.filter((item) => item.flags.includes("\\Deleted")).slice(0, 500);
+			const gone = box.messages.filter((item) => item.flags.includes("\\Deleted"));
 			box.messages = box.messages.filter((item) => !gone.includes(item));
 			calls.push(`expunge ${gone.length}`);
 			return gone.map((item) => item.uid);
@@ -119,6 +119,26 @@ describe("before logging in", () => {
 	});
 
 	it.each([
+		["IMAP", attachImapSession, () => `a LOGIN u ${"x".repeat(1000)}`],
+		["POP3", attachPop3Session, () => `USER ${"x".repeat(1000)}`],
+		["SMTP", attachSmtpSession, () => `NOOP ${"x".repeat(1000)}`],
+	] as const)("the lines that wait behind a login being checked count too (%s)", async (name, attach, line) => {
+		let checks = 0;
+		const gateway = { status: () => ((checks += 1), new Promise(() => undefined)) } as unknown as MailGatewayClient;
+		const client = connect((socket) => attach(socket, { gateway, allowPlaintextAuth: true }));
+		client.server.on("error", () => undefined);
+		await client.say(...{ IMAP: ["a LOGIN u p"], POP3: ["USER u", "PASS p"], SMTP: [`AUTH PLAIN ${btoa("\0u\0p")}`] }[name]);
+		expect(checks).toBe(1);
+		for (let i = 0; i < 40; i += 1) await client.server.push(`${line()}\r\n`);
+		await client.say();
+		expect(client.server.destroyed).toBe(false);
+		for (let i = 0; i < 40; i += 1) if (!client.server.destroyed) client.server.push(`${line()}\r\n`);
+		await client.say();
+		expect(client.output()).toMatch(/Line too long/);
+		expect(client.server.destroyed).toBe(true);
+	});
+
+	it.each([
 		["IMAP", attachImapSession, (i: number) => [`a${i} LOGIN u wrong`]],
 		["POP3", attachPop3Session, () => ["USER u", "PASS wrong"]],
 		["SMTP", attachSmtpSession, () => [`AUTH PLAIN ${btoa("\0u\0wrong")}`]],
@@ -144,7 +164,7 @@ describe("IMAP message numbers", () => {
 		expect(out.split("\r\n").filter(Boolean)).toEqual(["* 4 EXPUNGE", "* 2 EXPUNGE", "* 4 EXISTS", "* 3 FETCH (UID 5 FLAGS (\\Seen))", "c OK NOOP completed"]);
 	});
 
-	it("after a move and an expunge, of more than one batch too", async () => {
+	it("after a move and an expunge, the last first", async () => {
 		const session = await open(five());
 		expect(await session.say("c MOVE 2,4 Trash")).toBe("* 4 EXPUNGE\r\n* 2 EXPUNGE\r\nc OK MOVE completed\r\n");
 		expect(session.calls).toEqual(["move mb_2,mb_4", "list"]);
@@ -152,7 +172,6 @@ describe("IMAP message numbers", () => {
 		expect(await session.say("d MOVE 1 INBOX")).toBe("d OK MOVE completed\r\n");
 		const many = await open(Array.from({ length: 501 }, (_, i) => message(i + 1, { flags: ["\\Deleted"] })));
 		const out = await many.say("c EXPUNGE");
-		expect(many.calls.filter((call) => call.startsWith("expunge"))).toEqual(["expunge 500", "expunge 1"]);
 		expect(out.split("\r\n").slice(0, 501)).toEqual(Array.from({ length: 501 }, (_, i) => `* ${501 - i} EXPUNGE`));
 	});
 
@@ -166,6 +185,36 @@ describe("IMAP message numbers", () => {
 		await vi.advanceTimersByTimeAsync(60_000);
 		expect(session.calls.slice(9)).toEqual(["folders", "list"]);
 		expect(session.output()).toContain("* 1 EXPUNGE");
+	});
+});
+
+describe("the end of a session", () => {
+	it("nothing sent behind LOGOUT runs", async () => {
+		const { calls, gateway } = mailbox([message(1), message(2)]);
+		const client = connect((socket) => attachImapSession(socket, { gateway, allowPlaintextAuth: true }));
+		await client.say("a LOGIN u p", "b SELECT INBOX");
+		await client.say("c LOGOUT", "d STORE 1:2 +FLAGS (\\Deleted)", "e EXPUNGE");
+		expect(client.output()).toContain("c OK LOGOUT completed");
+		expect(calls).toEqual(["list"]);
+	});
+
+	const pop3 = async (over: object, ...lines: string[]) => {
+		const gateway = { status: async () => ({ protocols: { pop3: true } }), pop3Messages: async () => [1, 2].map((id) => ({ id: `m${id}`, uidl: `m${id}`, size: 1 })), ...over } as unknown as MailGatewayClient;
+		const client = connect((socket) => attachPop3Session(socket, { gateway, allowPlaintextAuth: true }));
+		await client.say("USER u", "PASS p");
+		return client.say(...lines);
+	};
+
+	it("POP3 says when messages could not be deleted", async () => {
+		const asked: string[][] = [];
+		const pop3DeleteBatch = async (_creds: unknown, ids: string[]) => void asked.push(ids);
+		expect(await pop3({ pop3DeleteBatch }, "DELE 1", "DELE 2", "QUIT")).toMatch(/\+OK aliasflare POP3 signing off\r\n$/);
+		expect(asked).toEqual([["m1", "m2"]]);
+		expect(await pop3({ pop3DeleteBatch: async () => Promise.reject(new GatewayError(500, "no")) }, "DELE 1", "QUIT")).toMatch(/-ERR some deleted messages not removed\r\n$/);
+	});
+
+	it("a dot behind a lone CR in a message does not end it", async () => {
+		expect(await pop3({ pop3Raw: async () => Buffer.from("a\r.\r\n+OK 1 octets\r\n") }, "RETR 1")).toBe("+OK 19 octets\r\na\r..\r\n+OK 1 octets\r\n.\r\n");
 	});
 });
 
@@ -286,6 +335,26 @@ describe("the bridge's requests", () => {
 		const broken = client(() => Response.json({ error: "no" }, { status: 500 }));
 		await expect(broken.gateway.imapMoveBatch(creds, ["m1", "m3"], "Trash")).rejects.toThrow();
 		expect(broken.paths).toHaveLength(1);
+	});
+
+	it("go on until every message is expunged or deleted, however few the Worker does at a time", async () => {
+		const left = Array.from({ length: 60 }, (_, i) => `m${i}`);
+		const { paths, gateway } = client((path) => {
+			const done = left.splice(0, 25);
+			return Response.json(path.endsWith("/expunge") ? { expunged: done.map((_, i) => i + 1), more: left.length > 0 } : { deleted: done });
+		});
+		expect(await gateway.imapExpunge(creds, "Trash")).toHaveLength(60);
+		expect(paths).toHaveLength(3);
+		left.push(...Array.from({ length: 60 }, (_, i) => `m${i}`));
+		await gateway.pop3DeleteBatch(creds, [...left, "gone"]);
+		expect(left).toEqual([]);
+		// The last request asks for "gone" alone, which nobody can delete: that ends it.
+		expect(paths).toHaveLength(7);
+		// A Worker from before says nothing of more.
+		let calls = 0;
+		const old = client(() => Response.json({ expunged: Array.from({ length: (calls += 1) === 1 ? 500 : 3 }, (_, i) => i) }));
+		expect(await old.gateway.imapExpunge(creds, "Trash")).toHaveLength(503);
+		expect(old.paths).toHaveLength(2);
 	});
 
 	it("fall back to the folder list on a Worker without the light route", async () => {

@@ -218,7 +218,7 @@ Who calls which paths decides what may be challenged:
 | `/assets/…`, `/favicon.svg` | every page above | no |
 | `/manifest.webmanifest`, `/icon-*.png`, `/apple-touch-icon.png` | the browser, installing the dashboard as an app | no |
 
-The last row is served by Cloudflare from `public/` without running the Worker, so it costs no Worker requests. Your WAF rules still apply to it on a custom domain, so leave it unchallenged like the assets.
+The files of the last row come from `public/`. The Worker hands them out without reading the database, so that the host for encryption keys (`openpgpkey.…`) shows nothing but keys. Leave them unchallenged like the assets.
 
 Suggested rules (all fit the Free plan: 5 custom rules, 1 rate limiting rule):
 
@@ -305,7 +305,7 @@ A value that cannot be used stops the Worker with a clear error. A bad `AI_*` va
 Found a vulnerability? Please report it privately as described in [SECURITY.md](SECURITY.md).
 
 - **Stored mail** in the built-in mailbox is removed by the daily cleanup after the retention you set (30 days by default, 0 keeps it forever). Trash is emptied after 30 days at most, whatever the retention. Both go on while the mailbox is turned off, so download what you want to keep or set the retention to 0.
-- **Activity** (forwards and other events, with subjects) is kept for a year and then removed by a daily cleanup; deleting an alias for good removes its activity and its mail in the built-in mailbox at once.
+- **Activity** (forwards and other events, with subjects) is kept for a year and then removed by a daily cleanup; deleting an alias for good removes its activity at once, and its mail in the built-in mailbox too. What is too much mail for one request goes to Trash and is removed by the next daily cleanup.
 
 - **Dashboard.** Passkey (WebAuthn) sign-in with user verification. The first passkey needs the one-time setup code. Sessions are stored server-side, end on sign-out or when their passkey is removed, and use `__Host-` cookies; every change checks the origin, and sign-in is rate limited. Adding or removing a passkey, adding an API key, forwarding mail to an address it did not go to before, turning on a rule that calls a new webhook, sending mail through another provider, server or account, connecting the assistant to another service, sending a stored key to a new address, or moving the mailbox copies to another S3 server or bucket asks for the passkey again (a confirmation lasts five minutes), so a stolen session cookie cannot gain access that outlives the session or lock you out. **Passkeys** lists the signed-in browsers (browser, system, country, last active) and signs out any one of them, or all but the current one.
 - **Reverse aliases** accept mail only from the alias's forwarding address with Cloudflare's own `dmarc=pass`, and only on the alias's own reverse-alias domain. The message must name the reverse alias in To or Cc (or have only Bcc recipients), so an old message of yours that someone sends to it again does not go out. They contain at least 8 random characters.

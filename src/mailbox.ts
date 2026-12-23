@@ -385,7 +385,7 @@ export async function deleteMailboxMessagesInFolder(
 		const row = byId.get(item.id);
 		if (!row) continue;
 		if (row.storage_kind === "s3" && row.storage_key) {
-			if (remainingS3 <= 0) break;
+			if (remainingS3 <= 0) continue;
 			remainingS3 -= 1;
 		}
 		claimable.push(item);
@@ -411,43 +411,52 @@ export async function deleteMailboxMessagesInFolder(
 	if (s3Items.length) await deleteS3BlobsConcurrent(env, config, s3Items);
 	const r2Keys = claimed.filter((row) => row.storage_kind === "r2" && row.storage_key).map((row) => row.storage_key!);
 	if (r2Keys.length && env.MAILBOX_BUCKET) {
-		await env.MAILBOX_BUCKET.delete(r2Keys.length === 1 ? r2Keys[0]! : r2Keys).catch(() => undefined);
+		await env.MAILBOX_BUCKET.delete(r2Keys.length === 1 ? r2Keys[0]! : r2Keys).catch(() => console.warn("Left behind in R2, could not be deleted:", r2Keys.join(" ")));
 	}
 	const deletedIds = claimed.map((row) => row.id);
-	const blobDeletes: D1PreparedStatement[] = [];
-	for (let k = 0; k < deletedIds.length; k += 100) {
-		const ids = deletedIds.slice(k, k + 100);
-		blobDeletes.push(env.DB.prepare(`DELETE FROM mailbox_blobs WHERE message_id IN (${ids.map(() => "?").join(", ")})`).bind(...ids));
-	}
-	for (let i = 0; i < blobDeletes.length; i += 100) {
-		await env.DB.batch(blobDeletes.slice(i, i + 100));
-	}
+	await env.DB.prepare("DELETE FROM mailbox_blobs WHERE message_id IN (SELECT value FROM json_each(?))").bind(JSON.stringify(deletedIds)).run();
 	return { deletedIds, s3Remaining: Math.max(0, s3Budget - s3Items.length) };
 }
 
-/** Deletes all mailbox messages and blobs associated with permanently forgotten aliases. */
+/**
+ * Deletes the stored mail of aliases that were deleted for good. With them gone nothing leads back to it, so
+ * all of it first goes to Trash as long overdue: what one request cannot delete, the daily cleanup does.
+ */
 export async function deleteAliasMailboxMessages(env: Env, config: AppConfig, addresses: string[]): Promise<number> {
 	if (!addresses.length) return 0;
-	let s3Budget = config.workersPlan === "free" ? 25 : 400;
-	let deleted = 0;
-	for (let i = 0; i < addresses.length; i += 90) {
-		const chunk = addresses.slice(i, i + 90);
-		const marks = chunk.map(() => "?").join(", ");
-		// Until none is left: with the alias gone, nothing would lead back to the rest.
-		for (;;) {
-			const { results } = await env.DB.prepare(
-				`SELECT id, storage_kind, storage_key FROM mailbox_messages WHERE alias_address IN (${marks}) LIMIT 500`,
+	const db = env.DB;
+	const list = JSON.stringify(addresses);
+	await db.batch([
+		db.prepare("INSERT INTO mailbox_uid_state (folder, uidvalidity, uidnext) VALUES ('Trash', ?, 1) ON CONFLICT (folder) DO NOTHING").bind(now()),
+		db
+			.prepare(
+				`UPDATE mailbox_messages SET folder = 'Trash', updated_at = 0, uid = moved.uid
+				 FROM (SELECT m.id, s.uidnext - 1 + ROW_NUMBER() OVER (ORDER BY m.created_at, m.id) AS uid
+				       FROM mailbox_messages m JOIN mailbox_uid_state s ON s.folder = 'Trash'
+				       WHERE m.alias_address IN (SELECT value FROM json_each(?))) AS moved
+				 WHERE mailbox_messages.id = moved.id`,
 			)
-				.bind(...chunk)
+			.bind(list),
+		db.prepare("UPDATE mailbox_uid_state SET uidnext = MAX(uidnext, (SELECT COALESCE(MAX(uid), 0) + 1 FROM mailbox_messages WHERE folder = 'Trash')) WHERE folder = 'Trash'"),
+	]);
+	const BATCH = 500;
+	const free = config.workersPlan === "free";
+	let s3Budget = free ? 25 : 400;
+	let deleted = 0;
+	try {
+		for (let batch = 0; batch < (free ? 3 : 20); batch += 1) {
+			const { results } = await db
+				.prepare("SELECT id, storage_kind, storage_key FROM mailbox_messages WHERE alias_address IN (SELECT value FROM json_each(?)) LIMIT ?")
+				.bind(list, BATCH)
 				.all<{ id: string; storage_kind: string; storage_key: string | null }>();
-			if (!results.length) break;
 			const res = await deleteMailboxMessages(env, config, results, s3Budget);
 			s3Budget = res.s3Remaining;
 			deleted += res.deletedIds.length;
-			// The S3 requests of this run are used up; the retention removes what is left.
-			if (res.deletedIds.length < results.length) return deleted;
-			if (results.length < 500) break;
+			if (res.deletedIds.length < results.length || results.length < BATCH) break;
 		}
+	} catch (error) {
+		// The aliases are gone already, and the cleanup sees to the rest: not a failure of what was asked for.
+		console.warn("Stored mail of deleted aliases is left to the daily cleanup:", error instanceof Error ? error.message : error);
 	}
 	return deleted;
 }
@@ -729,7 +738,9 @@ export async function listMailboxMessages(
 	if (query.search?.trim()) {
 		const tokens = query.search.trim().slice(0, 200).match(/(?:[^\s"]+|"[^"]*")+/g) ?? [];
 		for (const rawToken of tokens.slice(0, 10)) {
-			const token = rawToken.replace(/^"|"$/g, "");
+			// Also inside a term: subject:"two words".
+			const token = rawToken.replace(/"/g, "");
+			if (!token) continue;
 			const lower = token.toLowerCase();
 			if (lower === "is:unread") {
 				where.push("flags NOT LIKE '%\"\\\\Seen\"%'");
