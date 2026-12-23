@@ -335,7 +335,7 @@ const dictionary: Dictionary = {
 	"set.appSettings": "Consenti alle app di modificare le impostazioni",
 	"set.appSettingsHelp": "Le app di SimpleLogin e addy.io possono modificare ciò che mostrano le loro schermate delle impostazioni: il formato degli alias, il dominio alias predefinito, il formato dell'indirizzo del mittente, l'indirizzo di inoltro predefinito, la lista di blocco e le regole. Le impostazioni di connessione, API e chiavi si possono modificare solo qui.",
 	"set.appSensitive": "Consenti alle app di inviare la posta a nuove destinazioni",
-	"set.appSensitiveHelp": "Le app possono anche aggiungere indirizzi di inoltro, aggiungere regole che chiamano un nuovo webhook e sostituire o disattivare la crittografia. Qui queste modifiche richiedono la tua passkey; a un’app basta la sua chiave, quindi chi se ne impossessa potrebbe farsi inviare la tua posta. Lascia disattivato, a meno che tu non gestisca queste cose in un’app.",
+	"set.appSensitiveHelp": "Le app possono anche aggiungere indirizzi di inoltro, aggiungere regole che chiamano un nuovo webhook, aggiungere o sostituire le chiavi di crittografia e disattivare la crittografia. Qui queste modifiche richiedono la tua passkey; a un’app basta la sua chiave, quindi chi se ne impossessa potrebbe farsi inviare la tua posta. Lascia disattivato, a meno che tu non gestisca queste cose in un’app.",
 	"set.uiLanguage": "Lingua della dashboard",
 	"set.uiLanguageHelp": "Salvata in questo browser. Finché non ne scegli una, la dashboard segue la lingua del tuo browser.",
 	"dash.search": "Cerca alias",

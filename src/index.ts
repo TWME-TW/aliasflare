@@ -2725,7 +2725,7 @@ app.post("/aliases/bulk", async (c) => {
 		if (ask) return ask;
 	}
 	if (action === "forget") {
-		// Its published key goes too: made again, the alias would take another one as its first, unasked.
+		// Its published key goes too, and deleting that is asked about.
 		const { results } = await db
 			.prepare("SELECT w.alias_address AS address FROM wkd_keys w JOIN aliases a ON a.address = w.alias_address WHERE a.deleted_at IS NOT NULL AND w.alias_address IN (SELECT value FROM json_each(?))")
 			.bind(JSON.stringify(ids))
@@ -2885,9 +2885,10 @@ app.post("/aliases/:address/wkd", async (c) => {
 	const form = await c.req.parseBody();
 	try {
 		const key = await readWkdKey(typeof form.key === "string" ? form.key : "", address);
-		// Another key in place of one: whoever holds it could read the mail, and the owner no longer could.
+		// Whoever holds a new key could read the mail and the owner no longer could, the first one included:
+		// senders would go on encrypting to it after a stolen session has ended.
 		const known = await wkdKeyOf(c.env.DB, address);
-		const ask = await askBeforeWeaker(c, !!known && known.fingerprint !== key.fingerprint, address);
+		const ask = await askBeforeWeaker(c, known?.fingerprint !== key.fingerprint, address);
 		if (ask) return ask;
 		await saveWkdKey(c.env.DB, address, key);
 	} catch (error) {

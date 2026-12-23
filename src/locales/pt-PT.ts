@@ -350,7 +350,7 @@ const dictionary: Dictionary = {
 	"set.appSettings": "Permitir que as aplicações alterem definições",
 	"set.appSettingsHelp": "As aplicações do SimpleLogin e do addy.io podem alterar o que os respetivos ecrãs de definições mostram: o formato do alias, o domínio de alias predefinido, o formato do endereço do remetente, o endereço de encaminhamento predefinido, a lista de bloqueio e as regras. As definições de ligação, de API e de chaves só podem ser alteradas aqui.",
 	"set.appSensitive": "Permitir que as aplicações enviem correio para novos destinos",
-	"set.appSensitiveHelp": "As aplicações também podem adicionar endereços de reencaminhamento, adicionar regras que chamam um novo webhook e substituir ou desativar a encriptação. Aqui, estas alterações pedem a sua chave de acesso; uma aplicação só precisa da chave dela, pelo que quem a obtiver pode fazer com que o seu correio lhe seja enviado. Deixe desativado, a menos que faça esta gestão numa aplicação.",
+	"set.appSensitiveHelp": "As aplicações também podem adicionar endereços de reencaminhamento, adicionar regras que chamam um novo webhook, adicionar ou substituir chaves de encriptação e desativar a encriptação. Aqui, estas alterações pedem a sua chave de acesso; uma aplicação só precisa da chave dela, pelo que quem a obtiver pode fazer com que o seu correio lhe seja enviado. Deixe desativado, a menos que faça esta gestão numa aplicação.",
 	"set.uiLanguage": "Idioma do painel",
 	"set.uiLanguageHelp": "Guardado neste navegador. Até escolher um, o painel segue o idioma do seu navegador.",
 	"dash.search": "Pesquisar aliases",

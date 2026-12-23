@@ -335,7 +335,7 @@ const dictionary: Dictionary = {
 	"set.appSettings": "Benarkan aplikasi menukar tetapan",
 	"set.appSettingsHelp": "Aplikasi SimpleLogin dan addy.io boleh menukar perkara yang dipaparkan pada skrin tetapan mereka: format alias, domain alias lalai, format alamat penghantar, alamat pemajuan lalai, senarai sekatan dan peraturan. Tetapan sambungan, API dan kunci hanya boleh ditukar di sini.",
 	"set.appSensitive": "Benarkan aplikasi menghantar e-mel ke tempat baharu",
-	"set.appSensitiveHelp": "Aplikasi juga boleh menambah alamat pemajuan, menambah peraturan yang memanggil webhook baharu, dan menggantikan atau mematikan penyulitan. Di sini perubahan ini meminta passkey anda; aplikasi hanya memerlukan kuncinya, jadi sesiapa yang memperoleh kunci itu boleh membuat e-mel anda dihantar kepadanya. Biarkan ini dimatikan melainkan anda mengurus perkara ini dalam aplikasi.",
+	"set.appSensitiveHelp": "Aplikasi juga boleh menambah alamat pemajuan, menambah peraturan yang memanggil webhook baharu, menambah atau menggantikan kunci penyulitan, dan mematikan penyulitan. Di sini perubahan ini meminta passkey anda; aplikasi hanya memerlukan kuncinya, jadi sesiapa yang memperoleh kunci itu boleh membuat e-mel anda dihantar kepadanya. Biarkan ini dimatikan melainkan anda mengurus perkara ini dalam aplikasi.",
 	"set.uiLanguage": "Bahasa papan pemuka",
 	"set.uiLanguageHelp": "Disimpan dalam pelayar ini. Selagi anda belum memilih, papan pemuka mengikut bahasa pelayar anda.",
 	"dash.search": "Cari alias",

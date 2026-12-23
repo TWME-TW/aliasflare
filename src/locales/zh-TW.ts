@@ -329,7 +329,7 @@ const dictionary: Dictionary = {
 	"set.appSettings": "允許 App 變更設定",
 	"set.appSettingsHelp": "SimpleLogin 和 addy.io 的 App 可以變更它們設定畫面上的項目：別名格式、預設別名網域、寄件者顯示格式、預設轉寄地址、封鎖名單和規則。連線、API 與金鑰的設定只能在這裡變更。",
 	"set.appSensitive": "允許 App 將郵件寄到新的地方",
-	"set.appSensitiveHelp": "App 還可以新增轉寄地址、新增會呼叫新 webhook 的規則，以及更換或關閉加密。在這裡進行這些變更需要通行金鑰，App 則只需要它的金鑰，因此任何拿到該金鑰的人都可能讓你的郵件寄給自己。除非你在 App 中管理這些項目，否則請保持關閉。",
+	"set.appSensitiveHelp": "App 還可以新增轉寄地址、新增會呼叫新 webhook 的規則、新增或更換加密金鑰，以及關閉加密。在這裡進行這些變更需要通行金鑰，App 則只需要它的金鑰，因此任何拿到該金鑰的人都可能讓你的郵件寄到他們手上。除非你在 App 中管理這些項目，否則請保持關閉。",
 	"set.uiLanguage": "管理介面語言",
 	"set.uiLanguageHelp": "儲存在這個瀏覽器。選擇之前，管理介面會跟隨瀏覽器的語言。",
 	"dash.search": "搜尋別名",

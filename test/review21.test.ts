@@ -184,8 +184,10 @@ describe("a session without a recent passkey cannot replace or delete a WKD key"
 	}
 	const fingerprint = async () => db.prepare("SELECT fingerprint FROM wkd_keys").first<string | null>("fingerprint");
 
-	it("a first key is published without asking, the same one again too", async () => {
-		expect(await wkd("/aliases/shop%40a.test/wkd", { key: mine }, false)).toBe("notice.wkdSaved");
+	it("nor publish a first one, but the same one again", async () => {
+		expect(await wkd("/aliases/shop%40a.test/wkd", { key: mine }, false)).toBe("asked");
+		expect(await fingerprint()).toBeNull();
+		expect(await wkd("/aliases/shop%40a.test/wkd", { key: mine }, true)).toBe("notice.wkdSaved");
 		expect(await wkd("/aliases/shop%40a.test/wkd", { key: mine }, false)).toBe("notice.wkdSaved");
 	});
 

@@ -116,12 +116,13 @@ export function attachSmtpSession(socket: Duplex, opts: SmtpServerOptions, initi
 			if (error instanceof GatewayError && error.status === 429) {
 				write("451 4.7.1 Too many requests, try again later\r\n");
 				countFailure();
-			} else if (error instanceof GatewayError && error.status >= 500) {
-				write("451 4.3.0 Temporary failure, try again later\r\n");
-			} else {
+			} else if (error instanceof GatewayError && error.status === 401) {
 				loginLimiter.failed(address);
 				write("535 5.7.8 Authentication credentials invalid\r\n");
 				countFailure();
+			} else {
+				// Also when the Worker could not be reached: that says nothing about the password.
+				write("451 4.3.0 Temporary failure, try again later\r\n");
 			}
 		}
 	};

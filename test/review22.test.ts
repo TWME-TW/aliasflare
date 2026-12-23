@@ -108,9 +108,17 @@ describe("an app key, unless the owner allows it", () => {
 		expect((await call(`/v1/rules/${encrypts.id}`, "DELETE")).status).toBe(204);
 	});
 
-	it("cannot replace, turn off or delete an encryption key", async () => {
+	it("cannot add, replace, turn off or delete an encryption key", async () => {
 		const id = (await call("/v1/recipients")).json.data[0].id as string;
-		expect((await call(`/v1/recipient-keys/${id}`, "PATCH", { key_data: await publicKey() })).status).toBe(200);
+		const mine = await publicKey();
+		expect((await call(`/v1/recipient-keys/${id}`, "PATCH", { key_data: mine })).status).toBe(403);
+		expect(await db.prepare("SELECT COUNT(*) AS n FROM pgp_keys").first("n")).toBe(0);
+		expect((await call(`/v1/recipient-keys/${id}`, "PATCH", { key_data: "not a key" })).status).toBe(422);
+		await change({ appSensitive: true });
+		expect((await call(`/v1/recipient-keys/${id}`, "PATCH", { key_data: mine })).status).toBe(200);
+		await change({ appSensitive: false });
+		// The same key again changes nothing.
+		expect((await call(`/v1/recipient-keys/${id}`, "PATCH", { key_data: mine })).status).toBe(200);
 		expect((await call(`/v1/recipient-keys/${id}`, "PATCH", { key_data: await publicKey() })).status).toBe(403);
 		for (const path of ["recipient-keys", "encrypted-recipients", "protected-headers-recipients", "recipients"]) expect((await call(`/v1/${path}/${id}`, "DELETE")).status, path).toBe(403);
 		expect(await db.prepare("SELECT encrypt FROM pgp_keys").first("encrypt")).toBe(1);
@@ -282,6 +290,16 @@ describe("the bridge", () => {
 		const logins = Array.from({ length: 8 }, (_, n) => `a${n} LOGIN u p`);
 		expect((await connect((socket) => attachImapSession(socket, busy)).say(...logins)).match(/UNAVAILABLE/g)).toHaveLength(5);
 		expect((await connect((socket) => attachSmtpSession(socket, busy)).say(...logins.map(() => `AUTH PLAIN ${btoa("\0u\0p")}`))).match(/^451/gm)).toHaveLength(5);
+	});
+
+	it("does not take a Worker it cannot reach for a wrong password", async () => {
+		const wrong = { gateway: gateway({ status: async () => Promise.reject(new TypeError("fetch failed")) }), allowPlaintextAuth: true };
+		const login = `AUTH PLAIN ${btoa("\0u\0p")}`;
+		for (let i = 0; i <= MAX_ADDRESS_FAILURES / 5; i += 1) {
+			const said = await connect((socket) => attachSmtpSession(socket, wrong), "198.51.100.9").say(login, login, login, login, login);
+			expect(said.match(/^\d{3}/gm)!.filter((code) => code !== "220")).toEqual(Array(5).fill("451"));
+		}
+		expect(await connect((socket) => attachSmtpSession(socket, { gateway: gateway(), allowPlaintextAuth: true }), "198.51.100.9").say(login)).toContain("235 ");
 	});
 
 	it("reads a long FETCH line in no time, and refuses one that is too long behind a literal", async () => {

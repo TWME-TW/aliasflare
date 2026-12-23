@@ -31,7 +31,7 @@ import {
 import { createLabel, deleteLabel, getLabelWithCount, LabelError, labelsOf, listLabels, setAliasLabels, updateLabel, type LabelRow } from "../labels";
 import { cleanRule, createRule, deleteRule, getRule, listRules, reorderRules, RuleError, ruleOrder, setRuleActive, updateRule, webhookUrls, type Rule, type RuleInput } from "../rules";
 import { contents, freesOthers, orderLetsOut, weakensEncryption } from "../ai/rules";
-import { PgpError } from "../pgp";
+import { PgpError, readPublicKey } from "../pgp";
 import {
 	attachedRecipientsMap,
 	createRecipient,
@@ -1181,7 +1181,7 @@ api.post("/v1/recipients", async (c) => {
 	return c.json({ data: addyRecipientFromView(created) }, 201);
 });
 
-/** Replacing or deleting a key is sensitive; adding the first one is not. */
+/** Turning encryption off or deleting a key is sensitive, where there is one. */
 async function requireNoKey(c: C, id: string): Promise<void> {
 	if (c.get("settings").appSensitive) return;
 	requireSensitive(c, !!(await findRecipientById(c.env.DB, c.get("settings"), id))?.fingerprint);
@@ -1244,7 +1244,11 @@ api.patch("/v1/recipient-keys/:id", async (c) => {
 	const input = await jsonBody(c);
 	const keyData = typeof input.key_data === "string" ? input.key_data : typeof input.key === "string" ? input.key : "";
 	if (!keyData.trim()) throw new ClientError(422, "The key_data field is required.");
-	await requireNoKey(c, c.req.param("id"));
+	// Any new key, the first one too: the owner could not read mail encrypted to someone else's.
+	if (!c.get("settings").appSensitive) {
+		const known = (await findRecipientById(c.env.DB, c.get("settings"), c.req.param("id")))?.fingerprint;
+		requireSensitive(c, known !== (await readPublicKey(keyData)).fingerprint);
+	}
 	const updated = await setRecipientKey(c.env.DB, c.get("settings"), c.req.param("id"), keyData);
 	return c.json({ data: addyRecipientFromView(updated) });
 });
