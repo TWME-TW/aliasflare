@@ -200,8 +200,9 @@ export class MailGatewayClient {
 		return (await this.requestJson<{ folders: ImapFolderInfo[] }>(creds, "/imap/folders?counts=0")).folders;
 	}
 
-	async imapFolders(creds: GatewayCredentials): Promise<ImapFolderInfo[]> {
-		const res = await this.requestJson<{ folders: ImapFolderInfo[] }>(creds, "/imap/folders");
+	/** The folders with their counts, or just the one named (a Worker from before that answers with all). */
+	async imapFolders(creds: GatewayCredentials, only?: string): Promise<ImapFolderInfo[]> {
+		const res = await this.requestJson<{ folders: ImapFolderInfo[] }>(creds, `/imap/folders${only ? `?folder=${encodeURIComponent(only)}` : ""}`);
 		return res.folders;
 	}
 
@@ -212,7 +213,7 @@ export class MailGatewayClient {
 		} catch (error) {
 			// A Worker from before this route.
 			if (!notFound(error)) throw error;
-			return (await this.imapFolders(creds)).find((info) => info.name === folder);
+			return (await this.imapFolders(creds, folder)).find((info) => info.name === folder);
 		}
 	}
 

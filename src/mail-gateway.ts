@@ -8,7 +8,7 @@
 import { Hono, type Context } from "hono";
 import PostalMime from "postal-mime";
 import type { AppEnv } from "./auth";
-import { CATCH_ALL_NOTE, ensureAlias, newId, now, SMTP_AUTO_SOURCE, type AliasRow } from "./db";
+import { AliasLimitError, CATCH_ALL_NOTE, ensureAlias, newId, now, SMTP_AUTO_SOURCE, type AliasRow } from "./db";
 import { base64ToBytes, bytesToBase64 } from "./crypto";
 import { domainRowStatement, type DomainRow } from "./domain-settings";
 import { cleanAttachment, cleanDisplayName, cleanSubjectLine, domainOf, extractEmail, normalizeEmail, parseMessageIds } from "./format";
@@ -228,8 +228,11 @@ mailGateway.get("/imap/folders", async (c) => {
 	const db = c.env.DB;
 	// A LIST needs the names only, and mail apps ask for it often: counting reads every message's row.
 	const counted = c.req.query("counts") !== "0";
-	const [stats, uidStates] = await Promise.all([counted ? folderStats(db) : null, allFolderUidStates(db)]);
-	const folders = MAILBOX_FOLDERS.map((name) => ({
+	// STATUS is about one folder, and mail apps send it for each of them.
+	const asked = c.req.query("folder");
+	const only = isMailboxFolder(asked) ? asked : undefined;
+	const [stats, uidStates] = await Promise.all([counted ? folderStats(db, only) : null, allFolderUidStates(db)]);
+	const folders = (only ? [only] : MAILBOX_FOLDERS).map((name) => ({
 		name,
 		specialUse: SPECIAL_USE[name],
 		uidvalidity: uidStates[name].uidvalidity,
@@ -736,7 +739,13 @@ mailGateway.post("/smtp/send", async (c) => {
 	if (!reserved.meta.changes) return c.json({ error: "Hourly SMTP rate limit exceeded" }, 429);
 	// Only persist a new auto-created alias once domain, MIME, rules, attachments, and quota have all passed.
 	if (!alias) {
-		alias = await ensureAlias(db, mailFrom, "", { forwardEnabled: settings.autoForwardNewAliases, autoSource: SMTP_AUTO_SOURCE });
+		try {
+			// Sending has the daily allowance as its own, so only what sending made counts.
+			alias = await ensureAlias(db, mailFrom, "", { forwardEnabled: settings.autoForwardNewAliases, autoSource: SMTP_AUTO_SOURCE, limits: { perDay: 0, perSource: settings.newAliasesPerDay } });
+		} catch (error) {
+			if (error instanceof AliasLimitError) return c.json({ error: "Daily alias creation limit exceeded" }, 429);
+			throw error;
+		}
 	}
 
 	const sentIds: string[] = [];

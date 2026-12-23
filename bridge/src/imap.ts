@@ -286,7 +286,7 @@ export function attachImapSession(socket: Duplex, opts: ImapServerOptions, initi
 		const stillIdle = () => idleRun === run && !!idleTag;
 		idleChecks += 1;
 		const thorough = idleChecks % IDLE_FULL_CHECK_EVERY === 0;
-		const state = thorough ? (await opts.gateway.imapFolders(creds)).find((f) => f.name === selectedFolder) : await opts.gateway.imapFolderState(creds, selectedFolder);
+		const state = thorough ? (await opts.gateway.imapFolders(creds, selectedFolder)).find((f) => f.name === selectedFolder) : await opts.gateway.imapFolderState(creds, selectedFolder);
 		if (!state) return;
 		if (!stillIdle() || (state.uidnext === selectedUidNext && (state.exists === undefined || state.exists === cachedMessages.length))) return;
 		await refreshSelected(stillIdle);
@@ -498,7 +498,7 @@ export function attachImapSession(socket: Duplex, opts: ImapServerOptions, initi
 				const args = tokenizeArgs(argStr);
 				const folderName = resolveFolderName(args[0] ?? "");
 				const wanted = (args[1] ?? "(MESSAGES UNSEEN UIDNEXT UIDVALIDITY)").replace(/[()]/g, "").toUpperCase().split(/\s+/);
-				const folders = await opts.gateway.imapFolders(creds);
+				const folders = await opts.gateway.imapFolders(creds, folderName);
 				const info = folders.find((f) => f.name === folderName);
 				if (!info) {
 					write(`${tag} NO Folder does not exist\r\n`);
@@ -701,10 +701,12 @@ export function attachImapSession(socket: Duplex, opts: ImapServerOptions, initi
 				const silent = action.includes(".SILENT");
 				const targets = matchSequenceSet(setStr, cachedMessages, isUid);
 				const payload = action.startsWith("+") ? { add: flags } : action.startsWith("-") ? { remove: flags } : { set: flags };
+				const as = creds;
 				for (let i = 0; i < targets.length; i += BATCH) {
 					if (closing) return;
 					const chunk = targets.slice(i, i + BATCH);
-					const saved = chunk.length > 1 ? await opts.gateway.imapFlagsBatch(creds, chunk.map((m) => m.id), payload) : { [chunk[0]!.id]: await opts.gateway.imapFlags(creds, chunk[0]!.id, payload) };
+					const ids = chunk.map((m) => m.id);
+					const saved = await patiently(async () => (ids.length > 1 ? opts.gateway.imapFlagsBatch(as, ids, payload) : { [ids[0]!]: await opts.gateway.imapFlags(as, ids[0]!, payload) }));
 					for (const msg of chunk) {
 						msg.flags = saved[msg.id] ?? msg.flags;
 						if (!silent) write(`* ${msg.seq} FETCH (UID ${msg.uid} FLAGS (${formatFlags(msg.flags)}))\r\n`);
@@ -723,10 +725,12 @@ export function attachImapSession(socket: Duplex, opts: ImapServerOptions, initi
 				const setStr = tokens[0] ?? "";
 				const dest = resolveFolderName(tokens[1] ?? "");
 				const targets = matchSequenceSet(setStr, cachedMessages, isUid);
+				const as = creds;
 				if (subCmd === "COPY") {
+					// One request each, so a long copy meets the Worker's limit. Ending there, the app would copy the first ones again.
 					for (const msg of targets) {
 						if (closing) return;
-						await opts.gateway.imapCopy(creds, msg.id, dest);
+						await patiently(() => opts.gateway.imapCopy(as, msg.id, dest));
 					}
 				} else if (dest !== selectedFolder) {
 					const moved = new Set<string>();
@@ -734,8 +738,8 @@ export function attachImapSession(socket: Duplex, opts: ImapServerOptions, initi
 						for (let i = 0; i < targets.length; i += BATCH) {
 							if (closing) return;
 							const ids = targets.slice(i, i + BATCH).map((m) => m.id);
-							if (ids.length > 1) for (const id of await opts.gateway.imapMoveBatch(creds, ids, dest)) moved.add(id);
-							else moved.add((await opts.gateway.imapMove(creds, ids[0]!, dest)).id);
+							if (ids.length > 1) for (const id of await patiently(() => opts.gateway.imapMoveBatch(as, ids, dest))) moved.add(id);
+							else moved.add((await patiently(() => opts.gateway.imapMove(as, ids[0]!, dest))).id);
 						}
 					} finally {
 						// Also when it stopped halfway: the messages before that are gone from this folder.

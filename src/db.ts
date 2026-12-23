@@ -109,6 +109,12 @@ export const CATCH_ALL_NOTE = "Created by catchall option";
 /** The auto_source of an alias made by sending from it over SMTP. */
 export const SMTP_AUTO_SOURCE = "smtp";
 
+/** How many aliases may be made in 24 hours: by mail in all, and for one auto_source. 0 is no limit. */
+export type AliasLimits = { perDay: number; perSource: number };
+
+/** The limit was reached between looking at it and making the alias. */
+export class AliasLimitError extends Error {}
+
 /**
  * Returns the alias, creating it on its first message: an address nothing here manages yet.
  * `existing` is a fresh read of the row by this same request, which says it is there already.
@@ -117,7 +123,7 @@ export async function ensureAlias(
 	db: D1Database,
 	address: string,
 	mailboxId: string,
-	defaults: { forwardEnabled: boolean; note?: string; attachedRecipientsOnly?: boolean; autoSource?: string },
+	defaults: { forwardEnabled: boolean; note?: string; attachedRecipientsOnly?: boolean; autoSource?: string; limits?: AliasLimits },
 	existing: AliasRow | null = null,
 ): Promise<AliasRow> {
 	const timestamp = now();
@@ -125,11 +131,24 @@ export async function ensureAlias(
 	// deliveries do not get the same one. Any conflict (the address, or should it ever happen
 	// the number or uid) does nothing, and the next attempt reads the row or tries again.
 	let row: AliasRow | null = existing;
+	// Counted in the INSERT itself: many messages at the same moment would each find room, and all get in.
+	const { perDay = 0, perSource = 0 } = defaults.limits ?? {};
+	const conditions: string[] = [];
+	const counted: unknown[] = [];
+	if (perDay > 0) {
+		conditions.push("(SELECT COUNT(*) FROM aliases WHERE note = ? AND created_at > ? AND auto_source IS NOT ?) < ?");
+		counted.push(CATCH_ALL_NOTE, timestamp - 86400, SMTP_AUTO_SOURCE, perDay);
+	}
+	if (perSource > 0) {
+		conditions.push("(SELECT COUNT(*) FROM aliases WHERE auto_source = ? AND created_at > ?) < ?");
+		counted.push(defaults.autoSource ?? null, timestamp - 86400, perSource);
+	}
 	for (let attempt = 0; attempt < 3 && !row; attempt += 1) {
 		await db
 			.prepare(
 				`INSERT INTO aliases (address, mailbox_id, forward_enabled, forward_mode, destination, note, attached_recipients_only, auto_source, num_id, uid, created_at, updated_at)
-				 VALUES (?, ?, ?, ?, ?, ?, ?, ?, (SELECT MAX(COALESCE(MAX(num_id), 0), COALESCE((SELECT value FROM num_id_floor WHERE tbl = 'aliases'), 0)) + 1 FROM aliases), ?, ?, ?) ON CONFLICT DO NOTHING`,
+				 SELECT ?, ?, ?, ?, ?, ?, ?, ?, (SELECT MAX(COALESCE(MAX(num_id), 0), COALESCE((SELECT value FROM num_id_floor WHERE tbl = 'aliases'), 0)) + 1 FROM aliases), ?, ?, ?
+				 WHERE ${conditions.join(" AND ") || "true"} ON CONFLICT DO NOTHING`,
 			)
 			.bind(
 				address,
@@ -143,9 +162,11 @@ export async function ensureAlias(
 				crypto.randomUUID(),
 				timestamp,
 				timestamp,
+				...counted,
 			)
 			.run();
 		row = await getAlias(db, address);
+		if (!row && conditions.length) throw new AliasLimitError("too many new aliases");
 	}
 	if (!row) throw new Error(`Alias ${address} could not be created`);
 	if (mailboxId && row.mailbox_id !== mailboxId) {
