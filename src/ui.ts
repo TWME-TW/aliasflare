@@ -402,6 +402,13 @@ html[data-navigating] body::before { content:""; position:fixed; top:0; left:0; 
 .subnav a { flex:none; display:inline-flex; align-items:center; gap:8px; min-height:38px; padding:0 16px; border-radius:999px; color:var(--muted); font-size:14px; font-weight:500; white-space:nowrap; transition:background-color .15s, color .15s; }
 .subnav a:hover { background:var(--hover); color:var(--text); text-decoration:none; }
 .subnav a[aria-current] { background:var(--nav-active); color:var(--nav-active-text); font-weight:600; }
+/* These rows scroll sideways without a scroll bar, which a finger can do and a mouse cannot: what is past the
+   edge, in a small or zoomed window, could not be reached. For a mouse the menus go on in another line. The row
+   that stays at the top keeps its height, which the sections below count on, and shows a scroll bar. */
+@media (hover: hover) and (pointer: fine) {
+	.sidebar, .subnav { flex-wrap:wrap; }
+	.jump { scrollbar-width:thin; } .jump::-webkit-scrollbar { display:block; height:6px; }
+}
 .subnav a svg.i { width:17px; height:17px; }
 .subnav-secondary { display:flex; gap:8px; flex-wrap:wrap; padding:2px 0; }
 .subnav-secondary a { display:inline-flex; align-items:center; gap:6px; min-height:34px; padding:0 14px; border-radius:999px; border:1px solid var(--line); background:var(--card); color:var(--text); font-size:13px; font-weight:500; }
