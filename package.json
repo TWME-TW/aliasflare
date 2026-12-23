@@ -12,6 +12,7 @@
 		"db:migrate:remote": "wrangler d1 migrations apply DB --remote",
 		"typecheck": "npm run cf-typegen && tsc --noEmit",
 		"test": "vitest run",
+		"demo": "node demo/build.mjs",
 		"check": "npm run typecheck && npm test",
 		"cf-typegen": "wrangler types --strict-vars false",
 		"deploy:local": "wrangler d1 migrations apply DB --remote -c wrangler.local.jsonc && wrangler deploy -c wrangler.local.jsonc"
@@ -24,6 +25,7 @@
 	},
 	"devDependencies": {
 		"@types/node": "^26.6.12",
+		"esbuild": "^0.28.2",
 		"typescript": "^7.1.2",
 		"vitest": "^5.1.2",
 		"wrangler": "^4.176.0"

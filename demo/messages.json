@@ -1,0 +1,177 @@
+{
+	"en": {
+		"note": "This is a demo with made-up data. You can look around; nothing you do here is saved or sent.",
+		"blocked": "This is only a demo, so nothing happened.",
+		"source": "Get aliasflare on GitHub"
+	},
+	"ar": {
+		"note": "هذه نسخة تجريبية ببيانات وهمية. يمكنك التصفح، ولا يُحفظ أو يُرسل أي شيء تفعله هنا.",
+		"blocked": "هذه نسخة تجريبية فقط، لذا لم يحدث شيء.",
+		"source": "احصل على aliasflare من GitHub"
+	},
+	"bn": {
+		"note": "এটি একটি ডেমো, যেখানে বানানো (নকল) ডেটা ব্যবহার করা হয়েছে। আপনি ঘুরে দেখতে পারেন; এখানে আপনার করা কিছুই সংরক্ষিত বা পাঠানো হয় না।",
+		"blocked": "এটি শুধু একটি ডেমো, তাই কিছুই ঘটেনি।",
+		"source": "GitHub-এ aliasflare পান"
+	},
+	"de": {
+		"note": "Dies ist eine Demo mit erfundenen Daten. Sie können sich umsehen; nichts, was Sie hier tun, wird gespeichert oder gesendet.",
+		"blocked": "Dies ist nur eine Demo, daher ist nichts passiert.",
+		"source": "aliasflare auf GitHub holen"
+	},
+	"es": {
+		"note": "Esta es una demo con datos ficticios. Puedes echar un vistazo; nada de lo que hagas aquí se guarda ni se envía.",
+		"blocked": "Esta es solo una demo, así que no ha pasado nada.",
+		"source": "Consigue aliasflare en GitHub"
+	},
+	"fa": {
+		"note": "این یک نسخه نمایشی با داده‌های ساختگی است. می‌توانید بگردید؛ هیچ کاری که اینجا انجام دهید ذخیره یا ارسال نمی‌شود.",
+		"blocked": "این فقط یک نسخه نمایشی است، پس هیچ اتفاقی نیفتاد.",
+		"source": "aliasflare را در GitHub دریافت کنید"
+	},
+	"fr": {
+		"note": "Ceci est une démo avec des données fictives. Vous pouvez explorer ; rien de ce que vous faites ici n'est enregistré ni envoyé.",
+		"blocked": "Ceci n'est qu'une démo, donc rien ne s'est passé.",
+		"source": "Obtenez aliasflare sur GitHub"
+	},
+	"gu": {
+		"note": "આ એક ડેમો છે જેમાં નકલી ડેટા છે. તમે જોઈ શકો છો; અહીં તમે જે કંઈ કરો તે સાચવાતું કે મોકલાતું નથી.",
+		"blocked": "આ ફક્ત એક ડેમો છે, એટલે કંઈ થયું નથી.",
+		"source": "GitHub પર aliasflare મેળવો"
+	},
+	"ha": {
+		"note": "Wannan demo ne mai bayanan bogi. Kana iya duba-duba; babu abin da kake yi a nan da ake ajiyewa ko aikawa.",
+		"blocked": "Wannan demo ne kawai, don haka babu abin da ya faru.",
+		"source": "Samu aliasflare a GitHub"
+	},
+	"hi": {
+		"note": "यह एक डेमो है जिसमें बनावटी डेटा है। आप यहाँ देख सकते हैं; यहाँ आप जो भी करेंगे, वह न सहेजा जाता है, न भेजा जाता है।",
+		"blocked": "यह सिर्फ़ एक डेमो है, इसलिए कुछ नहीं हुआ।",
+		"source": "GitHub पर aliasflare पाएँ"
+	},
+	"id": {
+		"note": "Ini adalah demo dengan data rekaan. Silakan jelajahi; apa pun yang Anda lakukan di sini tidak disimpan atau dikirim.",
+		"blocked": "Ini hanya demo, jadi tidak ada yang terjadi.",
+		"source": "Dapatkan aliasflare di GitHub"
+	},
+	"it": {
+		"note": "Questa è una demo con dati di fantasia. Puoi dare un'occhiata: nulla di ciò che fai qui viene salvato o inviato.",
+		"blocked": "Questa è solo una demo, quindi non è successo nulla.",
+		"source": "Scarica aliasflare su GitHub"
+	},
+	"ja": {
+		"note": "これはダミーデータを使ったデモです。自由に見て回れますが、ここでの操作は保存も送信もされません。",
+		"blocked": "これはデモのみのため、何も実行されていません。",
+		"source": "GitHubで aliasflare を入手"
+	},
+	"kn": {
+		"note": "ಇದು ನಕಲಿ ಡೇಟಾ ಬಳಸಿದ ಡೆಮೊ. ನೀವು ಸುತ್ತಾಡಿ ನೋಡಬಹುದು; ಇಲ್ಲಿ ನೀವು ಮಾಡುವ ಯಾವುದೂ ಉಳಿಸಲ್ಪಡುವುದಿಲ್ಲ ಅಥವಾ ಕಳುಹಿಸಲ್ಪಡುವುದಿಲ್ಲ.",
+		"blocked": "ಇದು ಕೇವಲ ಡೆಮೊ, ಆದ್ದರಿಂದ ಏನೂ ಆಗಲಿಲ್ಲ.",
+		"source": "GitHub ನಲ್ಲಿ aliasflare ಪಡೆಯಿರಿ"
+	},
+	"ko": {
+		"note": "가상의 데이터로 만든 데모입니다. 자유롭게 둘러보실 수 있지만, 여기서 하는 어떤 작업도 저장되거나 전송되지 않습니다.",
+		"blocked": "데모일 뿐이라 실제로 아무 일도 일어나지 않았습니다.",
+		"source": "GitHub에서 aliasflare 받기"
+	},
+	"ml": {
+		"note": "ഇത് സാങ്കൽപ്പിക ഡാറ്റയുള്ള ഒരു ഡെമോ ആണ്. നിങ്ങൾക്ക് ചുറ്റിനടന്ന് നോക്കാം; ഇവിടെ നിങ്ങൾ ചെയ്യുന്നതൊന്നും സേവ് ചെയ്യപ്പെടുകയോ അയയ്ക്കപ്പെടുകയോ ചെയ്യില്ല.",
+		"blocked": "ഇത് ഒരു ഡെമോ മാത്രമായതിനാൽ ഒന്നും സംഭവിച്ചില്ല.",
+		"source": "GitHub-ൽ aliasflare നേടൂ"
+	},
+	"mr": {
+		"note": "हा बनावट डेटा असलेला डेमो आहे. तुम्ही येथे फिरून पाहू शकता; येथे तुम्ही जे काही कराल ते जतन किंवा पाठवले जात नाही.",
+		"blocked": "हा फक्त एक डेमो आहे, त्यामुळे काहीही घडले नाही.",
+		"source": "GitHub वर aliasflare मिळवा"
+	},
+	"ms": {
+		"note": "Ini ialah demo dengan data olok-olok. Anda boleh melihat-lihat; apa-apa yang anda lakukan di sini tidak disimpan atau dihantar.",
+		"blocked": "Ini hanyalah demo, jadi tiada apa yang berlaku.",
+		"source": "Dapatkan aliasflare di GitHub"
+	},
+	"nl": {
+		"note": "Dit is een demo met verzonnen gegevens. Je kunt rondkijken; wat je hier doet, wordt niet opgeslagen of verstuurd.",
+		"blocked": "Dit is alleen een demo, dus er is niets gebeurd.",
+		"source": "Haal aliasflare op GitHub"
+	},
+	"pa": {
+		"note": "ਇਹ ਨਕਲੀ ਡੇਟਾ ਵਾਲਾ ਇੱਕ ਡੈਮੋ ਹੈ। ਤੁਸੀਂ ਇੱਧਰ-ਉੱਧਰ ਝਾਤੀ ਮਾਰ ਸਕਦੇ ਹੋ; ਇੱਥੇ ਤੁਸੀਂ ਜੋ ਵੀ ਕਰੋਗੇ, ਉਹ ਨਾ ਸੰਭਾਲਿਆ ਜਾਂਦਾ ਹੈ ਅਤੇ ਨਾ ਭੇਜਿਆ ਜਾਂਦਾ ਹੈ।",
+		"blocked": "ਇਹ ਸਿਰਫ਼ ਇੱਕ ਡੈਮੋ ਹੈ, ਇਸ ਲਈ ਕੁਝ ਨਹੀਂ ਹੋਇਆ।",
+		"source": "GitHub 'ਤੇ aliasflare ਲਵੋ"
+	},
+	"pl": {
+		"note": "To demo z zmyślonymi danymi. Możesz się rozejrzeć; nic, co tu zrobisz, nie zostanie zapisane ani wysłane.",
+		"blocked": "To tylko demo, więc nic się nie stało.",
+		"source": "Pobierz aliasflare z GitHub"
+	},
+	"pt-BR": {
+		"note": "Esta é uma demonstração com dados fictícios. Você pode explorar; nada do que fizer aqui é salvo ou enviado.",
+		"blocked": "Esta é apenas uma demonstração, então nada aconteceu.",
+		"source": "Baixe o aliasflare no GitHub"
+	},
+	"pt-PT": {
+		"note": "Esta é uma demonstração com dados fictícios. Pode explorar à vontade; nada do que fizer aqui é guardado ou enviado.",
+		"blocked": "Esta é apenas uma demonstração, por isso não aconteceu nada.",
+		"source": "Obtenha o aliasflare no GitHub"
+	},
+	"ru": {
+		"note": "Это демонстрация с вымышленными данными. Вы можете осмотреться; ничего из того, что вы сделаете здесь, не сохраняется и не отправляется.",
+		"blocked": "Это всего лишь демонстрация, поэтому ничего не произошло.",
+		"source": "Получите aliasflare на GitHub"
+	},
+	"si": {
+		"note": "මෙය ව්‍යාජ දත්ත සහිත demo එකකි. ඔබට වටපිට බැලිය හැක; මෙහි ඔබ කරන කිසිවක් සුරැකෙන්නේ හෝ යවන්නේ නැත.",
+		"blocked": "මෙය demo එකක් පමණක් ලෙස, කිසිවක් සිදු වුණේ නැත.",
+		"source": "GitHub හි aliasflare ලබාගන්න"
+	},
+	"sw": {
+		"note": "Hii ni onyesho lenye data bandia. Unaweza kuvinjari; chochote unachofanya hapa hakihifadhiwi wala hakitumwi.",
+		"blocked": "Hili ni onyesho tu, kwa hiyo hakuna kilichotokea.",
+		"source": "Pata aliasflare kwenye GitHub"
+	},
+	"ta": {
+		"note": "இது போலித் தரவுகளுடன் கூடிய ஒரு டெமோ. நீங்கள் சுற்றிப் பார்க்கலாம்; இங்கு நீங்கள் செய்யும் எதுவும் சேமிக்கப்படாது, அனுப்பப்படாது.",
+		"blocked": "இது வெறும் டெமோ என்பதால் எதுவும் நடக்கவில்லை.",
+		"source": "GitHub-இல் aliasflare-ஐப் பெறுங்கள்"
+	},
+	"te": {
+		"note": "ఇది నకిలీ డేటాతో కూడిన డెమో. మీరు చుట్టూ చూడవచ్చు; ఇక్కడ మీరు చేసేదేదీ సేవ్ కాదు, పంపబడదు.",
+		"blocked": "ఇది కేవలం డెమో మాత్రమే, కాబట్టి ఏమీ జరగలేదు.",
+		"source": "GitHub లో aliasflare ను పొందండి"
+	},
+	"th": {
+		"note": "นี่คือเดโมที่ใช้ข้อมูลจำลอง คุณสามารถดูรอบ ๆ ได้ แต่สิ่งที่คุณทำที่นี่จะไม่ถูกบันทึกหรือส่งออกไป",
+		"blocked": "นี่เป็นเพียงเดโม จึงไม่มีอะไรเกิดขึ้น",
+		"source": "รับ aliasflare บน GitHub"
+	},
+	"tr": {
+		"note": "Bu, uydurma verilerle hazırlanmış bir demodur. Etrafa göz atabilirsiniz; burada yaptığınız hiçbir şey kaydedilmez veya gönderilmez.",
+		"blocked": "Bu yalnızca bir demo olduğu için hiçbir şey olmadı.",
+		"source": "aliasflare'i GitHub'dan edinin"
+	},
+	"uk": {
+		"note": "Це демо з вигаданими даними. Ви можете переглянути сторінки; усе, що ви тут робите, не зберігається і не надсилається.",
+		"blocked": "Це лише демо, тож нічого не сталося.",
+		"source": "Отримайте aliasflare на GitHub"
+	},
+	"ur": {
+		"note": "یہ ایک ڈیمو ہے جس میں فرضی ڈیٹا استعمال ہوا ہے۔ آپ یہاں دیکھ سکتے ہیں؛ یہاں آپ جو بھی کریں گے وہ نہ محفوظ ہوگا اور نہ بھیجا جائے گا۔",
+		"blocked": "یہ صرف ایک ڈیمو ہے، اس لیے کچھ بھی نہیں ہوا۔",
+		"source": "GitHub پر aliasflare حاصل کریں"
+	},
+	"vi": {
+		"note": "Đây là bản demo với dữ liệu giả. Bạn có thể xem thoải mái; mọi thao tác của bạn ở đây đều không được lưu hay gửi đi.",
+		"blocked": "Đây chỉ là bản demo nên không có gì xảy ra.",
+		"source": "Lấy aliasflare trên GitHub"
+	},
+	"zh-CN": {
+		"note": "这是一个使用虚构数据的演示。你可以随意浏览；在这里的任何操作都不会被保存或发送。",
+		"blocked": "这只是演示，所以什么都没有发生。",
+		"source": "在 GitHub 上获取 aliasflare"
+	},
+	"zh-TW": {
+		"note": "這是使用虛構資料的示範。你可以隨意瀏覽；在這裡的任何操作都不會被儲存或寄出。",
+		"blocked": "這只是示範，所以什麼都沒有發生。",
+		"source": "在 GitHub 上取得 aliasflare"
+	}
+}
