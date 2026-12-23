@@ -25,6 +25,7 @@ import { DEFAULT_SETTINGS, loadSettings, saveSettings } from "../src/settings";
 import { DEFAULT_S3_OPTIONS, normalizeS3Bucket, normalizeS3Prefix, signS3Request, validS3Target } from "../src/storage";
 import { testDb } from "./helpers/d1";
 import { signIn, TEST_SECRET } from "./helpers/session";
+import { quiet } from "./helpers/quiet";
 
 const ORIGIN = "https://alias.test";
 
@@ -70,8 +71,6 @@ function createPair(): { server: Duplex; send: (text: string) => void; output: (
 		},
 	};
 }
-
-const settle = (ms = 60) => new Promise((resolve) => setTimeout(resolve, ms));
 
 describe("Audit 20: blocklist candidate chunking (no 90-parameter bypass)", () => {
 	it("matches blocked apex domains even when deep subdomains exceed 90 candidates", async () => {
@@ -522,7 +521,7 @@ describe("Audit 20: outbound resend guard & Mail Gateway / Bridge fixes", () => 
 		attachImapSession(pair.server, { gateway, allowPlaintextAuth: true });
 		pair.send("a1 LOGIN u p\r\na2 X {100000+}\r\n");
 		pair.send("x".repeat(70 * 1024));
-		await settle(30);
+		await quiet(() => pair.output().length);
 		expect(pair.output()).toContain("* BYE Line too long");
 		resolveStatus();
 	});
@@ -560,15 +559,15 @@ describe("Audit 20: outbound resend guard & Mail Gateway / Bridge fixes", () => 
 		const pair = createPair();
 		attachImapSession(pair.server, { gateway, allowPlaintextAuth: true });
 		pair.send("a1 LOGIN u afm_secret\r\n");
-		await settle(40);
+		await quiet(() => pair.output().length);
 		pair.send("a2 SELECT INBOX\r\n");
-		await settle(50);
+		await quiet(() => pair.output().length);
 		expect(pair.output()).toContain("* 1002 EXISTS");
 		expect(imapMessages).toHaveBeenCalledWith(expect.anything(), "INBOX", 0);
 		expect(imapMessages).toHaveBeenCalledWith(expect.anything(), "INBOX", 1000);
 
 		pair.send("a3 MOVE 1:2 Trash\r\n");
-		await settle(50);
+		await quiet(() => pair.output().length);
 		expect(imapMoveBatch).toHaveBeenCalledWith(expect.anything(), ["m_1", "m_2"], "Trash");
 		expect(pair.output()).toContain("* 2 EXPUNGE\r\n* 1 EXPUNGE\r\n");
 	});
@@ -582,14 +581,14 @@ describe("Audit 20: outbound resend guard & Mail Gateway / Bridge fixes", () => 
 		const popPair = createPair();
 		attachPop3Session(popPair.server, { gateway: popGateway, allowPlaintextAuth: true });
 		popPair.send("USER u\r\nPASS afm_secret\r\nRETR 1\r\n");
-		await settle(60);
+		await quiet(() => popPair.output().length);
 		expect(popPair.output()).toContain("Line1\r\n..DotLine\r\nNoEndingCrlf\r\n.\r\n");
 
 		const smtpGateway = { status: vi.fn() } as unknown as MailGatewayClient;
 		const smtpPair = createPair();
 		attachSmtpSession(smtpPair.server, { gateway: smtpGateway, allowPlaintextAuth: true });
 		smtpPair.send("AUTH LOGIN\r\n\r\n");
-		await settle(40);
+		await quiet(() => smtpPair.output().length);
 		expect(smtpPair.output()).toContain("535 5.7.8 Authentication credentials invalid");
 		expect(smtpGateway.status).not.toHaveBeenCalled();
 	});
@@ -638,7 +637,7 @@ describe("follow-up of the review", () => {
 			} as unknown as MailGatewayClient;
 			attachPop3Session(pair.server, { gateway, allowPlaintextAuth: true });
 			pair.send("USER u\r\nPASS afm_secret\r\nRETR 1\r\n");
-			await settle(30);
+			await quiet(() => pair.output().length);
 			expect(pair.output().split(" octets\r\n")[1], JSON.stringify(text)).toBe(wire);
 		}
 	});

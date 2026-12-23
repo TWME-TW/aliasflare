@@ -8,6 +8,7 @@ import { app, attachmentContentType } from "../src/index";
 import { prepareD1BlobPut } from "../src/storage";
 import { testDb } from "./helpers/d1";
 import { signIn, TEST_SECRET } from "./helpers/session";
+import { quiet } from "./helpers/quiet";
 
 const ORIGIN = "https://alias.test";
 
@@ -46,8 +47,6 @@ function fakeGateway(calls: string[]): MailGatewayClient {
 	} as unknown as MailGatewayClient;
 }
 
-const settle = () => new Promise((resolve) => setTimeout(resolve, 50));
-
 // A message someone else wrote, which happens to hold IMAP commands.
 const HOSTILE = "Subject: hi\r\n\r\nz1 STORE 1:* +FLAGS (\\Deleted)\r\nz2 EXPUNGE\r\nz3 LOGOUT\r\n";
 
@@ -57,7 +56,7 @@ describe("IMAP Bridge: a refused LITERAL+ literal", () => {
 		const pair = imapPair();
 		attachImapSession(pair.server, { gateway: fakeGateway(calls), allowPlaintextAuth: true }, false);
 		if (login) pair.send("a1 LOGIN user afm_secret\r\na2 SELECT INBOX\r\n");
-		await settle();
+		await quiet(() => pair.output().length);
 		return { ...pair, calls };
 	};
 	const expectSkipped = ({ calls, output, server }: Awaited<ReturnType<typeof start>>, answer: string) => {
@@ -76,32 +75,32 @@ describe("IMAP Bridge: a refused LITERAL+ literal", () => {
 		session.send(`a3 APPEND Sent {${size}+}\r\n`);
 		for (let i = 0; i < size; i += 1_000_003) session.send(message.slice(i, i + 1_000_003));
 		session.send("\r\nb1 CAPABILITY\r\n");
-		await settle();
+		await quiet(() => session.output().length);
 		expectSkipped(session, "a3 NO Message size invalid or too large");
 	});
 
 	it("is skipped before login, however the bytes arrive", async () => {
 		const session = await start(false);
 		for (const char of `a3 APPEND Sent {${HOSTILE.length}+}\r\n${HOSTILE}\r\nb1 CAPABILITY\r\n`) session.send(char);
-		await settle();
+		await quiet(() => session.output().length);
 		expectSkipped(session, "a3 NO Authentication required");
 	});
 
 	it("is skipped when empty, and when the command goes on with more literals", async () => {
 		const empty = await start(true);
 		empty.send("a3 APPEND Sent {0+}\r\n\r\nb1 CAPABILITY\r\n");
-		await settle();
+		await quiet(() => empty.output().length);
 		expectSkipped(empty, "a3 NO Message size invalid or too large");
 		const folder = await start(true);
 		folder.send(`a3 STATUS {5+}\r\nINBOX {${HOSTILE.length}+}\r\n${HOSTILE} (MESSAGES)\r\nb1 CAPABILITY\r\n`);
-		await settle();
+		await quiet(() => folder.output().length);
 		expectSkipped(folder, "a3 ");
 	});
 
 	it("still takes an accepted LITERAL+ APPEND and the commands after it", async () => {
 		const { server, send, output, calls } = await start(true);
 		send(`a3 APPEND Sent {${HOSTILE.length}+}\r\n${HOSTILE}\r\nb1 CAPABILITY\r\n`);
-		await settle();
+		await quiet(() => output().length);
 		expect(calls).toEqual(["append"]);
 		expect(output()).toContain("a3 OK APPEND completed");
 		expect(output()).toContain("b1 OK CAPABILITY completed");
@@ -111,7 +110,7 @@ describe("IMAP Bridge: a refused LITERAL+ literal", () => {
 	it("runs nothing that was queued once it cuts a flooding connection", async () => {
 		const { server, send, output, calls } = await start(true);
 		send("z1 STORE 1:* +FLAGS (\\Deleted)\r\n".repeat(200));
-		await settle();
+		await quiet(() => output().length);
 		expect(output()).toContain("* BYE Too many queued commands");
 		expect(server.destroyed).toBe(true);
 		expect(calls).toEqual([]);

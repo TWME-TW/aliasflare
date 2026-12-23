@@ -4,15 +4,13 @@ import { en } from "../src/locales/en";
 import { bannerHtml } from "../src/transform";
 
 describe("i18n", () => {
-	it("defines every key in every language, with the same placeholders", async () => {
+	it.each(LOCALE_LIST)("defines every key, with the same placeholders: %s", async (locale) => {
 		const english = en as Record<string, string>;
-		for (const locale of LOCALE_LIST) {
-			const entries = (await dictionaryFor(locale)) as Record<string, string>;
-			expect(Object.keys(entries).sort(), locale).toEqual(Object.keys(english).sort());
-			// One comparison per language: one per text (some 30,000) is slow enough to time out.
-			const placeholders = (text: string) => (text.match(/\{\w+\}/g) ?? []).sort().join();
-			expect(Object.keys(english).filter((key) => placeholders(entries[key] ?? "") !== placeholders(english[key]!)), locale).toEqual([]);
-		}
+		const entries = (await dictionaryFor(locale)) as Record<string, string>;
+		expect(Object.keys(entries).sort()).toEqual(Object.keys(english).sort());
+		// One comparison for all texts: one for each (some 900) would be slow.
+		const placeholders = (text: string) => (text.match(/\{\w+\}/g) ?? []).sort().join();
+		expect(Object.keys(english).filter((key) => placeholders(entries[key] ?? "") !== placeholders(english[key]!))).toEqual([]);
 	});
 
 	it("negotiates from Accept-Language", () => {

@@ -4,6 +4,7 @@ import { GatewayError, MailGatewayClient, type ImapMessageSummary } from "../bri
 import { attachImapSession } from "../bridge/src/imap";
 import { attachPop3Session } from "../bridge/src/pop3";
 import { attachSmtpSession } from "../bridge/src/smtp";
+import { quiet } from "./helpers/quiet";
 
 /** Regressions for the twentieth security review: the IMAP / POP3 / SMTP bridge. */
 
@@ -24,7 +25,7 @@ function connect(attach: (socket: Duplex) => void, { reads = true } = {}) {
 		},
 	});
 	attach(server);
-	const settle = () => new Promise((resolve) => setTimeout(resolve, 15));
+	const settle = () => quiet(() => out.length);
 	return {
 		server,
 		output: () => out,
@@ -324,7 +325,7 @@ describe("IMAP FETCH and STORE", () => {
 		const session = await open(Array.from({ length: 50 }, (_, i) => message(i + 1)));
 		session.server.push("c FETCH 1:* BODY.PEEK[]\r\n");
 		session.server.destroy();
-		await new Promise((resolve) => setTimeout(resolve, 20));
+		await quiet(() => session.calls.length);
 		expect(session.calls.length).toBeLessThan(3);
 	});
 
