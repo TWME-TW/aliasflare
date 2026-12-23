@@ -1153,6 +1153,8 @@ async function forwardMessage(env: Env, config: AppConfig, input: ForwardInput):
 						true,
 					)
 				: null;
+		// With every other recipient deactivated this was the only copy: failed, so the sending server tries again.
+		if (!plans.length && !archivedId) throw new Error("not stored in the built-in mailbox");
 		if (alsoStoreLocal && !archivedId) partialFailures.push("the built-in mailbox");
 		const result = firstResult ?? {};
 		if (partialFailures.length) console.error("Forwarded to some recipients only", event.messageId, partialFailures.join("; "));

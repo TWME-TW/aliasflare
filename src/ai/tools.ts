@@ -239,7 +239,7 @@ export async function runLookup(db: D1Database, settings: Settings, name: string
 		return { content: `search may have at most ${MAX_SEARCH_BYTES} bytes.`, error: true };
 	}
 	if (name === "get_overview") data = await overview(db, settings);
-	else if (name === "list_rules") data = await rulesForModel(db);
+	else if (name === "list_rules") data = await rulesForModel(db, args.page, MAX_RESULT_LENGTH - 200);
 	else if (name === "list_blocklist") data = await blockedSenders(db, args);
 	else if (name === "get_settings") data = { settings: describeSettings(translator("en"), settings) };
 	else if (name === "list_activity") {
