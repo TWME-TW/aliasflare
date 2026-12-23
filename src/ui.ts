@@ -38,6 +38,7 @@ import { MAX_CHAT_SEARCH_LENGTH, MAX_MESSAGE_LENGTH } from "./ai/agent";
 import type { Memory } from "./ai/memory";
 import { AI_EFFORTS, AI_MAX_TOKENS_RANGE, AI_PROVIDERS, AI_TIMEOUT_RANGE, DEFAULT_AI_TIMEOUT, DEFAULT_CLOUDFLARE_MODEL, DEFAULT_GATEWAY, type AiOptions } from "./ai/provider";
 import { APP_SCRIPT, OPENPGP_BROWSER, PASSKEY_SCRIPT } from "./client";
+import { DECISION_PROVIDER_NAMES, DECISION_PROVIDERS, DEFAULT_DECISION_MODELS, type DecisionOptions } from "./decisions";
 import { MAX_CATEGORIES, MAX_CATEGORY_DESCRIPTION, MAX_CATEGORY_NAME, parseTags, SPAM_ACTIONS, tagName } from "./categories";
 import { OUTBOUND_PROVIDERS, type OutboundOptions, type OutboundProvider } from "./outbound";
 import { WORKERS_PLANS, type WorkersPlan } from "./config";
@@ -2179,16 +2180,19 @@ ${swatches(t, label.colour, label.id)}
 /** Empty rows below the categories there are, to add more without a script. */
 const SPARE_CATEGORY_ROWS = 3;
 
-export function categoriesPage(t: Translate, input: { settings: Settings; hasModel: boolean; notice?: Notice }): Html {
-	const { settings, hasModel, notice } = input;
+export function categoriesPage(t: Translate, input: { settings: Settings; options: DecisionOptions; ready: boolean; hasBinding: boolean; fixed: Set<string>; notice?: Notice }): Html {
+	const { settings, options, ready, hasBinding, fixed, notice } = input;
+	const off = (key: string) => (fixed.has(key) ? "disabled" : "");
+	const fixedNote = (key: string) => (fixed.has(key) ? html`<p class="help">${t("conn.fixed")}</p>` : "");
+	const shown = (provider: boolean) => (provider ? "" : html` hidden disabled`);
 	const rows = [...settings.mailCategories, ...Array.from({ length: SPARE_CATEGORY_ROWS }, () => ({ name: "", description: "" }))].slice(0, MAX_CATEGORIES);
 	return page(
 		t("cat.title"),
 		html`<main>
 ${organizeSubnav(t, "/categories")}
 ${noticeBox(notice)}
-${hasModel ? "" : html`<p class="notice bad" role="alert">${t("cat.noModel")}</p>`}
-<form class="sections" method="post" action="/categories">
+${ready ? "" : html`<p class="notice bad" role="alert">${options.problem ?? t(options.provider === "cloudflare" && !hasBinding ? "cat.noModel" : "cat.notReady")}</p>`}
+<form class="sections" method="post" action="/categories"${options.apiKey ? html` data-reauth="decisionProvider decisionBaseUrl decisionApiKey"` : html` data-reauth="decisionProvider decisionBaseUrl"`}>
 <section>
 <h2>${t("cat.title")}</h2>
 <p class="help">${t("cat.help")}</p>
@@ -2203,6 +2207,23 @@ ${SPAM_ACTIONS.map((action) => html`<option value="${action}" ${settings.categor
 ${checkbox("categorySubject", settings.categorySubject, t("cat.subject"), t("cat.subjectHelp"))}
 </section>
 <section>
+<h2>${t("cat.model")}</h2>
+<p class="help">${t("cat.modelHelp")}</p>
+<label for="decisionProvider">${t("cat.service")}</label>
+<select id="decisionProvider" name="decisionProvider" data-default-models="${JSON.stringify(DEFAULT_DECISION_MODELS)}" ${off("decisionProvider")}>
+${DECISION_PROVIDERS.map((provider) => html`<option value="${provider}" ${options.provider === provider ? "selected" : ""}>${provider === "systemone" ? t("cat.otherService") : DECISION_PROVIDER_NAMES[provider]}</option>`)}
+</select>${fixedNote("decisionProvider")}
+<fieldset class="plain" data-decision-for="systemone"${shown(options.provider === "systemone")}><label for="decisionBaseUrl">${t("ai.baseUrl")}</label>
+<input id="decisionBaseUrl" name="decisionBaseUrl" type="url" value="${options.baseUrl}" placeholder="https://api.example.com/v1/systemone" autocapitalize="none" spellcheck="false" ${off("decisionBaseUrl")} />
+<p class="help">${t("cat.otherServiceHelp")}</p>${fixedNote("decisionBaseUrl")}</fieldset>
+<fieldset class="plain" data-decision-for="key"${shown(options.provider !== "cloudflare")}><label for="decisionApiKey">${t("ai.apiKey")} ${options.apiKey ? html`<span class="pill ok">${t("conn.isSet")}</span>` : html`<span class="pill bad">${t("conn.notSet")}</span>`}</label>
+<input id="decisionApiKey" name="decisionApiKey" type="password" autocomplete="off" placeholder="${options.apiKey ? t("conn.keepCurrent") : ""}" ${off("decisionApiKey")} />${fixedNote("decisionApiKey")}</fieldset>
+<label for="decisionModel">${t("ai.model")}</label>
+<input id="decisionModel" name="decisionModel" type="text" value="${options.defaultModel ? "" : options.model}" placeholder="${DEFAULT_DECISION_MODELS[options.provider]}" maxlength="200" autocomplete="off" autocapitalize="none" spellcheck="false" ${off("decisionModel")} />
+<p class="help">${t("cat.modelNameHelp")}</p>${fixedNote("decisionModel")}
+${errorBox(t)}
+</section>
+<section>
 <h2>${t("cat.own")}</h2>
 <p class="help">${t("cat.ownHelp", { count: String(MAX_CATEGORIES) })}</p>
 ${rows.map(
@@ -2214,8 +2235,9 @@ ${rows.map(
 <p class="mt12"><button class="primary">${t("common.save")}</button></p>
 </section>
 </form>
+${ready ? html`<section><form method="post" action="/categories/test"><p class="help m0">${t("cat.testHelp")}</p><p><button>${t("cat.test")}</button></p></form></section>` : ""}
 </main>`,
-		{ t, nav: true, current: "/categories", path: "/categories" },
+		{ t, nav: true, script: true, current: "/categories", path: "/categories" },
 	);
 }
 

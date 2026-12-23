@@ -45,4 +45,10 @@ interface Env {
 	AI_MAX_TOKENS?: string;
 	/** Seconds that one answer may take. */
 	AI_TIMEOUT?: string;
+	/** What sorts mail into categories: cloudflare, typesafe, openrouter, openai, baseten or systemone (any address with that API). */
+	DECISION_PROVIDER?: string;
+	/** For systemone: the address of its API. */
+	DECISION_BASE_URL?: string;
+	DECISION_API_KEY?: string;
+	DECISION_MODEL?: string;
 }

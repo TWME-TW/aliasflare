@@ -223,6 +223,21 @@ export const APP_SCRIPT = `(() => {
     for (const group of document.querySelectorAll("[data-ai-for]")) group.hidden = group.disabled = !group.dataset.aiFor.split(" ").includes(aiProvider.value);
   });
 
+  // The service that sorts mail: only its own fields show, with the name of its usual model.
+  const decider = document.getElementById("decisionProvider");
+  if (decider) {
+    const field = document.getElementById("decisionModel");
+    const saved = { provider: decider.value, model: field.value };
+    const usual = JSON.parse(decider.dataset.defaultModels);
+    decider.addEventListener("change", () => {
+      for (const group of document.querySelectorAll("[data-decision-for]")) {
+        group.hidden = group.disabled = group.dataset.decisionFor === "key" ? decider.value === "cloudflare" : decider.value !== group.dataset.decisionFor;
+      }
+      field.placeholder = usual[decider.value] || "";
+      if (!field.disabled) field.value = decider.value === saved.provider ? saved.model : "";
+    });
+  }
+
   // The models on offer: looked up when the field is first used, when the provider, address or key
   // changes, or with the button. Names and numbers come from outside, so they go in as text.
   const model = document.getElementById("aiModel");

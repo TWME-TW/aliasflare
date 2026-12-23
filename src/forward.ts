@@ -901,7 +901,7 @@ async function forwardMessage(env: Env, config: AppConfig, input: ForwardInput):
 		// Encrypted mail cannot be read here, and that is as it should be.
 		const unreadable = pgp === "encrypted" || (!email.html && isInlinePgpArmor(email.text ?? ""));
 		if (!tags && !unreadable) {
-			tags = await categorize(env, settings, {
+			tags = await categorize(env, config, settings, {
 				from: senderEmail,
 				fromName: writtenName,
 				subject: email.subject ?? "",
