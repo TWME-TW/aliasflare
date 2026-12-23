@@ -1,11 +1,17 @@
 /**
- * Stateless IMAP4rev1 server (RFC 3501 + UIDPLUS/MOVE/SPECIAL-USE/IDLE/STARTTLS)
+ * Stateless IMAP4rev1 server (RFC 3501 + MOVE/SPECIAL-USE/IDLE/STARTTLS)
  * backed by aliasflare's Mail Gateway API (/mail-api/v1/imap/*).
  */
 import net from "node:net";
 import tls from "node:tls";
 import type { Duplex } from "node:stream";
+import { bodyItem, parseFetchItems } from "./fetch.js";
 import { cleanProtocolText, GatewayError, type GatewayCredentials, type ImapMessageSummary, type MailGatewayClient } from "./gateway.js";
+import { type ListedMessage, SearchError, searchMessages } from "./search.js";
+import { matchSequenceSet } from "./sequence.js";
+import { drained, MAX_LOGIN_FAILURES, PREAUTH_TIMEOUT_MS } from "./session.js";
+
+export { matchSequenceSet };
 
 export type BridgeTlsOptions = {
 	cert: Buffer;
@@ -22,8 +28,16 @@ export type ImapServerOptions = {
 
 const MAX_IMAP_BUFFER_BYTES = 10 * 1024 * 1024 + 64 * 1024;
 const MAX_PENDING_IMAP_COMMANDS = 128;
-/** How long a connection may be silent before it logs in, and after (RFC 3501 5.4: at least 30 minutes; IDLE clients re-issue within 29). */
-const PREAUTH_TIMEOUT_MS = 2 * 60_000;
+/** Before a login nothing a client sends is longer than a command line and its password. */
+const MAX_PREAUTH_BUFFER_BYTES = 64 * 1024;
+/** Flags the Worker takes away at a time (see its expunge route). */
+const EXPUNGE_BATCH = 500;
+/** While idle, a look at the next UID shows new mail; every so often the whole folder is counted for what was removed elsewhere. */
+const IDLE_FULL_CHECK_EVERY = 10;
+/** The Worker allows a number of requests a minute for each password: a long FETCH waits its turn. */
+const RATE_LIMIT_WAIT_MS = 10_000;
+const RATE_LIMIT_TRIES = 7;
+/** How long a connection may be silent after it logged in (RFC 3501 5.4: at least 30 minutes; IDLE clients re-issue within 29). */
 const AUTHENTICATED_TIMEOUT_MS = 31 * 60_000;
 
 function quoteImap(value: string): string {
@@ -67,40 +81,6 @@ function buildEnvelope(msg: ImapMessageSummary): string {
 const MAX_DISCARD_LITERAL_BYTES = 100 * 1024 * 1024;
 /** RFC 3501 section 9: any printable ASCII except ( ) { % * " \ + */
 const IMAP_TAG_PATTERN = /^[^\x00-\x20\x7f-\uffff(){%*"\\+]{1,64}$/;
-const HEADER_FIELD_PATTERN = /^[A-Za-z0-9-]+$/;
-
-/** Parses an IMAP sequence set like "1,3:5,10:*" against available sequence numbers or UIDs. */
-export function matchSequenceSet<T extends { seq: number; uid: number }>(setStr: string, items: T[], isUid: boolean): T[] {
-	if (!items.length) return [];
-	const maxVal = isUid ? items[items.length - 1]!.uid : items.length;
-	const ranges = setStr.split(",").map((part) => part.trim()).filter(Boolean);
-	const intervals: [number, number][] = [];
-	for (const range of ranges) {
-		const [rawStart, rawEnd] = range.split(":");
-		const parseVal = (v: string) => (v === "*" ? maxVal : Number.parseInt(v, 10));
-		const start = parseVal(rawStart!);
-		const end = rawEnd !== undefined ? parseVal(rawEnd) : start;
-		if (!Number.isFinite(start) || !Number.isFinite(end)) continue;
-		intervals.push([Math.min(start, end), Math.max(start, end)]);
-	}
-	if (!intervals.length) return [];
-	// Merge overlapping intervals so matching is O((R + N) log R) instead of O(R * N).
-	intervals.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
-	const merged: [number, number][] = [];
-	for (const [lo, hi] of intervals) {
-		const prev = merged[merged.length - 1];
-		if (prev && lo <= prev[1] + 1) prev[1] = Math.max(prev[1], hi);
-		else merged.push([lo, hi]);
-	}
-	const out: T[] = [];
-	let idx = 0;
-	for (const item of items) {
-		const v = isUid ? item.uid : item.seq;
-		while (idx < merged.length && merged[idx]![1] < v) idx += 1;
-		if (idx < merged.length && v >= merged[idx]![0] && v <= merged[idx]![1]) out.push(item);
-	}
-	return out;
-}
 
 function tokenizeArgs(rest: string): string[] {
 	const tokens: string[] = [];
@@ -146,41 +126,6 @@ function tokenizeArgs(rest: string): string[] {
 	return tokens;
 }
 
-function splitHeadersAndBody(raw: Buffer): { headers: Buffer; body: Buffer } {
-	const crlfIdx = raw.indexOf("\r\n\r\n");
-	if (crlfIdx >= 0) {
-		return { headers: raw.subarray(0, crlfIdx + 4), body: raw.subarray(crlfIdx + 4) };
-	}
-	const lfIdx = raw.indexOf("\n\n");
-	if (lfIdx >= 0) {
-		return { headers: raw.subarray(0, lfIdx + 2), body: raw.subarray(lfIdx + 2) };
-	}
-	return { headers: raw, body: Buffer.alloc(0) };
-}
-
-function filterHeaderFields(headersBuf: Buffer, wanted: string[]): Buffer {
-	const set = new Set(wanted.map((h) => h.toLowerCase()));
-	const lines = headersBuf.toString("utf8").split(/\r?\n/);
-	const out: string[] = [];
-	let keep = false;
-	for (const line of lines) {
-		if (line === "") break;
-		if (/^[ \t]/.test(line)) {
-			if (keep) out.push(line);
-			continue;
-		}
-		const colon = line.indexOf(":");
-		if (colon > 0) {
-			const name = line.slice(0, colon).trim().toLowerCase();
-			keep = set.has(name);
-			if (keep) out.push(line);
-		} else {
-			keep = false;
-		}
-	}
-	return Buffer.from(`${out.join("\r\n")}\r\n\r\n`, "utf8");
-}
-
 function resolveFolderName(raw: string): string {
 	const clean = raw.trim();
 	if (clean.toUpperCase() === "INBOX") return "INBOX";
@@ -195,7 +140,12 @@ export function attachImapSession(socket: Duplex, opts: ImapServerOptions, initi
 	let selectedFolder: string | null = null;
 	let selectedUidNext = 0;
 	let readOnly = false;
-	let cachedMessages: (ImapMessageSummary & { seq: number })[] = [];
+	let cachedMessages: ListedMessage[] = [];
+	// The message a client reads in pieces (BODY[]<0.65536>), so that each piece is not a download of all of it.
+	let openMessage: { id: string; raw: Buffer } | null = null;
+	let idleChecks = 0;
+	let idleRun = 0;
+	let loginFailures = 0;
 	let idleTag: string | null = null;
 	let idleTimer: ReturnType<typeof setInterval> | null = null;
 	let idleInFlight = false;
@@ -247,30 +197,71 @@ export function attachImapSession(socket: Duplex, opts: ImapServerOptions, initi
 	};
 
 	const capabilities = () => {
-		const caps = ["IMAP4rev1", "UIDPLUS", "MOVE", "SPECIAL-USE", "IDLE", "LITERAL+"];
+		const caps = ["IMAP4rev1", "MOVE", "SPECIAL-USE", "IDLE", "LITERAL+"];
 		if (!isSecure && opts.tls) caps.push("STARTTLS");
 		if (isSecure || opts.allowPlaintextAuth) caps.push("AUTH=PLAIN");
 		else caps.push("LOGINDISABLED");
 		return caps.join(" ");
 	};
 
-	const refreshSelected = async () => {
-		if (!creds || !selectedFolder) return null;
-		const data = await opts.gateway.imapMessages(creds, selectedFolder);
+	/**
+	 * Reads the selected folder again and tells the client what is different. It numbers the messages by
+	 * itself from these answers: were one missing, "STORE 5 +FLAGS (\Deleted)" would hit another message.
+	 */
+	const refreshSelected = async (stillWanted: () => boolean = () => true) => {
+		const folder = selectedFolder;
+		if (!creds || !folder) return;
+		const data = await opts.gateway.imapMessages(creds, folder);
+		if (selectedFolder !== folder || !stillWanted()) return;
+		const now = new Map(data.messages.map((m) => [m.uid, m]));
+		let removed = 0;
+		for (const msg of cachedMessages) {
+			if (now.has(msg.uid)) continue;
+			write(`* ${msg.seq - removed} EXPUNGE\r\n`);
+			removed += 1;
+		}
+		const kept = cachedMessages.filter((msg) => now.has(msg.uid));
 		cachedMessages = data.messages.map((m, i) => ({ ...m, seq: i + 1 }));
 		selectedUidNext = data.uidnext;
-		return data;
+		if (cachedMessages.length > kept.length) write(`* ${cachedMessages.length} EXISTS\r\n`);
+		kept.forEach((msg, i) => {
+			const flags = formatFlags(now.get(msg.uid)!.flags);
+			if (flags !== formatFlags(msg.flags)) write(`* ${i + 1} FETCH (UID ${msg.uid} FLAGS (${flags}))\r\n`);
+		});
 	};
 
-	/** Checks lightweight folder counters before fetching the full message list. */
-	const syncSelectedIfChanged = async (): Promise<boolean> => {
-		if (!creds || !selectedFolder) return false;
-		const folders = await opts.gateway.imapFolders(creds);
-		const info = folders.find((f) => f.name === selectedFolder);
-		if (!info) return false;
-		if (info.exists === cachedMessages.length && info.uidnext === selectedUidNext) return false;
-		await refreshSelected();
-		return true;
+	/** What an idle client is woken for, at the cost of one row most of the time. */
+	const syncSelectedIfChanged = async (): Promise<void> => {
+		if (!creds || !selectedFolder) return;
+		// After DONE nothing may be announced on its own: the next command would count by the old numbers.
+		const run = idleRun;
+		const stillIdle = () => idleRun === run && !!idleTag;
+		idleChecks += 1;
+		const thorough = idleChecks % IDLE_FULL_CHECK_EVERY === 0;
+		const state = thorough ? (await opts.gateway.imapFolders(creds)).find((f) => f.name === selectedFolder) : await opts.gateway.imapFolderState(creds, selectedFolder);
+		if (!state) return;
+		if (!stillIdle() || (state.uidnext === selectedUidNext && (state.exists === undefined || state.exists === cachedMessages.length))) return;
+		await refreshSelected(stillIdle);
+	};
+
+	/** A message, or at least its headers. Waits while the Worker says there were too many requests. */
+	const readRaw = async (as: GatewayCredentials, id: string, headersOnly: boolean, inPieces: boolean): Promise<Buffer> => {
+		if (openMessage?.id === id) return openMessage.raw;
+		openMessage = null;
+		for (let tries = 1; ; tries += 1) {
+			try {
+				const raw = await opts.gateway.imapRaw(as, id, headersOnly);
+				if (inPieces && !headersOnly) openMessage = { id, raw };
+				return raw;
+			} catch (error) {
+				if (!(error instanceof GatewayError) || error.status !== 429 || tries >= RATE_LIMIT_TRIES || activeSocket.destroyed) throw error;
+				await new Promise((resolve) => setTimeout(resolve, RATE_LIMIT_WAIT_MS));
+			}
+		}
+	};
+
+	const expungeAll = async (as: GatewayCredentials, folder: string) => {
+		while ((await opts.gateway.imapExpunge(as, folder)).length >= EXPUNGE_BATCH);
 	};
 
 	const handleLine = async (line: string) => {
@@ -301,6 +292,7 @@ export function attachImapSession(socket: Duplex, opts: ImapServerOptions, initi
 		const cmdSpace = remainder.indexOf(" ");
 		const cmd = cleanProtocolText((cmdSpace < 0 ? remainder : remainder.slice(0, cmdSpace)).toUpperCase(), 32);
 		const argStr = cmdSpace < 0 ? "" : remainder.slice(cmdSpace + 1).trim();
+		if (cmd !== "FETCH" && !/^UID FETCH /i.test(remainder)) openMessage = null;
 
 		try {
 			if (cmd === "CAPABILITY") {
@@ -309,11 +301,9 @@ export function attachImapSession(socket: Duplex, opts: ImapServerOptions, initi
 			}
 			if (cmd === "NOOP") {
 				if (creds && selectedFolder) {
-					const prevCount = cachedMessages.length;
 					// An explicit NOOP refreshes fully, so flag changes made elsewhere reach the client;
 					// only the IDLE timer uses the lighter counter check.
 					await refreshSelected();
-					if (cachedMessages.length !== prevCount) write(`* ${cachedMessages.length} EXISTS\r\n`);
 				}
 				write(`${tag} OK NOOP completed\r\n`);
 				return;
@@ -450,7 +440,7 @@ export function attachImapSession(socket: Duplex, opts: ImapServerOptions, initi
 
 			if (cmd === "CLOSE") {
 				if (selectedFolder && !readOnly) {
-					await opts.gateway.imapExpunge(creds, selectedFolder);
+					await expungeAll(creds, selectedFolder);
 				}
 				selectedFolder = null;
 				cachedMessages = [];
@@ -467,15 +457,7 @@ export function attachImapSession(socket: Duplex, opts: ImapServerOptions, initi
 					write(`${tag} NO Folder is read-only\r\n`);
 					return;
 				}
-				const expungedUids = await opts.gateway.imapExpunge(creds, selectedFolder);
-				const expungedSet = new Set(expungedUids);
-				let removedSoFar = 0;
-				for (const msg of cachedMessages) {
-					if (expungedSet.has(msg.uid)) {
-						write(`* ${msg.seq - removedSoFar} EXPUNGE\r\n`);
-						removedSoFar += 1;
-					}
-				}
+				await expungeAll(creds, selectedFolder);
 				await refreshSelected();
 				write(`${tag} OK EXPUNGE completed\r\n`);
 				return;
@@ -483,16 +465,13 @@ export function attachImapSession(socket: Duplex, opts: ImapServerOptions, initi
 
 			if (cmd === "IDLE") {
 				idleTag = tag;
+				idleRun += 1;
 				write("+ idling\r\n");
 				idleTimer = setInterval(async () => {
 					if (!creds || !selectedFolder || !idleTag || idleInFlight) return;
 					idleInFlight = true;
 					try {
-						const prev = cachedMessages.length;
-						const changed = await syncSelectedIfChanged();
-						if (changed && cachedMessages.length !== prev) {
-							write(`* ${cachedMessages.length} EXISTS\r\n`);
-						}
+						await syncSelectedIfChanged();
 					} catch {
 						// Ignore transient polling errors during IDLE.
 					} finally {
@@ -540,86 +519,38 @@ export function attachImapSession(socket: Duplex, opts: ImapServerOptions, initi
 			}
 
 			if (subCmd === "SEARCH") {
-				const terms = subArgs.toUpperCase().split(/\s+/).filter(Boolean);
-				// Pre-compute any UID sequence filters once instead of re-parsing per message.
-				const uidFilters: Set<number>[] = [];
-				let wantUnseen = false;
-				let wantSeen = false;
-				let wantFlagged = false;
-				let wantDeleted = false;
-				for (let i = 0; i < terms.length; i += 1) {
-					const t = terms[i]!;
-					if (t === "UNSEEN") wantUnseen = true;
-					else if (t === "SEEN") wantSeen = true;
-					else if (t === "FLAGGED") wantFlagged = true;
-					else if (t === "DELETED") wantDeleted = true;
-					else if (t === "UID" && terms[i + 1]) {
-						uidFilters.push(new Set(matchSequenceSet(terms[i + 1]!, cachedMessages, true).map((m) => m.uid)));
-						i += 1;
-					}
+				try {
+					const ids = searchMessages(subArgs, cachedMessages).map((m) => (isUid ? m.uid : m.seq)).join(" ");
+					write(`* SEARCH${ids ? ` ${ids}` : ""}\r\n${tag} OK SEARCH completed\r\n`);
+				} catch (error) {
+					if (!(error instanceof SearchError)) throw error;
+					write(`${tag} BAD ${error.message}\r\n`);
 				}
-				const matches = cachedMessages.filter((m) => {
-					if (wantUnseen && m.flags.includes("\\Seen")) return false;
-					if (wantSeen && !m.flags.includes("\\Seen")) return false;
-					if (wantFlagged && !m.flags.includes("\\Flagged")) return false;
-					if (wantDeleted && !m.flags.includes("\\Deleted")) return false;
-					for (const allowed of uidFilters) if (!allowed.has(m.uid)) return false;
-					return true;
-				});
-				const ids = matches.map((m) => (isUid ? m.uid : m.seq)).join(" ");
-				write(`* SEARCH${ids ? ` ${ids}` : ""}\r\n${tag} OK SEARCH completed\r\n`);
 				return;
 			}
 
 			if (subCmd === "FETCH") {
 				const sp = subArgs.indexOf(" ");
 				const setStr = sp < 0 ? subArgs : subArgs.slice(0, sp);
-				const itemsRaw = (sp < 0 ? "ALL" : subArgs.slice(sp + 1)).trim();
-				const targets = matchSequenceSet(setStr, cachedMessages, isUid);
-				const upper = itemsRaw.toUpperCase();
-				const wantsFlags = upper.includes("FLAGS") || upper.includes("FAST") || upper.includes("ALL") || upper.includes("FULL");
-				const wantsUid = isUid || upper.includes("UID");
-				const wantsSize = upper.includes("RFC822.SIZE") || upper.includes("FAST") || upper.includes("ALL") || upper.includes("FULL");
-				const wantsInternalDate = upper.includes("INTERNALDATE") || upper.includes("FAST") || upper.includes("ALL") || upper.includes("FULL");
-				const wantsEnvelope = upper.includes("ENVELOPE") || upper.includes("ALL") || upper.includes("FULL");
-				const wantsFullBody =
-					/\bRFC822\b(?!\.SIZE)/.test(upper) || /\bBODY(?:\.PEEK)?\[\]/.test(upper);
-				const wantsHeader = /\bBODY(?:\.PEEK)?\[HEADER\]/.test(upper);
-				const headerFieldsMatch = itemsRaw.match(/BODY(?:\.PEEK)?\[HEADER\.FIELDS \(([^)]+)\)\]/i);
-				const wantsText = /\bBODY(?:\.PEEK)?\[TEXT\]/.test(upper);
-				const isPeek = upper.includes("BODY.PEEK");
+				const items = parseFetchItems(sp < 0 ? "ALL" : subArgs.slice(sp + 1));
+				const headersOnly = items.bodies.every((item) => item.part !== "all" && item.part !== "text");
+				const partial = items.bodies.some((item) => item.partial);
 
-				for (const msg of targets) {
+				for (const msg of matchSequenceSet(setStr, cachedMessages, isUid)) {
+					// Nobody is left to read the rest, and each message is a request to the Worker.
+					if (activeSocket.destroyed || !activeSocket.writable) return;
 					const parts: (string | Buffer)[] = [];
-					if (wantsUid) parts.push(`UID ${msg.uid}`);
-					if (wantsFlags) parts.push(`FLAGS (${formatFlags(msg.flags)})`);
-					if (wantsSize) parts.push(`RFC822.SIZE ${msg.size}`);
-					if (wantsInternalDate) parts.push(`INTERNALDATE ${formatImapDate(msg.createdAt)}`);
-					if (wantsEnvelope) parts.push(`ENVELOPE ${buildEnvelope(msg)}`);
-
-					if (wantsFullBody || wantsHeader || headerFieldsMatch || wantsText) {
-						const raw = await opts.gateway.imapRaw(creds, msg.id);
-						if (!isPeek && !readOnly && !msg.flags.includes("\\Seen")) {
-							msg.flags = await opts.gateway.imapFlags(creds, msg.id, { add: ["\\Seen"] });
-						}
-						const { headers, body } = splitHeadersAndBody(raw);
-						if (wantsFullBody) {
-							const label = /\bRFC822\b(?!\.SIZE)/.test(upper) ? "RFC822" : "BODY[]";
-							parts.push(Buffer.concat([Buffer.from(`${label} {${raw.byteLength}}\r\n`), raw]));
-						}
-						if (wantsHeader) {
-							parts.push(Buffer.concat([Buffer.from(`BODY[HEADER] {${headers.byteLength}}\r\n`), headers]));
-						}
-						if (headerFieldsMatch) {
-							const fieldNames = headerFieldsMatch[1]!.trim().split(/\s+/).filter((name) => HEADER_FIELD_PATTERN.test(name)).slice(0, 64);
-							const filtered = filterHeaderFields(headers, fieldNames);
-							const label = `BODY[HEADER.FIELDS (${fieldNames.join(" ")})]`;
-							parts.push(Buffer.concat([Buffer.from(`${label} {${filtered.byteLength}}\r\n`), filtered]));
-						}
-						if (wantsText) {
-							parts.push(Buffer.concat([Buffer.from(`BODY[TEXT] {${body.byteLength}}\r\n`), body]));
-						}
+					if (isUid || items.uid) parts.push(`UID ${msg.uid}`);
+					const raw = items.bodies.length ? await readRaw(creds, msg.id, headersOnly, partial) : null;
+					if (raw && !readOnly && items.bodies.some((item) => item.marksSeen) && !msg.flags.includes("\\Seen")) {
+						msg.flags = await opts.gateway.imapFlags(creds, msg.id, { add: ["\\Seen"] });
+						if (!items.flags) parts.push(`FLAGS (${formatFlags(msg.flags)})`);
 					}
+					if (items.flags) parts.push(`FLAGS (${formatFlags(msg.flags)})`);
+					if (items.size) parts.push(`RFC822.SIZE ${msg.size}`);
+					if (items.internalDate) parts.push(`INTERNALDATE ${formatImapDate(msg.createdAt)}`);
+					if (items.envelope) parts.push(`ENVELOPE ${buildEnvelope(msg)}`);
+					if (raw) for (const item of items.bodies) parts.push(bodyItem(item, raw));
 
 					write(`* ${msg.seq} FETCH (`);
 					for (let i = 0; i < parts.length; i += 1) {
@@ -627,6 +558,7 @@ export function attachImapSession(socket: Duplex, opts: ImapServerOptions, initi
 						write(parts[i]!);
 					}
 					write(")\r\n");
+					await drained(activeSocket);
 				}
 				write(`${tag} OK FETCH completed\r\n`);
 				return;
@@ -640,6 +572,11 @@ export function attachImapSession(socket: Duplex, opts: ImapServerOptions, initi
 				const tokens = tokenizeArgs(subArgs);
 				const setStr = tokens[0] ?? "";
 				const action = (tokens[1] ?? "").toUpperCase();
+				// Anything else would read as "these flags and no others".
+				if (!/^[+-]?FLAGS(?:\.SILENT)?$/.test(action) || tokens[2] === undefined) {
+					write(`${tag} BAD Expected FLAGS, +FLAGS or -FLAGS\r\n`);
+					return;
+				}
 				const flagTok = (tokens[2] ?? "").replace(/[()]/g, "").trim();
 				const flags = flagTok ? flagTok.split(/\s+/).filter(Boolean) : [];
 				const silent = action.includes(".SILENT");
@@ -664,11 +601,15 @@ export function attachImapSession(socket: Duplex, opts: ImapServerOptions, initi
 				const setStr = tokens[0] ?? "";
 				const dest = resolveFolderName(tokens[1] ?? "");
 				const targets = matchSequenceSet(setStr, cachedMessages, isUid);
-				for (const msg of targets) {
-					if (subCmd === "MOVE") await opts.gateway.imapMove(creds, msg.id, dest);
-					else await opts.gateway.imapCopy(creds, msg.id, dest);
+				try {
+					for (const msg of targets) {
+						if (subCmd === "MOVE") await opts.gateway.imapMove(creds, msg.id, dest);
+						else await opts.gateway.imapCopy(creds, msg.id, dest);
+					}
+				} finally {
+					// Also when it stopped halfway: the messages before that are gone from this folder.
+					if (subCmd === "MOVE") await refreshSelected();
 				}
-				if (subCmd === "MOVE") await refreshSelected();
 				write(`${tag} OK ${subCmd} completed\r\n`);
 				return;
 			}
@@ -682,7 +623,16 @@ export function attachImapSession(socket: Duplex, opts: ImapServerOptions, initi
 
 	const verifyAndLogin = async (tag: string, username: string, password: string) => {
 		const candidate = { username, password };
-		const status = await opts.gateway.status(candidate);
+		const status = await opts.gateway.status(candidate).catch((error) => {
+			if (!(error instanceof GatewayError) || error.status !== 401) throw error;
+			return null;
+		});
+		if (!status) {
+			loginFailures += 1;
+			write(`${tag} NO [AUTHENTICATIONFAILED] Invalid credentials\r\n`);
+			if (loginFailures >= MAX_LOGIN_FAILURES) cutOff("Too many failed logins");
+			return;
+		}
 		if (!status.protocols.imap) {
 			write(`${tag} NO IMAP is disabled for this account or password\r\n`);
 			return;
@@ -769,6 +719,7 @@ export function attachImapSession(socket: Duplex, opts: ImapServerOptions, initi
 			processing = processing
 				.then(() => (gen === generation && !closing ? handleLine(line) : undefined))
 				.catch(() => undefined)
+				.then(() => drained(activeSocket))
 				.then(() => {
 					pendingCommands = Math.max(0, pendingCommands - 1);
 					if (!literalAhead) return;
@@ -790,7 +741,7 @@ export function attachImapSession(socket: Duplex, opts: ImapServerOptions, initi
 			if (literalAhead) break;
 		}
 		// Cap buffer unconditionally (even while awaiting a literal) so pipelined floods cannot OOM the bridge.
-		if (buffer.length > MAX_IMAP_BUFFER_BYTES) return cutOff("Buffer limit exceeded");
+		if (buffer.length > (creds ? MAX_IMAP_BUFFER_BYTES : MAX_PREAUTH_BUFFER_BYTES)) return cutOff("Buffer limit exceeded");
 		// A command line (literals aside, which are counted above) is never this long.
 		if (!pendingAppend && !awaitingLiteral && buffer.length > 64 * 1024) cutOff("Line too long");
 	};

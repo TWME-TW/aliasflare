@@ -56,6 +56,9 @@ export type Pop3MessageSummary = {
 /** A folder listing of 1000 messages with long subjects and previews takes a few MB. */
 const MAX_GATEWAY_JSON_BYTES = 16 * 1024 * 1024;
 const MAX_GATEWAY_RAW_BYTES = 26 * 1024 * 1024;
+/** Messages asked for at a time (the Worker allows 2000), and the most one folder shows. */
+const LIST_PAGE = 1000;
+const MAX_LISTED_MESSAGES = 100_000;
 
 export function cleanProtocolText(value: string, maxLen = 512): string {
 	return value.replace(/[\r\n\0]+/g, " ").trim().slice(0, maxLen);
@@ -171,17 +174,37 @@ export class MailGatewayClient {
 		return res.folders;
 	}
 
+	/** Whether new mail came in: the next UID alone, which costs the Worker one row. */
+	async imapFolderState(creds: GatewayCredentials, folder: string): Promise<{ uidnext: number; exists?: number } | undefined> {
+		try {
+			return await this.requestJson<{ uidnext: number }>(creds, `/imap/folders/${encodeURIComponent(folder)}/state`);
+		} catch (error) {
+			// A Worker from before this route.
+			if (!(error instanceof GatewayError) || error.status !== 404) throw error;
+			return (await this.imapFolders(creds)).find((info) => info.name === folder);
+		}
+	}
+
+	/** The whole folder, oldest first. The Worker lists it in pages: the first alone would hide the newest mail. */
 	async imapMessages(
 		creds: GatewayCredentials,
 		folder: string,
-		sinceUid = 0,
 	): Promise<{ folder: string; uidvalidity: number; uidnext: number; messages: ImapMessageSummary[] }> {
-		const q = sinceUid > 0 ? `?sinceUid=${sinceUid}` : "";
-		return this.requestJson(creds, `/imap/folders/${encodeURIComponent(folder)}/messages${q}`);
+		const path = `/imap/folders/${encodeURIComponent(folder)}/messages?limit=${LIST_PAGE}`;
+		type Page = { folder: string; uidvalidity: number; uidnext: number; messages: ImapMessageSummary[] };
+		const first = await this.requestJson<Page>(creds, path);
+		const messages = [...first.messages];
+		let page = first;
+		while (page.messages.length >= LIST_PAGE && messages.length < MAX_LISTED_MESSAGES) {
+			page = await this.requestJson<Page>(creds, `${path}&sinceUid=${messages[messages.length - 1]!.uid}`);
+			messages.push(...page.messages);
+		}
+		return { ...first, uidnext: page.uidnext, messages };
 	}
 
-	async imapRaw(creds: GatewayCredentials, id: string): Promise<Buffer> {
-		return this.requestBytes(creds, `/imap/messages/${encodeURIComponent(id)}/raw`);
+	/** A message as it came, or with `headersOnly` just its header section (a Worker from before that sends all of it). */
+	async imapRaw(creds: GatewayCredentials, id: string, headersOnly = false): Promise<Buffer> {
+		return this.requestBytes(creds, `/imap/messages/${encodeURIComponent(id)}/raw${headersOnly ? "?part=headers" : ""}`);
 	}
 
 	async imapFlags(creds: GatewayCredentials, id: string, body: { add?: string[]; remove?: string[]; set?: string[] }): Promise<string[]> {

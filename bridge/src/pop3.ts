@@ -7,6 +7,7 @@ import tls from "node:tls";
 import type { Duplex } from "node:stream";
 import { cleanProtocolText, GatewayError, type GatewayCredentials, type MailGatewayClient, type Pop3MessageSummary } from "./gateway.js";
 import type { BridgeTlsOptions } from "./imap.js";
+import { drained, MAX_LOGIN_FAILURES, PREAUTH_TIMEOUT_MS } from "./session.js";
 
 export type Pop3ServerOptions = {
 	gateway: MailGatewayClient;
@@ -15,7 +16,7 @@ export type Pop3ServerOptions = {
 };
 
 function dotStuff(raw: Buffer): Buffer {
-	const text = raw.toString("latin1").replace(/\r?\n/g, "\r\n").replace(/^\./gm, "..");
+	const text = raw.toString("latin1").replace(/\r?\n/g, "\r\n").replace(/(^|\n)\./g, "$1..");
 	const ended = text.endsWith("\r\n") ? text : `${text}\r\n`;
 	return Buffer.from(`${ended}.\r\n`, "latin1");
 }
@@ -41,8 +42,8 @@ export function attachPop3Session(socket: Duplex, opts: Pop3ServerOptions, initi
 	let pendingCommands = 0;
 	// Raised by STLS: lines that arrived in the clear behind it are dropped, not run under TLS.
 	let generation = 0;
-	// RFC 1939: an inactivity autologout timer of at least 10 minutes.
-	if (socket instanceof net.Socket) socket.setTimeout(10 * 60_000, () => socket.destroy());
+	let loginFailures = 0;
+	if (socket instanceof net.Socket) socket.setTimeout(PREAUTH_TIMEOUT_MS, () => socket.destroy());
 
 	const write = (text: string | Buffer) => {
 		if (!activeSocket.destroyed && activeSocket.writable) activeSocket.write(text);
@@ -108,13 +109,24 @@ export function attachPop3Session(socket: Duplex, opts: Pop3ServerOptions, initi
 						return;
 					}
 					const candidate = { username: pendingUser, password: arg };
-					const status = await opts.gateway.status(candidate);
+					const status = await opts.gateway.status(candidate).catch((error) => {
+						if (!(error instanceof GatewayError) || error.status !== 401) throw error;
+						return null;
+					});
+					if (!status) {
+						loginFailures += 1;
+						write("-ERR [AUTH] Invalid credentials\r\n");
+						if (loginFailures >= MAX_LOGIN_FAILURES) activeSocket.end();
+						return;
+					}
 					if (!status.protocols.pop3) {
 						write("-ERR POP3 is disabled for this account or password\r\n");
 						return;
 					}
 					messages = await opts.gateway.pop3Messages(candidate);
 					creds = candidate;
+					// RFC 1939: an inactivity autologout timer of at least 10 minutes.
+					if (socket instanceof net.Socket) socket.setTimeout(10 * 60_000);
 					write(`+OK Logged in, ${messages.length} messages\r\n`);
 					return;
 				}
@@ -229,8 +241,9 @@ export function attachPop3Session(socket: Duplex, opts: Pop3ServerOptions, initi
 				const gen = generation;
 				pendingCommands += 1;
 				processing = processing
-					.then(() => (gen === generation ? handleLine(line) : undefined))
+					.then(() => (gen === generation && activeSocket.writable ? handleLine(line) : undefined))
 					.catch(() => undefined)
+					.then(() => drained(activeSocket))
 					.then(() => {
 						pendingCommands = Math.max(0, pendingCommands - 1);
 					});
