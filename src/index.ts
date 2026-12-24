@@ -1216,7 +1216,7 @@ app.post("/mailbox/resend", async (c) => {
 		if (ok) count += 1;
 		else reason = detail;
 	}
-	if (!count) return redirectWithNotice(c, back, "notice.mbResendFailed", { reason });
+	if (!count) return redirectWithNotice(c, back, "notice.mbResendFailed", { reason: reason.slice(0, 200) });
 	return redirectWithNotice(c, back, "notice.mbResentCount", { count: String(count), total: String(ids.length) });
 });
 

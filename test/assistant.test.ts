@@ -4,6 +4,7 @@ import { decide, whereabouts } from "../src/ai/agent";
 import { anthropicBody, complete, DEFAULT_CLOUDFLARE_MODEL, effectiveBaseUrl, errorDetail, openAiBody, parseAnthropic, parseOpenAi, type AiOptions, type ChatMessage, type LivePart } from "../src/ai/provider";
 import { SETTING_SPECS, settingChanges, settingsProblem, type SettingKey } from "../src/ai/settings-spec";
 import { plain, plainLine } from "../src/ai/mail";
+import { MARKDOWN_SCRIPT } from "../src/ai/markdown-script";
 import { listMemories, MAX_MEMORIES } from "../src/ai/memory";
 import { needsPasskey, proposalFields, proposalNote, propose, runProposal, type ChangeTool } from "../src/ai/tools";
 import { blockStatement, parseBlockEntries } from "../src/blocklist";
@@ -132,6 +133,22 @@ describe("a turn", () => {
 		expect(sentTo(ai, 1).at(-1)).toMatchObject({ role: "tool", content: expect.stringContaining("a.test") });
 		const chat = (await (await request(env, "/assistant/chat", cookie)).json()) as { items: unknown[]; busy: boolean };
 		expect(chat).toMatchObject({ busy: false, items: [{ type: "user", text: "Which domains?" }, { type: "step", text: "Looked up: Alias domains", ok: true }, { type: "text", text: "You have a.test." }, { type: "stats", seconds: 1, exact: false }] });
+	});
+
+	it("knows every page of the menus, and its panel makes a link to each", async () => {
+		const ai = fakeAi({ text: "Hi." });
+		const { env, cookie } = await setup(ai);
+		await turn(env, cookie, "Hi");
+		const known = / only to these dashboard pages.*?: (.*)\.$/m.exec(sentTo(ai, 0)[0]!.content!)![1]!.split(", ");
+		const inMenus = new Set<string>();
+		for (const path of ["/", "/activity", "/rules", "/settings"]) {
+			const page = await (await request(env, path, cookie)).text();
+			for (const [menu] of page.matchAll(/<nav class="(?:sidebar|subnav)"[\s\S]*?<\/nav>/g)) for (const [, href] of menu.matchAll(/href="(\/[^"]*)"/g)) inMenus.add(href!);
+		}
+		expect([...inMenus]).toEqual(expect.arrayContaining(["/", "/stats", "/contacts", "/settings/ai"]));
+		expect([...inMenus].filter((href) => !known.includes(href))).toEqual([]);
+		const linked = new Function(`${MARKDOWN_SCRIPT}; return safePage;`)() as (target: string) => boolean;
+		expect(known.filter((href) => !linked(href))).toEqual([]);
 	});
 
 	it("tells the model about unknown tools, bad arguments and protected settings instead of running them", async () => {

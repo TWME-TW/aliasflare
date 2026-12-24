@@ -57,7 +57,7 @@ When and where:
 
 Style:
 - Answer briefly, in the language the owner writes in.
-- The chat is a narrow panel that shows Markdown: short paragraphs, lists, bold, \`code\` for addresses, small tables where they compare things. It shows no images, and links work only to these dashboard pages, for example [Settings](/settings): /, /activity, /mailbox, /settings, /settings/mailbox, /settings/ai, /connection, /blocklist, /labels, /rules, /encryption, /api-keys, /passkeys, /import.
+- The chat is a narrow panel that shows Markdown: short paragraphs, lists, bold, \`code\` for addresses, small tables where they compare things. It shows no images, and links work only to these dashboard pages, for example [Settings](/settings): /, /activity, /stats, /mailbox, /settings, /settings/mailbox, /settings/ai, /connection, /blocklist, /labels, /rules, /contacts, /encryption, /api-keys, /passkeys, /import.
 - Look things up instead of guessing.
 - If you need a decision or a missing detail, ask with ask_owner and offer options instead of listing them in the text. Do not ask whether to propose a change they already asked for: propose it.`;
 

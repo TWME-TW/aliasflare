@@ -225,6 +225,11 @@ describe("picking mail to forward after all", () => {
 		const ids = await three();
 		await run("UPDATE aliases SET deleted_at = 5");
 		expect(noticeOf((await batch(ids)).headers.get("location"))).toBe("Could not resend this message: the alias was deleted");
+		await run("UPDATE aliases SET deleted_at = NULL");
+		sendFails = `no ${"x".repeat(5000)}`;
+		const answer = (await batch(ids)).headers.get("location")!;
+		expect(noticeOf(answer)).toContain("Could not resend this message: no xxx");
+		expect(answer.length).toBeLessThan(400);
 	});
 
 	it("answers the page's script, which asks for them one by one", async () => {

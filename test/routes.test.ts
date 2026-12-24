@@ -32,13 +32,16 @@ describe("dashboard routes need a session", () => {
 		"/aliases/bulk",
 		"/aliases/a%40b.c/note",
 		"/aliases/a%40b.c/contacts",
+		"/contacts/bulk",
+		"/mailbox/resend",
+		"/mailbox/x/resend",
 	];
 	for (const path of changes) {
 		it(`POST ${path} is refused without signing in`, async () => {
 			expect((await request("POST", path)).status).toBe(401);
 		});
 	}
-	for (const path of ["/", "/settings", "/connection", "/import", "/api-keys", "/passkeys", "/aliases/a%40b.c", "/no-such-page"]) {
+	for (const path of ["/", "/settings", "/connection", "/import", "/api-keys", "/passkeys", "/aliases/a%40b.c", "/stats", "/contacts", "/export/activity.csv", "/no-such-page"]) {
 		it(`GET ${path} sends you to sign in`, async () => {
 			const response = await request("GET", path);
 			expect(response.status).toBe(302);
