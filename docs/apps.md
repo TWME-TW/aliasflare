@@ -42,4 +42,4 @@ An assistant that speaks MCP (Model Context Protocol) can manage aliases for you
 
 Tools: `list_domains`, `list_aliases` (search, enabled or disabled, by page), `create_alias` (random or named, with a note), `set_alias_mode` (all, no promotions, none) and `set_alias_note`.
 
-What it cannot do, on purpose: read mail, senders, contacts or activity (text written by strangers, which could steer an assistant), delete anything, or change any setting. If a WAF is in front of the Worker, keep `/mcp` free of challenges like `/api/`: see [Cloudflare WAF](waf.md).
+What it cannot do, on purpose: read mail, senders, contacts or activity (text written by strangers, which could steer an assistant), delete anything, or change any setting. With **Let apps send mail to new places** turned off, it also cannot change a note that a rule protecting the alias's mail goes by. If a WAF is in front of the Worker, keep `/mcp` free of challenges like `/api/`: see [Cloudflare WAF](waf.md).

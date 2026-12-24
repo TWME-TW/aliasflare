@@ -421,7 +421,7 @@ export async function unusableRules(db: D1Database): Promise<Rule[]> {
 const PROTECTS: readonly ActionType[] = ["encryption", "block", "quarantine", "store"];
 
 /** Whether another note on an alias changes if a rule that protects its mail, and looks at the note, matches. */
-export function noteDecides(rules: Rule[], before: string | null, after: string | null): boolean {
+function noteDecides(rules: Rule[], before: string | null, after: string | null): boolean {
 	const [old, next] = [before, after].map((aliasDescription) => normalizeMessage({ sender: "", subject: "", alias: "", aliasDescription, recipient: "" })) as [NormalizedMessage, NormalizedMessage];
 	return rules.some(
 		(rule) =>
@@ -429,6 +429,16 @@ export function noteDecides(rules: Rule[], before: string | null, after: string 
 			rule.actions.some((action) => PROTECTS.includes(action.type)) &&
 			rule.conditions.some((condition) => condition.type === "alias_description" && meets(condition, old) !== meets(condition, next)),
 	);
+}
+
+/** The first of these aliases for which this note would decide so, or null. */
+export async function decidingNote(db: D1Database, addresses: string[], note: string | null): Promise<string | null> {
+	const [rules, { results }] = await Promise.all([
+		listRules(db),
+		db.prepare("SELECT address, note FROM aliases WHERE deleted_at IS NULL AND address IN (SELECT value FROM json_each(?))").bind(JSON.stringify(addresses)).all<{ address: string; note: string | null }>(),
+	]);
+	const after = note?.trim().slice(0, MAX_NOTE_LENGTH) || null;
+	return results.find((alias) => noteDecides(rules, alias.note, after))?.address ?? null;
 }
 
 function ruleMatchesNormalized(rule: Rule, message: NormalizedMessage): boolean {

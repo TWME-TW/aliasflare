@@ -15,12 +15,13 @@ import { cleanAttachment, cleanDisplayName, cleanSubjectLine, domainOf, extractE
 import {
 	allFolderUidStates,
 	deleteMailboxMessage,
-	deleteMailboxMessages,
+	deleteMailboxMessagesInFolder,
 	folderStats,
 	folderUidState,
 	getMailboxMessage,
 	isMailboxFolder,
 	MAILBOX_FOLDERS,
+	MARKED_DELETED,
 	moveMailboxMessage,
 	moveMailboxMessages,
 	parseFlags,
@@ -438,11 +439,11 @@ mailGateway.post("/imap/folders/:folder/expunge", async (c) => {
 	const folder = c.req.param("folder");
 	if (!isMailboxFolder(folder)) return c.json({ error: "Unknown folder" }, 404);
 	const { results } = await c.env.DB.prepare(
-		"SELECT id, uid, storage_kind, storage_key FROM mailbox_messages WHERE folder = ? AND flags LIKE '%\"\\\\Deleted\"%' ORDER BY uid ASC LIMIT 500",
+		`SELECT id, uid, folder, storage_kind, storage_key FROM mailbox_messages WHERE folder = ? AND ${MARKED_DELETED} ORDER BY uid ASC LIMIT 500`,
 	)
 		.bind(folder)
-		.all<{ id: string; uid: number; storage_kind: string; storage_key: string | null }>();
-	const { deletedIds } = await deleteMailboxMessages(c.env, c.get("config"), results);
+		.all<{ id: string; uid: number; folder: MailboxFolder; storage_kind: string; storage_key: string | null }>();
+	const { deletedIds } = await deleteMailboxMessagesInFolder(c.env, c.get("config"), results, undefined, true);
 	const deletedSet = new Set(deletedIds);
 	const expunged = results.filter((row) => deletedSet.has(row.id)).map((row) => row.uid);
 	// The next request goes on where this one stopped: more than fit in the list, or in the requests to S3.
@@ -535,7 +536,7 @@ mailGateway.post("/pop3/messages/delete", async (c) => {
 	});
 	if (!visible.length) return c.json({ ok: true, deleted: [] });
 	if (settings.pop3DeleteAction === "expunge") {
-		const { deletedIds } = await deleteMailboxMessages(c.env, c.get("config"), visible);
+		const { deletedIds } = await deleteMailboxMessagesInFolder(c.env, c.get("config"), visible);
 		return c.json({ ok: true, deleted: deletedIds, action: settings.pop3DeleteAction });
 	}
 	if (settings.pop3DeleteAction === "archive") {
@@ -568,7 +569,7 @@ mailGateway.delete("/pop3/messages/:id", async (c) => {
 	const msg = await pop3Message(c, id);
 	if (!msg) return c.json({ error: "Message not found" }, 404);
 	if (settings.pop3DeleteAction === "expunge") {
-		await deleteMailboxMessage(c.env, c.get("config"), id);
+		await deleteMailboxMessagesInFolder(c.env, c.get("config"), [msg]);
 	} else if (settings.pop3DeleteAction === "archive") {
 		await updateMailboxFlags(c.env.DB, id, { add: ["\\Seen", POP3_ARCHIVED_FLAG] });
 	} else {

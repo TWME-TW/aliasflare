@@ -12,6 +12,7 @@ import { translator, type MessageKey, type Translate } from "../i18n";
 import { cleanLabelName, createLabel, LabelError, labelsOf, MAX_LABEL_NAME, MAX_LABELS, toggleAliasLabel } from "../labels";
 import { deleteAliasMailboxMessages, MAILBOX_FOLDERS } from "../mailbox";
 import { ALIAS_TOOLS, callAliasTool } from "../mcp";
+import { decidingNote } from "../rules";
 import { saveSettingKeys, type Settings } from "../settings";
 import { deleteMail, listMail, mailRefs, MAX_MAIL_MOVE, MAX_MAIL_READ, plainLine, readMail, restoreMail, trashMail, type MailRef } from "./mail";
 import { blockedSenders, overview } from "./overview";
@@ -289,7 +290,8 @@ export function answerQuestion(question: Question, choice: unknown): { question:
 export type Proposal =
 	| { tool: "create_alias"; localPart: string | null; domain: string; note: string }
 	| { tool: "set_alias_mode"; address: string; before: ForwardMode; after: ForwardMode }
-	| { tool: "set_alias_note"; address: string; before: string; after: string }
+	/** `decides`: a rule that protects the alias's mail goes by its note. */
+	| { tool: "set_alias_note"; address: string; before: string; after: string; decides?: true }
 	| { tool: "delete_aliases" | "restore_aliases" | "forget_aliases"; aliases: { address: string; note: string }[] }
 	| { tool: "label_aliases"; label: string; add: boolean; aliases: { address: string; note: string }[] }
 	| { tool: "read_mail" | "trash_mail" | "restore_mail" | "delete_mail"; messages: MailRef[] }
@@ -359,7 +361,9 @@ export async function propose(db: D1Database, settings: Settings, tool: ChangeTo
 	if (!alias || alias.deleted_at) return { error: "There is no such alias." };
 	if (tool === "set_alias_note") {
 		if (typeof args.note !== "string") return { error: "note must be a string." };
-		return (alias.note ?? "") === note ? { error: "The note already says that." } : { proposal: { tool, address: alias.address, before: alias.note ?? "", after: note } };
+		if ((alias.note ?? "") === note) return { error: "The note already says that." };
+		const decides = (await decidingNote(db, [alias.address], note)) !== null;
+		return { proposal: { tool, address: alias.address, before: alias.note ?? "", after: note, ...(decides ? { decides } : {}) } };
 	}
 	if (!isForwardMode(args.mode)) return { error: "mode must be one of: all, no_promotions, none." };
 	return alias.forward_mode === args.mode ? { error: "The alias is already in that mode." } : { proposal: { tool, address: alias.address, before: alias.forward_mode, after: args.mode } };
@@ -445,7 +449,7 @@ function rawFields(t: Translate, proposal: Proposal): ProposalField[] {
 export const isFinal = (proposal: Proposal) => proposal.tool === "delete_mail" || proposal.tool === "forget_aliases";
 
 /** Whether approving needs a fresh passkey confirmation, not just the session. */
-export const needsPasskey = (proposal: Proposal) => isFinal(proposal) || (isRuleProposal(proposal) && ruleNeedsPasskey(proposal)) || (proposal.tool === "change_settings" && proposal.changes.some((change) => SETTING_SPECS[change.key].sensitive));
+export const needsPasskey = (proposal: Proposal) => isFinal(proposal) || (proposal.tool === "set_alias_note" && !!proposal.decides) || (isRuleProposal(proposal) && ruleNeedsPasskey(proposal)) || (proposal.tool === "change_settings" && proposal.changes.some((change) => SETTING_SPECS[change.key].sensitive));
 
 /** What approving means beyond the values on the card, if they do not say it. */
 const NOTES: { [tool in ChangeTool]?: MessageKey } = { delete_aliases: "bulk.confirmDelete", restore_aliases: "ai.restoreNote", block_senders: "ai.blockNote", forget_aliases: "bulk.confirmForget", read_mail: "ai.mail.readNote", trash_mail: "ai.mail.trashNote", delete_mail: "ai.mail.deleteNote" };

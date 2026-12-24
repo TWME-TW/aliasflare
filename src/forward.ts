@@ -99,6 +99,17 @@ function mustKeep(email: Email, kind: "encrypted" | "signed"): boolean {
 }
 
 export const LOOP_HEADER = "X-Aliasflare";
+/** Through more deployments than this in a row, a message is going in circles. */
+const MAX_DEPLOYMENTS = 3;
+
+/** The aliases a message was already forwarded for: every aliasflare it goes through adds its own to the header. */
+const forwardedFor = (header: string | null | undefined): string[] => [...new Set((header ?? "").split(",").map((alias) => alias.trim().toLowerCase()).filter(Boolean))];
+
+/** Whether forwarding it again would go in circles: one of those aliases is ours or cannot be read, or there are too many. */
+const goesInCircles = (header: string | null | undefined, ownDomains: string[]): boolean => {
+	const passed = forwardedFor(header);
+	return passed.length > MAX_DEPLOYMENTS || passed.some((alias) => !parseBareEmail(alias) || isOwnAddress(alias, ownDomains));
+};
 const STALE_PROCESSING_SECONDS = 120;
 const MAX_REFERENCES = 10;
 /** A message that failed this many times is given up on, so Mailflare stops retrying it. */
@@ -357,7 +368,7 @@ export async function handleDirectInbound(message: ForwardableEmailMessage, env:
 			head: () => raw.head(),
 			// Email Routing's own forward: no parsing, so no CPU, but the message goes as it is.
 			passThrough: async (destination) => {
-				await message.forward(destination, new Headers({ [LOOP_HEADER]: aliasAddress }));
+				await message.forward(destination, new Headers({ [LOOP_HEADER]: [...forwardedFor(message.headers.get(LOOP_HEADER)), aliasAddress].join(", ") }));
 			},
 		});
 	} finally {
@@ -510,7 +521,8 @@ async function forwardMessage(env: Env, config: AppConfig, input: ForwardInput):
 		(settings.aliasDomains.includes(aliasDomain) && !!domainRow?.auto_create_regex && matchesSafeRegex(domainRow.auto_create_regex, localPart));
 	// Only a new alias is counted, so only mail that would make one has its headers read for it here.
 	// A copy this Worker sent itself makes none and is not read at all.
-	const sourceHead = !known && createsHere && !input.headers?.get(LOOP_HEADER) ? ((await input.head?.()) ?? null) : null;
+	const ownDomains = [...settings.aliasDomains, aliasDomain];
+	const sourceHead = !known && createsHere && !goesInCircles(input.headers?.get(LOOP_HEADER), ownDomains) ? ((await input.head?.()) ?? null) : null;
 	const aliasSource = aliasSourceOf(event.from, sourceHead === null ? null : firstAuthenticationResults(sourceHead), !!input.head);
 	const unknown = !known && (!createsHere || (await catchAllBudgetExhausted(db, settings, aliasSource)));
 	if (unknown && !input.claimUnknown) {
@@ -644,7 +656,7 @@ async function forwardMessage(env: Env, config: AppConfig, input: ForwardInput):
 		if (current?.deleted_at) return await skip("the alias was deleted", "alias_off");
 		if (current?.forward_mode === "none") return await skip("forwarding is off for this alias", "alias_off");
 		// A copy this Worker sent itself is recognised from its headers, before it is read.
-		if (input.headers?.get(LOOP_HEADER)) return await skip("already forwarded by this Worker", "other");
+		if (goesInCircles(input.headers?.get(LOOP_HEADER), ownDomains)) return await skip("already forwarded by this Worker", "other");
 		// Mail is passed through unchanged in receive-only mode, and on the Free plan when it is too
 		// large to rewrite in 10 ms of CPU. Only mail from Email Routing can be: Mailflare's is not ours to pass on.
 		const direct = settings.forwardMethod === "direct";
@@ -849,7 +861,8 @@ async function forwardMessage(env: Env, config: AppConfig, input: ForwardInput):
 			stored = null;
 			if (!settings.mailboxEnabled) cachedStored = null;
 		}
-		if (headerValue(email, LOOP_HEADER)) return await skip("already forwarded by this Worker", "other");
+		const passed = email.headers.filter((header) => header.key.toLowerCase() === LOOP_HEADER.toLowerCase()).map((header) => header.value).join(",");
+		if (goesInCircles(passed, ownDomains)) return await skip("already forwarded by this Worker", "other");
 		if (pgp && !mustKeep(email, pgp)) kept = null;
 
 		// The parsed From address must itself be one plain address. One that is not (a quoted
@@ -1053,7 +1066,7 @@ async function forwardMessage(env: Env, config: AppConfig, input: ForwardInput):
 			organizer && ownOrganizer(organizer) ? null : (calendarReplacements.find((replacement) => replacement.from === organizer)?.to ?? reverseAddress);
 		const displayName = rules.displayFrom ? sanitizeDisplayName(rules.displayFrom) : formatSenderName(settings.senderFormat, contact.name, contact.email);
 		const headers: Record<string, string> = {
-			[LOOP_HEADER]: aliasAddress,
+			[LOOP_HEADER]: [...forwardedFor(passed), aliasAddress].join(", "),
 			"X-Original-To": aliasAddress,
 		};
 		// A relative unsubscribe link would be useless; leave the header out until the origin is known.

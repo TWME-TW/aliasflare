@@ -283,6 +283,13 @@ export function attachSmtpSession(socket: Duplex, opts: SmtpServerOptions, initi
 				return;
 			}
 			if (mech === "LOGIN") {
+				// Some mail apps send the user name along instead of waiting to be asked.
+				loginUser = Buffer.from(parts[2] ?? "", "base64").toString("utf8").trim();
+				if (loginUser) {
+					authStage = "login_pass";
+					write("334 UGFzc3dvcmQ6\r\n"); // Password:
+					return;
+				}
 				authStage = "login_user";
 				write("334 VXNlcm5hbWU6\r\n"); // Username:
 				return;

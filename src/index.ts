@@ -105,7 +105,7 @@ import { addressedTo, handleReverseAliasMail, NOT_ADDRESSED } from "./reply";
 import { blockStatement, parseBlockEntries } from "./blocklist";
 import { createLabel, deleteLabel, LabelError, labelsOf, listLabels, MAX_LABELS, setAliasLabels, toggleAliasLabels, updateLabel } from "./labels";
 import { ruleNotice } from "./rule-text";
-import { cleanRule, createRule, deleteRule, getRule, listRules, MAX_CONDITIONS, MAX_RULES, MAX_VALUE_LENGTH, MAX_VALUES, moveRule, noteDecides, RuleError, runRules, setRuleActive, unusableRules, updateRule, webhookKey, webhookUrls, type Rule } from "./rules";
+import { cleanRule, createRule, decidingNote, deleteRule, getRule, listRules, MAX_CONDITIONS, MAX_RULES, MAX_VALUE_LENGTH, MAX_VALUES, moveRule, RuleError, runRules, setRuleActive, unusableRules, updateRule, webhookKey, webhookUrls, type Rule } from "./rules";
 import { isRandomAliasFormat, loadSettings, MAX_ALIAS_DOMAINS, normalizeSettings, saveSettingKeys, settingsFromRows, type Settings } from "./settings";
 import {
 	aiSettingsPage,
@@ -420,12 +420,8 @@ function turnsEncryptionOff(raw: Record<string, unknown>): boolean {
 
 /** Null when these aliases may get this note. A rule may encrypt or hold back their mail because of the one they have. */
 async function askBeforeNote(c: C, addresses: string[], note: string | null): Promise<Response | null> {
-	const [rules, { results }] = await Promise.all([
-		listRules(c.env.DB),
-		c.env.DB.prepare("SELECT address, note FROM aliases WHERE deleted_at IS NULL AND address IN (SELECT value FROM json_each(?))").bind(JSON.stringify(addresses)).all<{ address: string; note: string | null }>(),
-	]);
-	const decided = results.find((alias) => noteDecides(rules, alias.note, note));
-	return askBeforeWeaker(c, !!decided, decided?.address ?? "");
+	const decided = await decidingNote(c.env.DB, addresses, note);
+	return askBeforeWeaker(c, decided !== null, decided ?? "");
 }
 
 /** The same for a change that would let mail out unencrypted: `what` names the rule or address. */
