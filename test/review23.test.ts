@@ -106,9 +106,9 @@ describe("a stored message that cannot be read", () => {
 			throw new GatewayError(503, "Gateway HTTP 503");
 		}, 40);
 		await say("a LOGIN u p", "b EXAMINE INBOX");
-		expect(await say("c FETCH 1:* BODY.PEEK[]")).toMatch(/^c NO /);
+		expect(await say("c FETCH 1:* BODY.PEEK[]")).toMatch(/^(\* OK Still working\r\n)+c NO /);
 		expect(asked).toHaveLength(5);
-		expect(await say("d SEARCH HEADER Message-ID <m1@x>")).toMatch(/^d NO /);
+		expect(await say("d SEARCH HEADER Message-ID <m1@x>")).toMatch(/^(\* OK Still working\r\n)+d NO /);
 		expect(asked).toHaveLength(10);
 	});
 

@@ -43,6 +43,8 @@ const IDLE_FULL_CHECK_EVERY = 10;
 /** The Worker allows a number of requests a minute for each password: a long FETCH waits its turn. */
 const RATE_LIMIT_WAIT_MS = 10_000;
 const RATE_LIMIT_TRIES = 7;
+/** How long a command works before it says so: some mail apps give up on a silent server after a minute, and start over. */
+const KEEP_ALIVE_MS = 15_000;
 /** How long one command goes on past messages whose store does not give them out. */
 const MAX_LOST_MS = 60_000;
 /** How long a connection may be silent after it logged in (RFC 3501 5.4: at least 30 minutes; IDLE clients re-issue within 29). */
@@ -176,6 +178,8 @@ export function attachImapSession(socket: Duplex, opts: ImapServerOptions, initi
 	let discardLine = false;
 	// Set when the bridge cuts the connection or the socket closes/errors: nothing still queued runs.
 	let closing = false;
+	// When the client last got something, or the command it waits for began.
+	let lastSaid = Date.now();
 	const idlePollMs = Math.max(15_000, opts.idlePollMs ?? 60_000);
 	if (socket instanceof net.Socket) socket.setTimeout(PREAUTH_TIMEOUT_MS, () => socket.destroy());
 	loginDeadline(socket, () => !!creds);
@@ -196,7 +200,9 @@ export function attachImapSession(socket: Duplex, opts: ImapServerOptions, initi
 	};
 
 	const write = (text: string | Buffer) => {
-		if (!closing && !activeSocket.destroyed && activeSocket.writable) activeSocket.write(text);
+		if (closing || activeSocket.destroyed || !activeSocket.writable) return;
+		lastSaid = Date.now();
+		activeSocket.write(text);
 	};
 
 	const cutOff = (reason: string) => {
@@ -292,14 +298,20 @@ export function attachImapSession(socket: Duplex, opts: ImapServerOptions, initi
 		await refreshSelected(stillIdle);
 	};
 
-	/** Asks again while the Worker says there were too many requests. */
+	/**
+	 * Asks again while the Worker says there were too many requests. An app that waits long hears that the command
+	 * goes on (RFC 3501 7.1), so this is only for between two answers, never within one.
+	 */
 	const patiently = async <T>(ask: () => Promise<T>): Promise<T> => {
 		for (let tries = 1; ; tries += 1) {
+			if (Date.now() - lastSaid >= KEEP_ALIVE_MS) write("* OK Still working\r\n");
 			try {
 				return await ask();
 			} catch (error) {
-				if (!(error instanceof GatewayError) || error.status !== 429 || tries >= RATE_LIMIT_TRIES || activeSocket.destroyed) throw error;
+				if (!(error instanceof GatewayError) || error.status !== 429 || tries >= RATE_LIMIT_TRIES) throw error;
 				await new Promise((resolve) => setTimeout(resolve, RATE_LIMIT_WAIT_MS));
+				// The app left while this waited: what it asked for is not done any more, as it may ask again.
+				if (closing || activeSocket.destroyed) throw error;
 			}
 		}
 	};
@@ -364,6 +376,7 @@ export function attachImapSession(socket: Duplex, opts: ImapServerOptions, initi
 	};
 
 	const handleLine = async (line: string) => {
+		lastSaid = Date.now();
 		if (idleTag) {
 			if (line.trim().toUpperCase() === "DONE") {
 				const t = idleTag;
@@ -550,9 +563,8 @@ export function attachImapSession(socket: Duplex, opts: ImapServerOptions, initi
 			}
 
 			if (cmd === "CLOSE") {
-				if (selectedFolder && !readOnly) {
-					await opts.gateway.imapExpunge(creds, selectedFolder);
-				}
+				const [as, folder] = [creds, selectedFolder];
+				if (folder && !readOnly) await patiently(() => opts.gateway.imapExpunge(as, folder));
 				selectedFolder = null;
 				cachedMessages = [];
 				write(`${tag} OK CLOSE completed\r\n`);
@@ -568,8 +580,9 @@ export function attachImapSession(socket: Duplex, opts: ImapServerOptions, initi
 					write(`${tag} NO Folder is read-only\r\n`);
 					return;
 				}
-				await opts.gateway.imapExpunge(creds, selectedFolder);
-				await refreshSelected();
+				const [as, folder] = [creds, selectedFolder];
+				await patiently(() => opts.gateway.imapExpunge(as, folder));
+				await patiently(() => refreshSelected());
 				write(`${tag} OK EXPUNGE completed\r\n`);
 				return;
 			}
@@ -745,7 +758,7 @@ export function attachImapSession(socket: Duplex, opts: ImapServerOptions, initi
 						// Also when it stopped halfway: the messages before that are gone from this folder.
 						announceGone((msg) => moved.has(msg.id));
 					}
-					await refreshSelected();
+					await patiently(() => refreshSelected());
 				}
 				write(`${tag} OK ${subCmd} completed\r\n`);
 				return;
@@ -820,14 +833,16 @@ export function attachImapSession(socket: Duplex, opts: ImapServerOptions, initi
 					if (buffer.length >= 2 && buffer[0] === 13 && buffer[1] === 10) buffer = buffer.subarray(2);
 					else if (buffer.length >= 1 && buffer[0] === 10) buffer = buffer.subarray(1);
 					processing = processing.then(async () => {
-						if (!creds) {
+						const as = creds;
+						if (!as) {
 							write(`${job.tag} NO Authentication required\r\n`);
 							return;
 						}
+						lastSaid = Date.now();
 						try {
 							const raw = Buffer.concat(job.chunks);
 							job.chunks.length = 0;
-							await opts.gateway.imapAppend(creds, job.folder, raw, job.flags);
+							await patiently(() => opts.gateway.imapAppend(as, job.folder, raw, job.flags));
 							// The client looks for it at once, and this folder is not read again before that (RFC 3501 6.3.11).
 							if (job.folder === selectedFolder) await refreshSelected().catch(() => undefined);
 							write(`${job.tag} OK APPEND completed\r\n`);

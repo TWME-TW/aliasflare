@@ -43,6 +43,7 @@ docker compose up -d
 - New mail reaches an idle mail app within about a minute. Messages removed or flagged elsewhere follow when the app checks the folder, and otherwise within about ten minutes.
 - `SEARCH` covers flags, dates, sizes, message numbers and the text in From, To, Subject and the preview. `TEXT` and `BODY` look at those, not at whole messages. A Message-ID is looked for among the newest 50 messages. A search the bridge cannot answer is refused, not answered in part.
 - A connection is closed after five wrong passwords, or two minutes without logging in. After 30 wrong passwords in ten minutes, a public address has to wait. Private addresses do not: behind Docker or a proxy, one of them can stand for everyone.
+- The Worker takes 300 requests a minute from each app password. Commands wait when they reach that, and tell the app that they go on. Copying takes a request for each message, so copying thousands takes many minutes; moving and flagging take one for 100.
 - Recipients with other than ASCII characters in the address are refused.
 - A message whose stored copy cannot be read right now is an error (`-ERR` over POP3). An IMAP `FETCH` of several leaves it out and ends with `NO`. If that lasts, look at the storage (R2, S3) the Worker uses; such a message can still be seen in part, and deleted, in the dashboard.
 

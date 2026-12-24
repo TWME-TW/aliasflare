@@ -743,6 +743,8 @@ mailGateway.post("/smtp/send", async (c) => {
 			// Sending has the daily allowance as its own, so only what sending made counts.
 			alias = await ensureAlias(db, mailFrom, "", { forwardEnabled: settings.autoForwardNewAliases, autoSource: SMTP_AUTO_SOURCE, limits: { perDay: 0, perSource: settings.newAliasesPerDay } });
 		} catch (error) {
+			// Nothing goes out: Activity must not call it sent, and it does not count toward the quota.
+			await db.prepare("DELETE FROM events WHERE id IN (SELECT json_extract(value, '$.id') FROM json_each(?))").bind(JSON.stringify(sends)).run().catch(() => undefined);
 			if (error instanceof AliasLimitError) return c.json({ error: "Daily alias creation limit exceeded" }, 429);
 			throw error;
 		}
