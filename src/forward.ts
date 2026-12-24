@@ -1,7 +1,7 @@
 import PostalMime, { addressParser, type Email } from "postal-mime";
 import { ownHosts, type AppConfig } from "./config";
 import { signToken } from "./crypto";
-import { bestBlocklistMatch, blocklistStatements, CATCH_ALL_NOTE, countBlocked, ensureAlias, ensureContact, mapOriginalToForwarded, matchBlockedSenders, matchBlocklist, newId, now, SMTP_AUTO_SOURCE, type AliasRow, type BlocklistRow, type ContactRow, type ForwardRow } from "./db";
+import { AliasLimitError, bestBlocklistMatch, blocklistStatements, CATCH_ALL_NOTE, countBlocked, ensureAlias, ensureContact, mapOriginalToForwarded, matchBlockedSenders, matchBlocklist, newId, now, SMTP_AUTO_SOURCE, type AliasRow, type BlocklistRow, type ContactRow, type ForwardRow } from "./db";
 import { cleanAttachment, domainOf, ensureAngle, extractEmail, cleanSubjectLine, formatSenderName, parseBareEmail, normalizeEmail, parseMessageIds, reverseAddress as reverseAddressOf, sanitizeDisplayName } from "./format";
 import { loadLocale, translator } from "./i18n";
 import { getStoredMessage, mailflareConfig, MailflareError, MAX_MESSAGE_BYTES, type StoredMessage } from "./mailflare";
@@ -628,11 +628,12 @@ async function forwardMessage(env: Env, config: AppConfig, input: ForwardInput):
 		await finish(db, forwardId, { ...pendingMeta, ...(archivedId ? { mailbox_message_id: archivedId } : {}), status: "skipped", error: reason });
 		return { status: 200, result: `skipped: ${reason}` };
 	};
-	if (unknown) {
+	const refuseUnknown = async (): Promise<ForwardOutcome> => {
 		const archivedId = shouldStoreSkipped(settings, "unknown_alias") ? await archive("Skipped", "unknown_alias", "no such alias", undefined, true) : null;
 		await finish(db, forwardId, { ...(archivedId ? { mailbox_message_id: archivedId } : {}), status: "skipped", error: "no such alias" });
 		return { status: 404, result: "no such alias" };
-	}
+	};
+	if (unknown) return await refuseUnknown();
 
 	try {
 		if (isReverseDomainOf(aliasDomain, settings.aliasDomains)) return await skip("the recipient is a reverse alias", "other");
@@ -651,7 +652,13 @@ async function forwardMessage(env: Env, config: AppConfig, input: ForwardInput):
 		const passThrough = input.passThrough && (direct || tooLarge) ? input.passThrough : null;
 		let stored: StoredMessage | null = passThrough ? null : await loadOnce();
 		// No address of its own: the alias follows its domain's default, or the account default.
-		const alias = await ensureAlias(db, aliasAddress, stored?.mailboxId ?? "", { forwardEnabled: settings.autoForwardNewAliases, autoSource: aliasSource }, current);
+		const limits = { perDay: settings.newAliasesPerDay, perSource: settings.newAliasesPerSender };
+		const alias = await ensureAlias(db, aliasAddress, stored?.mailboxId ?? "", { forwardEnabled: settings.autoForwardNewAliases, autoSource: aliasSource, limits }, current).catch((error) => {
+			if (error instanceof AliasLimitError) return null;
+			throw error;
+		});
+		// Other messages took the last places while this one was read: the same answer as when it had come after them.
+		if (!alias) return await refuseUnknown();
 		const aliasTargets = (await effectiveAliasDestinations(db, alias, settings, domainRow?.default_recipient, claimed.recipients)).filter(
 			(addr) => addr === LOCAL_MAILBOX_ADDRESS || !isOwnAddress(addr, [...settings.aliasDomains, aliasDomain]),
 		);

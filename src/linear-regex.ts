@@ -151,7 +151,12 @@ export function compileLinearRegex(pattern: string): LinearRegex | null {
 					} else {
 						for (let n = node.min; n < node.max; n += 1) start = add({ op: "split", next: emit(node.item, start), other: next });
 					}
-					for (let n = 0; n < node.min; n += 1) start = emit(node.item, start);
+					for (let n = 0; n < node.min; n += 1) {
+						const before = start;
+						start = emit(node.item, before);
+						// An empty item adds no state, so MAX_STATES would not end "(((){2000}){2000}){2000}".
+						if (start === before) break;
+					}
 					return start;
 				}
 			}

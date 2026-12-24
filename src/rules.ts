@@ -162,7 +162,8 @@ export function cleanRule(raw: Record<string, unknown>, ownHosts: string[] = [])
 	const conditions = rawConditions.map(cleanCondition).filter((c): c is Condition => !!c);
 	const actions = rawActions.map((action) => cleanAction(action, ownHosts)).filter((a): a is Action => !!a);
 	if (!name || !conditions.length || !actions.length) throw new RuleError("invalid");
-	const rawOp = raw.operator === undefined || raw.operator === null || raw.operator === "" ? "AND" : String(raw.operator).trim().toUpperCase();
+	if (raw.operator !== undefined && raw.operator !== null && typeof raw.operator !== "string") throw new RuleError("invalid");
+	const rawOp = raw.operator === undefined || raw.operator === null || raw.operator === "" ? "AND" : raw.operator.trim().toUpperCase();
 	if (rawOp !== "AND" && rawOp !== "OR") throw new RuleError("invalid");
 	const flag = (value: unknown, fallback: boolean) => (value === undefined ? fallback : value === true || value === 1 || value === "1" || value === "true" || value === "on");
 	return {

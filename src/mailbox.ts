@@ -716,9 +716,11 @@ export async function readMailboxRawBody(
 
 export type MailboxFolderStats = Record<MailboxFolder, { total: number; unread: number }>;
 
-export async function folderStats(db: D1Database): Promise<MailboxFolderStats> {
+/** With `only`, the other folders stay at 0 and their messages are not read. */
+export async function folderStats(db: D1Database, only?: MailboxFolder): Promise<MailboxFolderStats> {
 	const { results } = await db
-		.prepare("SELECT folder, COUNT(*) AS total, SUM(CASE WHEN flags NOT LIKE '%\"\\\\Seen\"%' THEN 1 ELSE 0 END) AS unread FROM mailbox_messages GROUP BY folder")
+		.prepare(`SELECT folder, COUNT(*) AS total, SUM(CASE WHEN flags NOT LIKE '%"\\\\Seen"%' THEN 1 ELSE 0 END) AS unread FROM mailbox_messages ${only ? "WHERE folder = ?" : ""} GROUP BY folder`)
+		.bind(...(only ? [only] : []))
 		.all<{ folder: string; total: number; unread: number }>();
 	const stats: MailboxFolderStats = {
 		INBOX: { total: 0, unread: 0 },

@@ -172,6 +172,12 @@ export function htmlToPlainText(html: string): string {
 			i = end < 0 ? html.length : end + 3;
 			continue;
 		}
+		// As in a browser, only a letter, "/", "!" or "?" after it makes a tag: "x < 5" is text.
+		if (!/[a-z/!?]/i.test(html[open + 1] ?? "")) {
+			text += "<";
+			i = open + 1;
+			continue;
+		}
 		const close = html.indexOf(">", open + 1);
 		if (close < 0) break;
 		const tag = /^<\s*(?:(\/)\s*)?([a-zA-Z0-9]+)/.exec(html.slice(open, close + 1));

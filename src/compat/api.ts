@@ -1046,9 +1046,15 @@ api.get("/v1/aliases", async (c) => {
 	});
 });
 
+/** Without the field, as with an empty list, mail goes to the default address. A wrong value must not do that. */
+function recipientIdsOf(input: Record<string, unknown>): unknown[] {
+	const ids = input.recipient_ids ?? [];
+	if (!Array.isArray(ids)) throw new ClientError(422, "The recipient_ids field must be an array.");
+	return ids;
+}
+
 async function resolveRecipientIds(db: D1Database, settings: Settings, rawIds: unknown[]): Promise<string[]> {
-	const ids = [...new Set(rawIds.filter((id): id is string => typeof id === "string" && !!id))];
-	if (rawIds.length > 0 && ids.length === 0) throw new ClientError(400, "Unknown mailbox");
+	const ids = [...new Set(rawIds)];
 	if (!ids.length) return [];
 	const all = await listRecipients(db, settings);
 	const emails: string[] = [];
@@ -1065,8 +1071,7 @@ api.post("/v1/aliases", async (c) => {
 	const settings = c.get("settings");
 	const domain = str(input.domain, 253)?.trim() || settings.aliasDomains[0] || "";
 	const format = str(input.format, 40) ?? settings.randomAliasFormat;
-	const recipientIds = Array.isArray(input.recipient_ids) ? input.recipient_ids : [];
-	const recipientEmails = await resolveRecipientIds(c.env.DB, settings, recipientIds);
+	const recipientEmails = await resolveRecipientIds(c.env.DB, settings, recipientIdsOf(input));
 	const destination = recipientEmails.length === 1 && recipientEmails[0] === settings.defaultDestination ? null : (recipientEmails[0] ?? null);
 	const note = str(input.description) ?? null;
 	const attachedRecipientsOnly = typeof input.attached_recipients_only === "boolean" ? input.attached_recipients_only : undefined;
@@ -1168,8 +1173,7 @@ api.post("/v1/aliases/:id/send-from", async (c) => {
 api.post("/v1/alias-recipients", async (c) => {
 	const input = await body(c);
 	const alias = await addyFind(c, str(input.alias_id, 64) ?? "");
-	const ids = Array.isArray(input.recipient_ids) ? input.recipient_ids : [];
-	const emails = await resolveRecipientIds(c.env.DB, c.get("settings"), ids);
+	const emails = await resolveRecipientIds(c.env.DB, c.get("settings"), recipientIdsOf(input));
 	await setAliasRecipients(c.env.DB, [alias.address], emails, c.get("settings").defaultDestination);
 	return c.json({ data: await addyAlias(c, await addyFind(c, alias.uid)) });
 });
@@ -1621,7 +1625,9 @@ async function ruleInput(c: C, existing: Rule | null = null) {
 	});
 	const reqHost = hostnameOf(c.req.url);
 	try {
-		return cleanRule({ ...input, actions }, [...ownHosts(c.get("config")), ...(reqHost ? [reqHost] : [])]);
+		// What an edit leaves out stays as it was: otherwise renaming a rule that is off turned it on again.
+		const before = existing && contents(existing);
+		return cleanRule({ ...before, ...input, actions: before && input.actions === undefined ? before.actions : actions }, [...ownHosts(c.get("config")), ...(reqHost ? [reqHost] : [])]);
 	} catch (error) {
 		if (error instanceof RuleError) throw new ClientError(...RULE_ERRORS[error.reason]);
 		throw error;
