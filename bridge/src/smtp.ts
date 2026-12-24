@@ -24,6 +24,8 @@ const MAX_DATA_LINES = 200_000;
 const MAX_LINE_BYTES = 64 * 1024;
 /** RFC 5321 4.5.3.1.4 allows a command 512 octets, and extensions add to that. */
 const MAX_COMMAND_CHARS = 4096;
+/** Lines that may wait to be handled before sign-in. */
+const MAX_PREAUTH_LINES = 128;
 /** An idle session is closed after this long (RFC 5321 4.5.3.2 suggests 5 minutes per command). */
 const IDLE_TIMEOUT_MS = 10 * 60_000;
 
@@ -379,13 +381,24 @@ export function attachSmtpSession(socket: Duplex, opts: SmtpServerOptions, initi
 			// Lines are kept as raw bytes; commands are decoded only when they run, so DATA bodies
 			// (which may hold arbitrary 8BITMIME bytes) pass through unmodified.
 			while ((nl = buffer.indexOf(0x0a)) >= 0) {
+				// Each waiting line costs far more memory than its bytes, and pausing the socket does not stop those of
+				// this chunk. Nobody who has yet to sign in has a reason to send this many without waiting for answers.
+				if (!creds && pendingLines >= MAX_PREAUTH_LINES) {
+					write("500 5.5.6 Too many queued commands\r\n");
+					closing = true;
+					clearBuffer();
+					sock.destroy();
+					return;
+				}
+				// `nl` has moved on by the time the line is done.
+				const size = nl + 1;
 				let line = buffer.subarray(0, nl);
 				buffer = buffer.subarray(nl + 1);
 				const crlf = line.length > 0 && line[line.length - 1] === 0x0d;
 				if (crlf) line = line.subarray(0, line.length - 1);
 				const gen = generation;
 				pendingLines += 1;
-				queuedBytes += nl + 1;
+				queuedBytes += size;
 				if (!paused && pendingLines >= 512 && typeof sock.pause === "function") {
 					paused = true;
 					sock.pause();
@@ -411,7 +424,7 @@ export function attachSmtpSession(socket: Duplex, opts: SmtpServerOptions, initi
 					.then(() => drained(activeSocket))
 					.then(() => {
 						pendingLines = Math.max(0, pendingLines - 1);
-						queuedBytes -= nl + 1;
+						queuedBytes -= size;
 						if (paused && pendingLines < 128 && typeof sock.resume === "function") {
 							paused = false;
 							sock.resume();

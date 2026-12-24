@@ -105,7 +105,7 @@ import { addressedTo, handleReverseAliasMail, NOT_ADDRESSED } from "./reply";
 import { blockStatement, parseBlockEntries } from "./blocklist";
 import { createLabel, deleteLabel, LabelError, labelsOf, listLabels, MAX_LABELS, setAliasLabels, toggleAliasLabels, updateLabel } from "./labels";
 import { ruleNotice } from "./rule-text";
-import { cleanRule, createRule, deleteRule, getRule, listRules, MAX_CONDITIONS, MAX_RULES, MAX_VALUE_LENGTH, MAX_VALUES, moveRule, RuleError, runRules, setRuleActive, unusableRules, updateRule, webhookKey, webhookUrls, type Rule } from "./rules";
+import { cleanRule, createRule, deleteRule, getRule, listRules, MAX_CONDITIONS, MAX_RULES, MAX_VALUE_LENGTH, MAX_VALUES, moveRule, noteDecides, RuleError, runRules, setRuleActive, unusableRules, updateRule, webhookKey, webhookUrls, type Rule } from "./rules";
 import { isRandomAliasFormat, loadSettings, MAX_ALIAS_DOMAINS, normalizeSettings, saveSettingKeys, settingsFromRows, type Settings } from "./settings";
 import {
 	aiSettingsPage,
@@ -416,6 +416,16 @@ function turnsEncryptionOff(raw: Record<string, unknown>): boolean {
 		if (error instanceof RuleError) return false;
 		throw error;
 	}
+}
+
+/** Null when these aliases may get this note. A rule may encrypt or hold back their mail because of the one they have. */
+async function askBeforeNote(c: C, addresses: string[], note: string | null): Promise<Response | null> {
+	const [rules, { results }] = await Promise.all([
+		listRules(c.env.DB),
+		c.env.DB.prepare("SELECT address, note FROM aliases WHERE deleted_at IS NULL AND address IN (SELECT value FROM json_each(?))").bind(JSON.stringify(addresses)).all<{ address: string; note: string | null }>(),
+	]);
+	const decided = results.find((alias) => noteDecides(rules, alias.note, note));
+	return askBeforeWeaker(c, !!decided, decided?.address ?? "");
 }
 
 /** The same for a change that would let mail out unencrypted: `what` names the rule or address. */
@@ -2745,6 +2755,10 @@ app.post("/aliases/bulk", async (c) => {
 		if (ask) return ask;
 		return done("notice.bulkDone", { count: String((await forwardTo(db, ids, given.emails)).at(-1)!.meta.changes) });
 	}
+	if (action === "note") {
+		const ask = await askBeforeNote(c, ids, value.slice(0, MAX_NOTE_LENGTH) || null);
+		if (ask) return ask;
+	}
 	if (action === "forget") {
 		// Its published key goes too, and deleting that is asked about.
 		const { results } = await db
@@ -2852,6 +2866,8 @@ app.post("/aliases/:address/note", async (c) => {
 	const address = normalizeEmail(c.req.param("address"));
 	const form = await c.req.parseBody();
 	const note = (typeof form.note === "string" ? form.note : "").trim().slice(0, MAX_NOTE_LENGTH) || null;
+	const ask = await askBeforeNote(c, [address], note);
+	if (ask) return ask;
 	const result = await c.env.DB.prepare("UPDATE aliases SET note = ?, updated_at = ? WHERE address = ? AND deleted_at IS NULL").bind(note, now(), address).run();
 	if (c.req.header("X-Autosave") === "1") {
 		// Saved in place from the alias list or alias page.

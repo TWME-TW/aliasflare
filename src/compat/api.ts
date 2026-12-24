@@ -363,6 +363,7 @@ api.get("/v4/alias/options", async (c) =>
 /** The addresses of a request's mailbox_ids when it chooses several. Null: one or none, which may stand for the default address. */
 async function severalMailboxes(c: C, input: Record<string, unknown>): Promise<string[] | null> {
 	if (!Array.isArray(input.mailbox_ids) || input.mailbox_ids.length < 2) return null;
+	if (input.mailbox_ids.some((id) => typeof id !== "number" && typeof id !== "string")) throw new ClientError(400, "Unknown mailbox");
 	const emails = await resolveRecipientIds(c.env.DB, c.get("settings"), input.mailbox_ids.map(String));
 	return emails.length > 1 ? emails : null;
 }

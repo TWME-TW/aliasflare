@@ -14,6 +14,7 @@ import { isForwardMode, newId, now, type ForwardMode } from "./db";
 import { splitLabels } from "./export";
 import { cleanDisplayName, domainOf, extractEmail, makeReverseLocal, normalizeEmail } from "./format";
 import { aliasDomainOfReverse, isOwnAddress } from "./domains";
+import { listKnownDestinationEmails } from "./compat/aliases";
 import { MAX_RECIPIENTS_PER_ALIAS } from "./recipients";
 import type { Settings } from "./settings";
 import { discard, readTextLimited } from "./streams";
@@ -724,11 +725,8 @@ export async function importAliases(
 	const list = selection.chosen;
 	// Forwarding addresses already in use here. Others from the import are only taken when asked:
 	// every forwarding address can write through reverse aliases and appears in the apps.
-	const known = new Set<string>([settings.defaultDestination].filter(Boolean).map((email) => email.toLowerCase()));
-	const { results: used } = await db
-		.prepare("SELECT DISTINCT destination FROM aliases WHERE destination IS NOT NULL AND imported_from IS NULL AND deleted_at IS NULL")
-		.all<{ destination: string }>();
-	for (const row of used) known.add(row.destination.toLowerCase());
+	// In use is what the passkey check means by it too: also an address that is only the second of an alias.
+	const known = await listKnownDestinationEmails(db, settings);
 	const existing = new Set<string>();
 	// One query for every address, not one per chunk: on the Workers Free plan a request may
 	// make only 50 D1 queries in all.

@@ -794,17 +794,9 @@ async function forwardMessage(env: Env, config: AppConfig, input: ForwardInput):
 				}
 			}
 			const contact = await ensureContact(db, aliasAddress, primarySender, null, settings.includeSenderInReverseAlias);
-			let passedOn = false;
-			for (const target of sendTo) {
-				try {
-					await passThrough(target);
-					passedOn = true;
-				} catch (error) {
-					// As for rewritten mail: once one copy is out, trying again would send it twice.
-					if (!passedOn) throw error;
-					partialFailures.push(`${target}: ${error instanceof Error ? error.message : String(error)}`.slice(0, 300));
-				}
-			}
+			const { reached, failures } = await sendToEach(sendTo, (target) => target, passThrough);
+			partialFailures.push(...failures);
+			const passedOn = reached.length > 0;
 			let keptId: string | null = null;
 			if (alsoStoreLocal) {
 				keptId = passedOn ? await archive("INBOX", "local_mailbox", "stored in built-in mailbox", undefined, true) : (await keepLocally()).id;
@@ -819,7 +811,7 @@ async function forwardMessage(env: Env, config: AppConfig, input: ForwardInput):
 				await db.batch([
 					db
 						.prepare("UPDATE forwards SET status = 'sent', error = ?, contact_id = ?, recipient_email = ?, mailbox_message_id = ?, updated_at = ? WHERE id = ?")
-						.bind([why, ...(partialFailures.length ? [`not sent to ${partialFailures.join("; ")}`] : [])].join("; ").slice(0, 1000), contact.id, sendTo[0] ?? LOCAL_MAILBOX_ADDRESS, keptId, sentAt, forwardId),
+						.bind([why, ...(partialFailures.length ? [`not sent to ${partialFailures.join("; ")}`] : [])].join("; ").slice(0, 1000), contact.id, reached[0] ?? LOCAL_MAILBOX_ADDRESS, keptId, sentAt, forwardId),
 					db.prepare("UPDATE aliases SET last_used_at = ? WHERE address = ?").bind(sentAt, aliasAddress),
 					db.prepare("UPDATE contacts SET forward_count = forward_count + 1, last_forward_at = ? WHERE id = ?").bind(sentAt, contact.id),
 				]);
@@ -966,8 +958,7 @@ async function forwardMessage(env: Env, config: AppConfig, input: ForwardInput):
 		// Free up to 25 MiB before the message is rebuilt or encrypted, when nothing after this stores it (no
 		// more skips from here). It is kept whole or not at all: a cut one would be stored as if it were complete.
 		if (!settings.storeFailed && !settings.storeForwardedCopy && !alsoStoreLocal) cachedStored = null;
-		const primaryRecipient = activeTargets[0]?.email ?? LOCAL_MAILBOX_ADDRESS;
-		lastRecipientEmail = primaryRecipient;
+		lastRecipientEmail = activeTargets[0]?.email ?? LOCAL_MAILBOX_ADDRESS;
 
 		// Thread forwarded copies together: point at the copies the user's client already has.
 		const parentIds = [...parseMessageIds(email.inReplyTo), ...parseMessageIds(email.references).slice(-MAX_REFERENCES)];
@@ -1081,29 +1072,32 @@ async function forwardMessage(env: Env, config: AppConfig, input: ForwardInput):
 		// recipient would otherwise fail the message after the first had it already.
 		// recipientPolicies() already loaded pgp_keys for every external target above.
 		const plans: { recipient: string; policy: (typeof activeTargets)[number]["policy"]; pgpKey: Awaited<ReturnType<typeof anyPgpKeyFor>> }[] = [];
+		const withoutKey: string[] = [];
 		for (const { email: recipient, policy } of activeTargets) {
 			const wantsEncryption =
 				!encryptedAlready &&
 				(rules.encryption !== undefined ? rules.encryption : policy.shouldEncrypt || settings.pgpRecipients.includes(normalizeEmail(recipient)));
 			const pgpKey = wantsEncryption ? policy.pgpKey : null;
-			if (wantsEncryption && !pgpKey) {
-				const errMsg = "not sent: this forwarding address has PGP encryption on, but its key is missing";
-				const archivedId = settings.storeFailed ? await archive("Failed", "failed", errMsg, undefined, true) : null;
-				await finish(db, forwardId, {
-					...pendingMeta,
-					status: "failed",
-					error: errMsg,
-					recipient_email: recipient,
-					...(archivedId ? { mailbox_message_id: archivedId } : {}),
-				});
-				return { status: 200, result: "not sent: cannot encrypt" };
-			}
-			plans.push({ recipient, policy, pgpKey });
+			if (wantsEncryption && !pgpKey) withoutKey.push(recipient);
+			else plans.push({ recipient, policy, pgpKey });
+		}
+		const missingKey = "this forwarding address has PGP encryption on, but its key is missing";
+		// The other addresses still get theirs. When there are none, that is all there is to record.
+		if (withoutKey.length && !plans.length && !alsoStoreLocal) {
+			const errMsg = `not sent: ${missingKey}`;
+			const archivedId = settings.storeFailed ? await archive("Failed", "failed", errMsg, undefined, true) : null;
+			await finish(db, forwardId, {
+				...pendingMeta,
+				status: "failed",
+				error: errMsg,
+				recipient_email: withoutKey[0],
+				...(archivedId ? { mailbox_message_id: archivedId } : {}),
+			});
+			return { status: 200, result: "not sent: cannot encrypt" };
 		}
 
 		let firstResult: { messageId?: string } | undefined;
-		const partialFailures: string[] = [];
-		for (const { recipient, policy, pgpKey } of plans) {
+		const { reached, failures } = await sendToEach(plans, (plan) => plan.recipient, async ({ recipient, policy, pgpKey }) => {
 			const stripKeys = policy.removePgpKeys;
 			const stripSigs = policy.removePgpSignatures;
 			const targetKept = kept && !(pgp === "signed" && (stripSigs || (stripKeys && hasPgpKey))) ? kept : null;
@@ -1132,24 +1126,16 @@ async function forwardMessage(env: Env, config: AppConfig, input: ForwardInput):
 			// Inline PGP carries one text part only: with attachments, PGP/MIME keeps them. Nor can it hide a
 			// subject, which would go out in the clear for an address set to hide it.
 			const inline = !!pgpKey && policy.inlineEncryption && !policy.protectedHeaders && !pgpKey.hide_subject && !targetKept && outgoing.attachments.length === 0;
-			let result: { messageId?: string };
-			try {
-				result = pgpKey
-					? inline
-						? await sendInlineEncrypted(env, outgoing, pgpKey)
-						: await sendEncrypted(env, outgoing, { ...pgpKey, hide_subject: policy.protectedHeaders ? 1 : pgpKey.hide_subject }, targetKept ?? undefined)
-					: targetKept
-						? await sendKept(env, outgoing, targetKept)
-						: ((await env.EMAIL.send(outgoing)) as { messageId?: string } | undefined) ?? {};
-			} catch (error) {
-				// Before anything went out a failure is the message's: Email Routing tries again. After
-				// one copy went out, a retry would send that copy twice, so the rest is only noted.
-				if (!firstResult) throw error;
-				partialFailures.push(`${recipient}: ${error instanceof Error ? error.message : String(error)}`.slice(0, 300));
-				continue;
-			}
+			const result: { messageId?: string } = pgpKey
+				? inline
+					? await sendInlineEncrypted(env, outgoing, pgpKey)
+					: await sendEncrypted(env, outgoing, { ...pgpKey, hide_subject: policy.protectedHeaders ? 1 : pgpKey.hide_subject }, targetKept ?? undefined)
+				: targetKept
+					? await sendKept(env, outgoing, targetKept)
+					: ((await env.EMAIL.send(outgoing)) as { messageId?: string } | undefined) ?? {};
 			firstResult ??= result;
-		}
+		});
+		const partialFailures = [...withoutKey.map((address) => `${address}: ${missingKey}`), ...failures];
 		const archivedId =
 			alsoStoreLocal || settings.storeForwardedCopy
 				? await archive(
@@ -1187,7 +1173,7 @@ async function forwardMessage(env: Env, config: AppConfig, input: ForwardInput):
 						contact.id,
 						ensureAngle(result.messageId) ?? null,
 						body.trackersRemoved,
-						primaryRecipient,
+						reached[0] ?? LOCAL_MAILBOX_ADDRESS,
 						partialFailures.length ? `not sent to ${partialFailures.join("; ")}`.slice(0, 1000) : null,
 						archivedId,
 						sentAt,
@@ -1224,6 +1210,38 @@ async function forwardMessage(env: Env, config: AppConfig, input: ForwardInput):
 		console.error("Forward failed", event.messageId, message);
 		return { status: 500, result: "failed" };
 	}
+}
+
+/**
+ * Sends a message to each recipient, one after another. One address that does not work (not verified any more,
+ * say) must not keep the message from the others, whatever their order. Throws only when nobody got it: Email
+ * Routing then tries the whole message again. Once a copy is out that would send it twice, so an address that
+ * failed gets its second try here, and what still fails is only noted.
+ */
+async function sendToEach<T>(targets: T[], addressOf: (target: T) => string, send: (target: T) => Promise<void>): Promise<{ reached: string[]; failures: string[] }> {
+	const reached: string[] = [];
+	const failures: string[] = [];
+	const failed: T[] = [];
+	let firstError: unknown;
+	for (const target of targets) {
+		try {
+			await send(target);
+			reached.push(addressOf(target));
+		} catch (error) {
+			if (!failed.length) firstError = error;
+			failed.push(target);
+		}
+	}
+	if (failed.length && !reached.length) throw firstError;
+	for (const target of failed) {
+		try {
+			await send(target);
+			reached.push(addressOf(target));
+		} catch (error) {
+			failures.push(`${addressOf(target)}: ${error instanceof Error ? error.message : String(error)}`.slice(0, 300));
+		}
+	}
+	return { reached, failures };
 }
 
 /** Re-sends a stored mailbox message (e.g. from Failed or Skipped) through the forwarding pipeline. */
