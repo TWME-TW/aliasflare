@@ -151,7 +151,14 @@ function callId(value: unknown, seen: Set<string>): string {
 
 export function openAiBody(options: AiOptions, system: string, tools: ToolSpec[], messages: ChatMessage[], from: string): Json {
 	const out: Json[] = [{ role: "system", content: system }];
-	for (const message of messages) {
+	let lastUser = -1;
+	for (let i = messages.length - 1; i >= 0; i -= 1) {
+		if (messages[i]!.role === "user") {
+			lastUser = i;
+			break;
+		}
+	}
+	for (const [index, message] of messages.entries()) {
 		if (message.role === "user") out.push({ role: "user", content: userText(message) });
 		else if (message.role === "tool") for (const result of message.results) out.push({ role: "tool", tool_call_id: result.id, content: result.content });
 		else {
@@ -160,8 +167,8 @@ export function openAiBody(options: AiOptions, system: string, tools: ToolSpec[]
 				role: "assistant",
 				content: saidText(message) || (calls.length ? null : ""),
 				...(calls.length ? { tool_calls: calls } : {}),
-				// DeepSeek and others want their reasoning back while a tool loop goes on.
-				...(message.from === from && isObject(message.raw) ? message.raw : {}),
+				// DeepSeek and others want their reasoning back while the current turn's tool loop goes on.
+				...(index > lastUser && message.from === from && isObject(message.raw) ? message.raw : {}),
 			});
 		}
 	}

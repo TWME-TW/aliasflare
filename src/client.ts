@@ -108,8 +108,9 @@ export const PASSKEY_SCRIPT = `
       if (event.defaultPrevented || !form.reportValidity()) return;
       const submitter = event.submitter;
       if (submitter && submitter.hasAttribute && submitter.hasAttribute("data-no-reauth")) return;
-      // data-reauth="a b" asks only when one of these fields got a new value.
-      const fields = form.dataset.reauth ? form.dataset.reauth.split(" ") : [];
+      // data-reauth="a b" asks only when one of these fields got a new value (a submitter may override with data-reauth-fields).
+      const reauthAttr = (submitter && submitter.dataset && submitter.dataset.reauthFields !== undefined) ? submitter.dataset.reauthFields : form.dataset.reauth;
+      const fields = reauthAttr ? reauthAttr.split(" ") : [];
       if (fields.length && !fields.some((name) => {
         const field = form.elements[name];
         if (!field) return false;
@@ -130,7 +131,7 @@ export const PASSKEY_SCRIPT = `
           hidden.value = submitter.value || "";
           form.appendChild(hidden);
         }
-        form.submit();
+        HTMLFormElement.prototype.submit.call(form);
       } catch (error) {
         failed(form, error);
         if (button) { button.disabled = false; button.removeAttribute("aria-busy"); }
@@ -656,7 +657,7 @@ export const APP_SCRIPT = `(() => {
   document.addEventListener("change", (event) => {
     const form = event.target.multiple && event.target.closest("form[data-more]");
     if (!form) return;
-    const emails = event.target.value.split(",").filter(Boolean);
+    const emails = event.target.value.split(",").map((v) => v.trim()).filter(Boolean);
     form.dataset.more = emails.length > 1 ? "+" + (emails.length - 1) : "";
     event.target.title = emails.join(", ");
   });

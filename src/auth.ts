@@ -15,7 +15,7 @@ import type { Settings } from "./settings";
 export type AppEnv = { Bindings: Env; Variables: { config: AppConfig; t: Translate; settings?: Settings; session?: SessionState } };
 
 /** The session row the cookie names, read with the configuration: whether it is live, and its timestamps. */
-export type SessionState = { id: string; live: boolean; seen?: number | null; verified?: number | null };
+export type SessionState = { id: string; live: boolean; seen?: number | null; verified?: number | null; sigVerified?: boolean };
 
 // Sent as __Host-af_session and __Host-af_challenge: Secure, Path=/ and no Domain, so a
 // sibling subdomain cannot set or overwrite them.
@@ -85,13 +85,17 @@ export const LIVE_SESSION =
 	"SELECT 1 AS ok, s.last_seen_at AS seen, s.verified_at AS verified FROM sessions s JOIN passkeys p ON p.id = s.passkey_id WHERE s.id = ? AND s.expires_at >= ?";
 
 export async function isSignedIn(c: Context<AppEnv>): Promise<boolean> {
+	const known = c.get("session");
+	if (known?.sigVerified) return known.live;
 	const id = await sessionId(c);
 	if (!id) return false;
 	// Already read with the configuration; the signature, checked just now, says the id is ours.
-	const known = c.get("session");
-	if (known && known.id === id) return known.live;
+	if (known && known.id === id) {
+		known.sigVerified = true;
+		return known.live;
+	}
 	const row = await c.env.DB.prepare(LIVE_SESSION).bind(id, now()).first<{ ok: number; seen: number | null; verified: number | null }>();
-	c.set("session", { id, live: !!row, seen: row?.seen ?? null, verified: row?.verified ?? null });
+	c.set("session", { id, live: !!row, seen: row?.seen ?? null, verified: row?.verified ?? null, sigVerified: true });
 	return !!row;
 }
 

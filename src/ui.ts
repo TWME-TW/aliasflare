@@ -1555,7 +1555,7 @@ ${checkbox("wkdHost", false, t("cf.wkdHost"), t("cf.wkdHostHelp"))}
 </ol>
 </details>
 </section>
-<form method="post" action="/connection" class="sections"${hasOutboundKey || hasApiKey || hasWebhookSecret || hasS3Secret ? html` data-reauth` : html` data-reauth="publicUrl mailflareUrl outboundProvider outboundApiKey smtpHost smtpPort smtpSecurity mailgunRegion sesRegion customUrl customHeaders customBody mailboxS3Endpoint mailboxS3Bucket"`}>
+<form method="post" action="/connection" class="sections"${hasOutboundKey || hasApiKey || hasWebhookSecret || hasS3Secret ? html` data-reauth` : html` data-reauth="publicUrl mailflareUrl outboundProvider outboundApiKey smtpHost smtpPort smtpSecurity smtpUsername mailgunRegion sesRegion sesAccessKeyId mailbabyOrderId customUrl customHeaders customBody mailboxS3Endpoint mailboxS3Bucket"`}>
 ${errorBox(t)}
 <section id="sending">
 <h2>${t("conn.sendingTitle")}</h2>
@@ -2396,7 +2396,7 @@ ${checkbox("wkdHost", false, t("cf.wkdHost"), t("cf.wkdHostHelp"))}
 
 <div class="wizard-actions">
 <button class="primary" name="intent" value="cloudflare">${t("onb.saveAndSetup")}</button>
-<button name="intent" value="save" data-no-reauth>${t("onb.saveContinue")}</button>
+<button name="intent" value="save" data-reauth-fields="defaultDestination">${t("onb.saveContinue")}</button>
 <a class="btn-link" href="/onboarding?step=2">${t("onb.skipMigrate")}</a>
 </div>
 </form>

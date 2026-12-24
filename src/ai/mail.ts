@@ -17,6 +17,8 @@ const MAX_LISTED = 50;
 const MAX_TEXT = 8_000;
 /** What is looked at to get them: markup and padding take room. */
 const MAX_SOURCE = 300_000;
+/** Cap raw bytes passed into PostalMime so multi-MB attachments cannot OOM the Worker isolate. */
+const MAX_PARSE_BYTES = 4 * 1024 * 1024;
 
 /** A message on a card: enough for the owner to know it, and to notice that it moved since. */
 export type MailRef = { id: string; folder: MailboxFolder; from: string; to: string; subject: string; alias: string | null; at: number };
@@ -33,13 +35,16 @@ export async function listMail(db: D1Database, args: Json): Promise<{ data: unkn
 		data: {
 			messages: messages.map((message) => {
 				const fromName = message.from_name ? plainLine(message.from_name).slice(0, 120) : "";
+				const fromAddress = plainLine(message.from_address).slice(0, 320);
+				const toAddress = plainLine(message.to_address).slice(0, 320);
+				const aliasAddress = message.alias_address ? plainLine(message.alias_address).slice(0, 320) : null;
 				const reason = message.reason_detail ? plainLine(message.reason_detail).slice(0, 200) : "";
 				return {
 					id: message.id,
 					folder: message.folder,
-					from: fromName ? `${fromName} <${message.from_address}>` : message.from_address,
-					to: message.to_address,
-					alias: message.alias_address,
+					from: fromName ? `${fromName} <${fromAddress}>` : fromAddress,
+					to: toAddress,
+					alias: aliasAddress,
 					subject: plainLine(message.subject).slice(0, 200),
 					at: new Date(message.created_at * 1000).toISOString(),
 					unread: !message.flags.includes("\\Seen"),
@@ -105,14 +110,16 @@ export async function readMail(env: Env, config: AppConfig, id: string): Promise
 	const message = await getMailboxMessage(env.DB, id);
 	if (!message) return null;
 	const raw = await readMailboxRaw(env, config, message);
-	const parsed = raw ? await PostalMime.parse(raw, { attachmentEncoding: "arraybuffer" }).catch(() => null) : null;
-	if (!parsed) return { text: null, cut: false, attachments: [] };
+	const rawTruncated = !!raw && raw.byteLength > MAX_PARSE_BYTES;
+	const slice = raw ? (rawTruncated ? raw.subarray(0, MAX_PARSE_BYTES) : raw) : null;
+	const parsed = slice ? await PostalMime.parse(slice, { attachmentEncoding: "arraybuffer" }).catch(() => null) : null;
+	if (!parsed) return { text: null, cut: rawTruncated, attachments: [] };
 	const parsedText = parsed.text ? plain(parsed.text.slice(0, MAX_SOURCE)) : "";
 	const source = parsedText ? parsed.text! : (parsed.html ?? "");
 	const text = parsedText || plain(htmlToPlainText(source.slice(0, MAX_SOURCE)));
 	return {
 		text: text.slice(0, MAX_TEXT).replace(/[\ud800-\udbff]$/, "") || null,
-		cut: text.length > MAX_TEXT || source.length > MAX_SOURCE,
+		cut: rawTruncated || text.length > MAX_TEXT || source.length > MAX_SOURCE,
 		attachments: parsed.attachments.slice(0, 20).map((attachment, index) => plainLine(attachment.filename ?? "").slice(0, 100) || `attachment-${index + 1}`),
 	};
 }

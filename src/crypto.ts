@@ -1,7 +1,16 @@
 const encoder = new TextEncoder();
+const MAX_HMAC_KEY_CACHE = 32;
+/** Keys, not promises of them: one request must not wait for what another began. */
+const hmacKeyCache = new Map<string, CryptoKey>();
 
 async function hmacKey(secret: string): Promise<CryptoKey> {
-	return crypto.subtle.importKey("raw", encoder.encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+	let cached = hmacKeyCache.get(secret);
+	if (!cached) {
+		cached = await crypto.subtle.importKey("raw", encoder.encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+		if (hmacKeyCache.size >= MAX_HMAC_KEY_CACHE) hmacKeyCache.clear();
+		hmacKeyCache.set(secret, cached);
+	}
+	return cached;
 }
 
 export async function hmacHex(secret: string, data: string): Promise<string> {
@@ -38,10 +47,19 @@ export function bytesToBase64(bytes: Uint8Array): string {
 
 /** Decodes strict Base64 (ignoring ASCII whitespace) into a Uint8Array, or null if malformed. */
 export function base64ToBytes(b64: string): Uint8Array | null {
-	const cleaned = b64.replace(/\s+/g, "");
-	if (!cleaned) return new Uint8Array(0);
-	// One look for a wrong character: a pattern repeated over a message of some MB overflows the regex stack.
-	if (cleaned.length % 4 || /[^A-Za-z0-9+/]/.test(cleaned.replace(/={1,2}$/, ""))) return null;
+	const cleaned = /\s/.test(b64) ? b64.replace(/\s+/g, "") : b64;
+	const len = cleaned.length;
+	if (!len) return new Uint8Array(0);
+	// Validate length, trailing padding, and character set in place without copying multi-MB strings.
+	if (len % 4) return null;
+	let bodyEnd = len;
+	if (cleaned.charCodeAt(bodyEnd - 1) === 61) bodyEnd -= 1;
+	if (bodyEnd > 0 && cleaned.charCodeAt(bodyEnd - 1) === 61) bodyEnd -= 1;
+	for (let i = 0; i < bodyEnd; i += 1) {
+		const ch = cleaned.charCodeAt(i);
+		const ok = (ch >= 65 && ch <= 90) || (ch >= 97 && ch <= 122) || (ch >= 48 && ch <= 57) || ch === 43 || ch === 47;
+		if (!ok) return null;
+	}
 	if (typeof Buffer !== "undefined") {
 		const buf = Buffer.from(cleaned, "base64");
 		return new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);

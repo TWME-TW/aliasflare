@@ -113,6 +113,7 @@ export function attachSmtpSession(socket: Duplex, opts: SmtpServerOptions, initi
 			const status = await opts.gateway.status(candidate);
 			if (!status.protocols.smtp) {
 				write("535 5.7.8 SMTP submission is disabled for this account or password\r\n");
+				countFailure();
 				return;
 			}
 			creds = candidate;
@@ -174,6 +175,8 @@ export function attachSmtpSession(socket: Duplex, opts: SmtpServerOptions, initi
 				CRLF.copy(raw, offset);
 				offset += 2;
 			}
+			// Release DATA line chunks before awaiting the gateway upload so they do not double memory usage.
+			parts.length = 0;
 			try {
 				const result = await opts.gateway.smtpSend(creds!, from, rcpts, raw);
 				write(`250 2.0.0 Queued (${cleanProtocolText(result.messageIds[0] ?? "ok", 128)})\r\n`);
@@ -237,7 +240,7 @@ export function attachSmtpSession(socket: Duplex, opts: SmtpServerOptions, initi
 		const upper = line.toUpperCase();
 		if (upper.startsWith("EHLO")) {
 			const caps = [`250-${host}`, `250-SIZE ${MAX_MESSAGE_BYTES}`, "250-8BITMIME"];
-			if (!isSecure && opts.tls) caps.push("250-STARTTLS");
+			if (!isSecure && !creds && opts.tls) caps.push("250-STARTTLS");
 			if (isSecure || opts.allowPlaintextAuth) caps.push("250 AUTH PLAIN LOGIN");
 			else caps[caps.length - 1] = caps[caps.length - 1]!.replace(/^250-/, "250 ");
 			write(`${caps.join("\r\n")}\r\n`);
@@ -248,7 +251,7 @@ export function attachSmtpSession(socket: Duplex, opts: SmtpServerOptions, initi
 			return;
 		}
 		if (upper === "STARTTLS") {
-			if (isSecure || !opts.tls || !(activeSocket instanceof net.Socket)) {
+			if (isSecure || creds || !opts.tls || !(activeSocket instanceof net.Socket)) {
 				write("454 TLS not available\r\n");
 				return;
 			}
@@ -256,10 +259,13 @@ export function attachSmtpSession(socket: Duplex, opts: SmtpServerOptions, initi
 			const rawSock = activeSocket;
 			rawSock.removeAllListeners("data");
 			generation += 1;
+			paused = false;
 			clearBuffer();
 			const tlsSock = new tls.TLSSocket(rawSock, { isServer: true, cert: opts.tls.cert, key: opts.tls.key });
 			activeSocket = tlsSock;
 			isSecure = true;
+			authStage = null;
+			loginUser = "";
 			resetEnvelope();
 			bindSocketEvents(tlsSock);
 			return;
@@ -406,7 +412,7 @@ export function attachSmtpSession(socket: Duplex, opts: SmtpServerOptions, initi
 				const gen = generation;
 				pendingLines += 1;
 				queuedBytes += size;
-				if (!paused && pendingLines >= 512 && typeof sock.pause === "function") {
+				if (!paused && (pendingLines >= 512 || queuedBytes >= MAX_MESSAGE_BYTES) && typeof sock.pause === "function") {
 					paused = true;
 					sock.pause();
 				}
@@ -432,7 +438,7 @@ export function attachSmtpSession(socket: Duplex, opts: SmtpServerOptions, initi
 					.then(() => {
 						pendingLines = Math.max(0, pendingLines - 1);
 						queuedBytes -= size;
-						if (paused && pendingLines < 128 && typeof sock.resume === "function") {
+						if (paused && pendingLines < 128 && queuedBytes < MAX_MESSAGE_BYTES / 4 && typeof sock.resume === "function") {
 							paused = false;
 							sock.resume();
 						}

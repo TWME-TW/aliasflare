@@ -581,7 +581,7 @@ const COLUMNS = {
 };
 
 /** A cell aliasflare's export guarded against spreadsheet formulas, without the guard. */
-const unguard = (value: string | undefined) => (value && /^'[=+\-@\t\r]/.test(value) ? value.slice(1) : value);
+const unguard = (value: string | undefined) => (value && /^''*[=+\-@\t\r]/.test(value) ? value.slice(1) : value);
 
 const truthy = (value: string | undefined) => !value || !/^(false|0|no|off|disabled|inactive)$/i.test(value.trim());
 
@@ -603,9 +603,11 @@ export function parseAliasCsv(input: string): ImportedAlias[] {
 		if (!email) continue;
 		const deleted = (cell(row, "deletedAt") ?? "").trim();
 		const isDeletedSentinel = !deleted || /^(null|none|false|0|-|n\/a)$/i.test(deleted);
-		const destinations = (unguard(cell(row, "destination")) ?? "")
-			.split(/[\s,;]+/)
-			.map((value) => extractEmail(unguard(value)))
+		const rawDestinations = unguard(cell(row, "destination")) ?? "";
+		const destinations = rawDestinations
+			.split(/[,;\r\n]+/)
+			.flatMap((part) => (part.includes("<") ? [part] : part.split(/\s+/)))
+			.map((value) => extractEmail(unguard(value.trim())))
 			.filter((value): value is string => !!value);
 		out.push({
 			...empty(email),
@@ -732,12 +734,19 @@ export async function importAliases(
 	// every forwarding address can write through reverse aliases and appears in the apps.
 	// In use is what the passkey check means by it too: also an address that is only the second of an alias.
 	const known = await listKnownDestinationEmails(db, settings);
+	// One query for the addresses there are and the newest Mailflare mailbox per domain: on the Workers Free
+	// plan a request may make only 50 D1 queries in all.
+	const { results: storedAliases } = await db.prepare("SELECT address, mailbox_id FROM aliases ORDER BY updated_at DESC").all<{ address: string; mailbox_id: string }>();
 	const existing = new Set<string>();
-	// One query for every address, not one per chunk: on the Workers Free plan a request may
-	// make only 50 D1 queries in all.
-	const { results: storedAliases } = await db.prepare("SELECT address FROM aliases").all<{ address: string }>();
 	const wanted = new Set(list.map((alias) => alias.email));
-	for (const row of storedAliases) if (wanted.has(row.address)) existing.add(row.address);
+	const mailboxByDomain = new Map<string, string>();
+	for (const row of storedAliases) {
+		if (wanted.has(row.address)) existing.add(row.address);
+		if (row.mailbox_id) {
+			const domain = domainOf(row.address);
+			if (!mailboxByDomain.has(domain)) mailboxByDomain.set(domain, row.mailbox_id);
+		}
+	}
 	const allOwnDomains = [
 		...new Set([
 			...settings.aliasDomains,
@@ -758,18 +767,6 @@ export async function importAliases(
 	};
 	/** [alias, address, position] of the aliases that forward to several. */
 	const recipients: [string, string, number][] = [];
-
-	// Replies need a Mailflare mailbox; borrow the one of another alias on the same domain until
-	// the alias receives its first message (the webhook corrects it then).
-	// One query for all domains: the newest mailbox per domain.
-	const mailboxByDomain = new Map<string, string>();
-	const { results: mailboxes } = await db
-		.prepare("SELECT address, mailbox_id FROM aliases WHERE mailbox_id != '' ORDER BY updated_at DESC")
-		.all<{ address: string; mailbox_id: string }>();
-	for (const row of mailboxes) {
-		const domain = domainOf(row.address);
-		if (!mailboxByDomain.has(domain)) mailboxByDomain.set(domain, row.mailbox_id);
-	}
 
 	const timestamp = now();
 	const history = (alias: ImportedAlias) => [

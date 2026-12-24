@@ -336,8 +336,9 @@ export function normalizeSettings(raw: Record<string, unknown>): Settings {
 		bannerLocation = DEFAULT_SETTINGS.bannerLocation;
 	}
 	const clampInt = (value: unknown, fallback: number, min: number, max: number) => {
+		if (typeof value !== "number" && (typeof value !== "string" || !value.trim())) return fallback;
 		const n = Math.floor(Number(value));
-		return Number.isFinite(n) && value !== "" && value !== null && value !== undefined ? Math.min(max, Math.max(min, n)) : fallback;
+		return Number.isFinite(n) ? Math.min(max, Math.max(min, n)) : fallback;
 	};
 	return {
 		forwardMethod: raw.forwardMethod === "direct" ? "direct" : "rewrite",
@@ -440,7 +441,7 @@ export async function saveSettingKeys(db: D1Database, values: Partial<Settings>)
 	} else if (toSave.showBanner !== undefined) {
 		toSave.bannerLocation = toSave.showBanner ? "top" : "off";
 	}
-	const entries = Object.entries(toSave);
+	const entries = Object.entries(toSave).filter(([, value]) => value !== undefined);
 	if (!entries.length) return;
 	const statement = db.prepare(
 		"INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value",

@@ -133,6 +133,12 @@ export async function saveConfig(db: D1Database, values: Partial<Record<StoredKe
 
 /** The outbound options that decide where the provider's key goes, or what carries it. */
 const KEY_DESTINATION_OPTIONS = ["smtpHost", "smtpPort", "smtpSecurity", "mailgunRegion", "sesRegion", "customUrl", "customHeaders", "customBody"] as const;
+/** Account/identity options tied to specific outbound providers. */
+const KEY_IDENTITY_OPTIONS = [
+	["smtp", "smtpUsername"],
+	["ses", "sesAccessKeyId"],
+	["mailbaby", "mailbabyOrderId"],
+] as const;
 
 /**
  * True when saving these values would send a stored key somewhere new: another Mailflare address or
@@ -162,7 +168,12 @@ function changesKeyDestination(config: AppConfig, outboundOptions: string): bool
 	const next = normalizeOutboundOptions(JSON.parse(outboundOptions));
 	// Browsers send line breaks as CRLF, whatever was stored.
 	const plain = (value: string | number) => String(value).replace(/\r\n?/g, "\n");
-	return KEY_DESTINATION_OPTIONS.some((key) => plain(next[key]) !== plain(config.outboundOptions[key]));
+	if (KEY_DESTINATION_OPTIONS.some((key) => plain(next[key]) !== plain(config.outboundOptions[key]))) return true;
+	return KEY_IDENTITY_OPTIONS.some(([provider, key]) => {
+		const nextVal = plain(next[key]);
+		const prevVal = plain(config.outboundOptions[key]);
+		return nextVal !== prevVal && (config.outboundProvider === provider || nextVal !== "");
+	});
 }
 
 /**
@@ -312,6 +323,7 @@ export async function loadConfig(env: Env, rows?: { key: string; value: string }
 	const s3BlockedHosts = [publicUrl, siteOrigin, mailflareUrl].map(hostnameOf).filter((host): host is string => !!host);
 	const rawS3Endpoint = pick("mailboxS3Endpoint");
 	const s3PathStyleRaw = pick("mailboxS3PathStyle").toLowerCase();
+	const hasS3Prefix = (typeof env.MAILBOX_S3_PREFIX === "string" && env.MAILBOX_S3_PREFIX.trim() !== "") || Object.hasOwn(stored, "mailboxS3Prefix");
 	const mailboxS3: S3Options = {
 		endpoint: validS3Endpoint(rawS3Endpoint, s3BlockedHosts) ?? "",
 		bucket: normalizeS3Bucket(pick("mailboxS3Bucket")),
@@ -319,7 +331,7 @@ export async function loadConfig(env: Env, rows?: { key: string; value: string }
 		accessKeyId: pick("mailboxS3AccessKeyId").replace(/[\u0000-\u001f]/g, "").slice(0, 128),
 		secretAccessKey: pick("mailboxS3SecretAccessKey").replace(/[\u0000-\u001f]/g, "").slice(0, 256),
 		pathStyle: s3PathStyleRaw ? s3PathStyleRaw !== "false" && s3PathStyleRaw !== "0" : DEFAULT_S3_OPTIONS.pathStyle,
-		prefix: pick("mailboxS3Prefix") ? normalizeS3Prefix(pick("mailboxS3Prefix")) : DEFAULT_S3_OPTIONS.prefix,
+		prefix: hasS3Prefix ? normalizeS3Prefix(pick("mailboxS3Prefix")) : DEFAULT_S3_OPTIONS.prefix,
 	};
 	const aiProvider = ((provider) => (isAiProvider(provider) ? provider : "cloudflare"))(pick("aiProvider").toLowerCase());
 	const aiProblem = aiEnvProblem(env);

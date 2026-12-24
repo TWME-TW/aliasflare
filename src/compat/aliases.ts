@@ -304,13 +304,21 @@ async function digest(text: string): Promise<Uint8Array> {
 	return new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text)));
 }
 
+const MAX_DEST_ID_CACHE = 1000;
+const destinationIdCache = new Map<string, { numId: number; uid: string }>();
+
 /** Stable ids derived from the address: a positive 31-bit integer and a UUID-shaped string. */
 export async function destinationIds(email: string): Promise<{ numId: number; uid: string }> {
+	const cached = destinationIdCache.get(email);
+	if (cached) return cached;
 	const bytes = await digest(`destination:${email}`);
 	const numId = (((bytes[0]! & 0x7f) << 24) | (bytes[1]! << 16) | (bytes[2]! << 8) | bytes[3]!) || 1;
 	const hex = [...bytes.slice(0, 16)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
 	const uid = `${hex.slice(0, 8)}-${hex.slice(8, 12)}-5${hex.slice(13, 16)}-${((parseInt(hex[16]!, 16) & 3) | 8).toString(16)}${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
-	return { numId, uid };
+	const result = { numId, uid };
+	if (destinationIdCache.size >= MAX_DEST_ID_CACHE) destinationIdCache.clear();
+	destinationIdCache.set(email, result);
+	return result;
 }
 
 /**
@@ -628,6 +636,7 @@ export function forgetStatements(db: D1Database, address: string): D1PreparedSta
 		db.prepare(`DELETE FROM contacts WHERE alias_address = ? AND ${ifDeleted}`).bind(address, address),
 		db.prepare(`DELETE FROM wkd_keys WHERE alias_address = ? AND ${ifDeleted}`).bind(address, address),
 		db.prepare(`DELETE FROM alias_labels WHERE alias_address = ? AND ${ifDeleted}`).bind(address, address),
+		db.prepare(`DELETE FROM alias_recipients WHERE alias_address = ? AND ${ifDeleted}`).bind(address, address),
 		db.prepare("DELETE FROM aliases WHERE address = ? AND deleted_at IS NOT NULL").bind(address),
 	];
 }
@@ -637,12 +646,12 @@ export async function forgetAlias(db: D1Database, address: string): Promise<void
 	await forgetAliases(db, [address]);
 }
 
-/** Batch-forgets aliases, keeping each alias's 7 statements atomic in the same batch (14 aliases = 98 statements). */
+/** Batch-forgets aliases, keeping each alias's 8 statements atomic in the same batch (12 aliases = 96 statements). */
 export async function forgetAliases(db: D1Database, addresses: string[]): Promise<void> {
 	if (!addresses.length) return;
 	const ts = now();
-	for (let i = 0; i < addresses.length; i += 14) {
-		const chunk = addresses.slice(i, i + 14);
+	for (let i = 0; i < addresses.length; i += 12) {
+		const chunk = addresses.slice(i, i + 12);
 		await db.batch(chunk.flatMap((address) => [db.prepare("UPDATE aliases SET deleted_at = COALESCE(deleted_at, ?) WHERE address = ?").bind(ts, address), ...forgetStatements(db, address)]));
 	}
 }

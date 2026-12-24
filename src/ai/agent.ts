@@ -129,8 +129,12 @@ async function readMessages(db: D1Database, chatId: string): Promise<{ messages:
 	return { messages: results.map((row) => ({ seq: row.seq, message: JSON.parse(row.content) as ChatMessage, at: row.created_at })), length: results.reduce((sum, row) => sum + row.content.length, 0) };
 }
 
-/** Whether conversation ?1 still belongs to the turn that claimed it until ?2, stopped (between ?3 and ?4) or not. */
-const CLAIMED = "id = ?1 AND (busy_until = ?2 OR busy_until BETWEEN ?3 AND ?4)";
+/** The most bytes a message may take in D1, which holds 2 MB per value. */
+const MAX_STORED_MESSAGE_BYTES = 1_900_000;
+const tooLargeToStore = (text: string) => text.length * 3 > MAX_STORED_MESSAGE_BYTES && new TextEncoder().encode(text).byteLength > MAX_STORED_MESSAGE_BYTES;
+
+/** Whether conversation ?1 still belongs to the turn with claim ?5 that held it until ?2, stopped (between ?3 and ?4) or not. */
+const CLAIMED = "id = ?1 AND claim_id = ?5 AND (busy_until = ?2 OR busy_until BETWEEN ?3 AND ?4)";
 
 /** A turn's hold on its conversation. Without it, nothing is written: the conversation is gone or someone else's. */
 class Claim {
@@ -138,26 +142,35 @@ class Claim {
 	private constructor(
 		private readonly db: D1Database,
 		readonly chatId: string,
+		private readonly claimId: string,
 		private until: number,
 		private readonly hold: number,
 	) {}
 
 	/** `hold` is in seconds, counted anew from every message. */
 	static async take(db: D1Database, chatId: string, hold: number): Promise<Claim | null> {
-		const until = now() + hold;
-		const taken = await db.prepare("UPDATE ai_chats SET busy_until = ?, updated_at = ? WHERE id = ? AND busy_until <= ?").bind(until, now(), chatId, now()).run();
-		return taken.meta.changes ? new Claim(db, chatId, until, hold) : null;
+		const at = now();
+		const until = at + hold;
+		const claimId = newId("cl");
+		const taken = await db.prepare("UPDATE ai_chats SET busy_until = ?, claim_id = ?, updated_at = ? WHERE id = ? AND busy_until <= ?").bind(until, claimId, at, chatId, at).run();
+		return taken.meta.changes ? new Claim(db, chatId, claimId, until, hold) : null;
 	}
 
 	/** Adds a message and holds the conversation for longer, unless the owner stopped the turn. */
 	async append(message: ChatMessage): Promise<StoredMessage> {
 		const at = now();
 		const until = at + this.hold;
+		let serialized = JSON.stringify(message);
+		if (tooLargeToStore(serialized) && message.role === "assistant" && message.raw !== undefined) {
+			const { raw: _raw, ...withoutRaw } = message;
+			message = withoutRaw;
+			serialized = JSON.stringify(message);
+		}
 		const [inserted, extended] = await this.db.batch<{ seq: number }>([
 			this.db
-				.prepare(`INSERT INTO ai_messages (chat_id, content, created_at) SELECT ?1, ?5, ?3 WHERE EXISTS (SELECT 1 FROM ai_chats WHERE ${CLAIMED}) RETURNING seq`)
-				.bind(this.chatId, this.until, at, at + STOP_SECONDS, JSON.stringify(message)),
-			this.db.prepare("UPDATE ai_chats SET busy_until = ? WHERE id = ? AND busy_until = ?").bind(until, this.chatId, this.until),
+				.prepare(`INSERT INTO ai_messages (chat_id, content, created_at) SELECT ?1, ?6, ?3 WHERE EXISTS (SELECT 1 FROM ai_chats WHERE ${CLAIMED}) RETURNING seq`)
+				.bind(this.chatId, this.until, at, at + STOP_SECONDS, this.claimId, serialized),
+			this.db.prepare("UPDATE ai_chats SET busy_until = ? WHERE id = ? AND claim_id = ? AND busy_until = ?").bind(until, this.chatId, this.claimId, this.until),
 		]);
 		const seq = inserted!.results[0]?.seq;
 		if (seq === undefined) throw new LostClaim();
@@ -170,8 +183,8 @@ class Claim {
 	async truncateFrom(seq: number): Promise<void> {
 		const at = now();
 		const [, deletedMessages] = await this.db.batch([
-			this.db.prepare(`DELETE FROM ai_actions WHERE chat_id = ?1 AND message_seq >= ?5 AND EXISTS (SELECT 1 FROM ai_chats WHERE ${CLAIMED})`).bind(this.chatId, this.until, at, at + STOP_SECONDS, seq),
-			this.db.prepare(`DELETE FROM ai_messages WHERE chat_id = ?1 AND seq >= ?5 AND EXISTS (SELECT 1 FROM ai_chats WHERE ${CLAIMED})`).bind(this.chatId, this.until, at, at + STOP_SECONDS, seq),
+			this.db.prepare(`DELETE FROM ai_actions WHERE chat_id = ?1 AND message_seq >= ?6 AND EXISTS (SELECT 1 FROM ai_chats WHERE ${CLAIMED})`).bind(this.chatId, this.until, at, at + STOP_SECONDS, this.claimId, seq),
+			this.db.prepare(`DELETE FROM ai_messages WHERE chat_id = ?1 AND seq >= ?6 AND EXISTS (SELECT 1 FROM ai_chats WHERE ${CLAIMED})`).bind(this.chatId, this.until, at, at + STOP_SECONDS, this.claimId, seq),
 		]);
 		if (!deletedMessages!.meta.changes) throw new LostClaim();
 	}
@@ -182,27 +195,30 @@ class Claim {
 		const at = now();
 		const insert = this.db.prepare(
 			`INSERT INTO ai_actions (id, chat_id, message_seq, call_id, tool, input, status, result, created_at, expires_at)
-			 SELECT ?5, ?1, ?6, ?7, ?8, ?9, ?10, ?11, ?3, ?12 WHERE EXISTS (SELECT 1 FROM ai_chats WHERE ${CLAIMED})`,
+			 SELECT ?6, ?1, ?7, ?8, ?9, ?10, ?11, ?12, ?3, ?13 WHERE EXISTS (SELECT 1 FROM ai_chats WHERE ${CLAIMED})`,
 		);
 		const results = await this.db.batch(
-			rows.map((row) => insert.bind(this.chatId, this.until, at, at + STOP_SECONDS, row.id, row.message_seq, row.call_id, row.tool, row.input, row.status, row.result, row.expires_at)),
+			rows.map((row) => insert.bind(this.chatId, this.until, at, at + STOP_SECONDS, this.claimId, row.id, row.message_seq, row.call_id, row.tool, row.input, row.status, row.result, row.expires_at)),
 		);
 		if (results.some((result) => !result.meta.changes)) throw new LostClaim();
 	}
 
 	release(): Promise<unknown> {
-		return this.db.prepare(`UPDATE ai_chats SET busy_until = 0, updated_at = ?3 WHERE ${CLAIMED}`).bind(this.chatId, this.until, now(), now() + STOP_SECONDS).run();
+		const at = now();
+		return this.db.prepare(`UPDATE ai_chats SET busy_until = 0, claim_id = NULL, updated_at = ?3 WHERE ${CLAIMED}`).bind(this.chatId, this.until, at, at + STOP_SECONDS, this.claimId).run();
 	}
 }
 class LostClaim extends Error {}
 
 /** Tells the turn that runs in a conversation to stop. */
 export async function stopChat(db: D1Database, id: string): Promise<void> {
-	await db.prepare("UPDATE ai_chats SET busy_until = MIN(busy_until, ?) WHERE id = ? AND busy_until > ?").bind(now() + STOP_SECONDS, id, now()).run();
+	const at = now();
+	await db.prepare("UPDATE ai_chats SET busy_until = MIN(busy_until, ?) WHERE id = ? AND busy_until > ?").bind(at + STOP_SECONDS, id, at).run();
 }
 export async function stopRequested(db: D1Database, id: string): Promise<boolean> {
-	const chat = await findChat(db, id);
-	return !!chat && chat.busy_until > now() && chat.busy_until <= now() + STOP_SECONDS;
+	const row = await db.prepare("SELECT busy_until FROM ai_chats WHERE id = ?").bind(id).first<{ busy_until: number }>();
+	const at = now();
+	return !!row && row.busy_until > at && row.busy_until <= at + STOP_SECONDS;
 }
 
 /** Whether the assistant still owes an answer: the turn failed, or the page was left before it began. */
@@ -268,16 +284,18 @@ export async function listChats(db: D1Database): Promise<ChatSummary[]> {
 
 /** Messages of the owner and the assistant with these words in them, the latest first. Not what tools returned. */
 export async function searchChats(db: D1Database, words: string): Promise<FoundMessage[]> {
+	// For plain printable ASCII without JSON-escaped characters, skip json_extract on rows that cannot match.
+	const prefilter = /^[\x20-\x21\x23-\x5b\x5d-\x7e]+$/.test(words) ? "WHERE instr(lower(content), lower(?1)) > 0" : "";
 	// instr and not LIKE: D1 limits LIKE patterns to 50 bytes.
 	const { results } = await db
 		.prepare(
 			`WITH said AS (
-				SELECT seq, chat_id, created_at, CASE WHEN json_extract(content, '$.role') IN ('user', 'assistant') THEN json_extract(content, '$.text') ELSE '' END AS text FROM ai_messages
+				SELECT seq, chat_id, created_at, CASE WHEN json_extract(content, '$.role') IN ('user', 'assistant') THEN json_extract(content, '$.text') ELSE '' END AS text FROM ai_messages ${prefilter}
 			), found AS (
-				SELECT seq, chat_id, created_at, text, instr(lower(text), lower(?)) AS pos FROM said
+				SELECT seq, chat_id, created_at, text, instr(lower(text), lower(?1)) AS pos FROM said
 			)
 			SELECT f.chat_id AS chat, f.seq, ${ownText("ASC")} AS title, (CASE WHEN f.pos > 41 THEN '…' ELSE '' END) || substr(f.text, max(1, f.pos - 40), 200) AS text, f.created_at AS at
-			FROM found f JOIN ai_chats c ON c.id = f.chat_id WHERE f.pos > 0 ORDER BY f.seq DESC LIMIT ?`,
+			FROM found f JOIN ai_chats c ON c.id = f.chat_id WHERE f.pos > 0 ORDER BY f.seq DESC LIMIT ?2`,
 		)
 		.bind(words, MAX_FOUND)
 		.all<FoundMessage>();
@@ -449,7 +467,8 @@ export async function runTurn(context: AiContext, t: Translate, { chat, text, re
 			if (!messages.some((entry) => entry.seq === replace && entry.message.role === "user")) return fail("ai.failed");
 			// Proposals of the part that goes can no longer be approved. What was done stays done and in Activity.
 			await claim.truncateFrom(replace);
-			({ messages, length } = await readMessages(db, chatId));
+			messages = messages.filter((entry) => entry.seq < replace);
+			length = messages.reduce((sum, entry) => sum + JSON.stringify(entry.message).length, 0);
 		}
 		const history = messages.map((entry) => entry.message);
 		const add = async (message: ChatMessage) => {
@@ -508,6 +527,12 @@ export async function runTurn(context: AiContext, t: Translate, { chat, text, re
 			const { seq } = await add({ role: "assistant", text: answer.text, calls: answer.calls, from, raw: answer.raw, stats: stats() });
 			if (answer.text) emit({ type: "text", text: answer.text, seq });
 			if (!answer.calls.length) return emit({ type: "stats", ...stats() });
+			// Stopped while the answer was on its way: its calls do not run. Providers refuse a conversation with a call
+			// that has no answer, so each gets one.
+			if (claim.stopped) {
+				await add({ role: "tool", results: answer.calls.map(({ id, name }) => ({ id, name, content: "Not run: the owner stopped this answer.", error: true })) });
+				return await stop("");
+			}
 			emit({ type: "live", kind: "thinking", text: "", tokens: used.output, exact: used.exact });
 
 			const results: ToolOutput[] = [];

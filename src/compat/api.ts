@@ -364,8 +364,7 @@ api.get("/v4/alias/options", async (c) =>
 /** The addresses of a request's mailbox_ids when it chooses several. Null: one or none, which may stand for the default address. */
 async function severalMailboxes(c: C, input: Record<string, unknown>): Promise<string[] | null> {
 	if (!Array.isArray(input.mailbox_ids) || input.mailbox_ids.length < 2) return null;
-	if (input.mailbox_ids.some((id) => typeof id !== "number" && typeof id !== "string")) throw new ClientError(400, "Unknown mailbox");
-	const emails = await resolveRecipientIds(c.env.DB, c.get("settings"), input.mailbox_ids.map(String));
+	const emails = await resolveRecipientIds(c.env.DB, c.get("settings"), input.mailbox_ids);
 	return emails.length > 1 ? emails : null;
 }
 
@@ -381,6 +380,9 @@ const createCustomAlias = async (c: C) => {
 	// v3 takes mailbox_ids; v2 (the browser extension) uses the default mailbox.
 	const several = await severalMailboxes(c, input);
 	const mailboxIds = Array.isArray(input.mailbox_ids) ? input.mailbox_ids : input.mailbox_id !== undefined ? [input.mailbox_id] : [];
+	if (mailboxIds.length > 0 && typeof mailboxIds[0] !== "number" && typeof mailboxIds[0] !== "string") {
+		throw new ClientError(400, "Unknown mailbox");
+	}
 	const destination = await resolveDestination(c.env.DB, c.get("settings"), suffix.slice(at + 1), mailboxIds[0] as number | undefined);
 	const alias = await createAlias(c.env.DB, c.get("settings"), {
 		localPart: prefix + suffix.slice(0, at),
@@ -448,6 +450,12 @@ api.post("/aliases/:id/toggle", async (c) => {
 const updateSlAlias = async (c: C) => {
 	const alias = await slFindAlias(c);
 	const input = await body(c);
+	if (Array.isArray(input.mailbox_ids)) {
+		if (!input.mailbox_ids.length) throw new ClientError(400, "Choose at least one mailbox.");
+		if (input.mailbox_ids.some((id) => typeof id !== "number" && typeof id !== "string")) {
+			throw new ClientError(400, "Unknown mailbox");
+		}
+	}
 	const note = input.note === null ? null : str(input.note);
 	await requireNote(c, alias, note);
 	const several = await severalMailboxes(c, input);
@@ -1090,7 +1098,13 @@ function recipientIdsOf(input: Record<string, unknown>): unknown[] {
 }
 
 async function resolveRecipientIds(db: D1Database, settings: Settings, rawIds: unknown[]): Promise<string[]> {
-	const ids = [...new Set(rawIds)];
+	const normalized: string[] = [];
+	for (const raw of rawIds) {
+		if (typeof raw === "string") normalized.push(raw);
+		else if (typeof raw === "number" && Number.isFinite(raw)) normalized.push(String(raw));
+		else throw new ClientError(400, "Unknown mailbox");
+	}
+	const ids = [...new Set(normalized)];
 	if (!ids.length) return [];
 	if (ids.length > MAX_RECIPIENTS_PER_ALIAS) throw new ClientError(422, `An alias can have at most ${MAX_RECIPIENTS_PER_ALIAS} recipients.`);
 	const all = await listRecipients(db, settings);
@@ -1098,7 +1112,7 @@ async function resolveRecipientIds(db: D1Database, settings: Settings, rawIds: u
 	for (const id of ids) {
 		const match = all.find((r) => r.id === id || String(r.numId) === id);
 		if (!match) throw new ClientError(400, "Unknown mailbox");
-		emails.push(match.email);
+		if (!emails.includes(match.email)) emails.push(match.email);
 	}
 	return emails;
 }

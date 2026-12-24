@@ -160,7 +160,7 @@ export function attachImapSession(socket: Duplex, opts: ImapServerOptions, initi
 	let idleTimer: ReturnType<typeof setInterval> | null = null;
 	let idleInFlight = false;
 	let pendingAuthPlainTag: string | null = null;
-	let pendingAppend: { tag: string; folder: string; flags: string[]; remaining: number; chunks: Buffer[] } | null = null;
+	let pendingAppend: { tag: string; folder: string; flags: string[]; size: number; remaining: number; chunks: Buffer[] } | null = null;
 	let buffer: Buffer<ArrayBufferLike> = Buffer.alloc(0);
 	// Accumulate incoming TCP chunks without O(n^2) Buffer.concat on every packet.
 	let pendingChunks: Buffer[] = [];
@@ -168,6 +168,8 @@ export function attachImapSession(socket: Duplex, opts: ImapServerOptions, initi
 	let processing = Promise.resolve();
 	let pendingCommands = 0;
 	let queuedBytes = 0;
+	let queuedAppendBytes = 0;
+	let paused = false;
 	// Raised by STARTTLS: lines that arrived in the clear behind it are dropped, not run under TLS.
 	let generation = 0;
 	// Set while a line that announced a literal waits for its handler.
@@ -197,6 +199,7 @@ export function attachImapSession(socket: Duplex, opts: ImapServerOptions, initi
 		buffer = Buffer.alloc(0);
 		pendingChunks = [];
 		pendingBytes = 0;
+		pendingAppend = null;
 	};
 
 	const write = (text: string | Buffer) => {
@@ -232,7 +235,7 @@ export function attachImapSession(socket: Duplex, opts: ImapServerOptions, initi
 
 	const capabilities = () => {
 		const caps = ["IMAP4rev1", "MOVE", "SPECIAL-USE", "IDLE", "LITERAL+"];
-		if (!isSecure && opts.tls) caps.push("STARTTLS");
+		if (!isSecure && !creds && opts.tls) caps.push("STARTTLS");
 		if (isSecure || opts.allowPlaintextAuth) caps.push("AUTH=PLAIN");
 		else caps.push("LOGINDISABLED");
 		return caps.join(" ");
@@ -438,7 +441,7 @@ export function attachImapSession(socket: Duplex, opts: ImapServerOptions, initi
 				return;
 			}
 			if (cmd === "STARTTLS") {
-				if (isSecure || !opts.tls || !(activeSocket instanceof net.Socket)) {
+				if (isSecure || creds || !opts.tls || !(activeSocket instanceof net.Socket)) {
 					write(`${tag} BAD STARTTLS unavailable\r\n`);
 					return;
 				}
@@ -446,6 +449,7 @@ export function attachImapSession(socket: Duplex, opts: ImapServerOptions, initi
 				const rawSock = activeSocket;
 				rawSock.removeAllListeners("data");
 				generation += 1;
+				paused = false;
 				clearBuffer();
 				const tlsSock = new tls.TLSSocket(rawSock, { isServer: true, cert: opts.tls.cert, key: opts.tls.key });
 				activeSocket = tlsSock;
@@ -460,7 +464,9 @@ export function attachImapSession(socket: Duplex, opts: ImapServerOptions, initi
 				}
 				const [username, password] = tokenizeArgs(argStr);
 				if (!username || !password) {
+					loginFailures += 1;
 					write(`${tag} BAD Missing username or password\r\n`);
+					if (loginFailures >= MAX_LOGIN_FAILURES) cutOff("Too many failed logins");
 					return;
 				}
 				await verifyAndLogin(tag, username, password);
@@ -621,7 +627,7 @@ export function attachImapSession(socket: Duplex, opts: ImapServerOptions, initi
 				const folder = resolveFolderName(tokens[0] ?? "Sent");
 				const flagTok = tokens.find((t) => t.startsWith("(") && t.endsWith(")"));
 				const flags = flagTok ? flagTok.slice(1, -1).trim().split(/\s+/).filter(Boolean) : [];
-				pendingAppend = { tag, folder, flags, remaining: size, chunks: [] };
+				pendingAppend = { tag, folder, flags, size, remaining: size, chunks: [] };
 				if (!argStr.endsWith("+}")) write("+ Ready for literal data\r\n");
 				return;
 			}
@@ -787,7 +793,9 @@ export function attachImapSession(socket: Duplex, opts: ImapServerOptions, initi
 			return;
 		}
 		if (!status.protocols.imap) {
+			loginFailures += 1;
 			write(`${tag} NO IMAP is disabled for this account or password\r\n`);
+			if (loginFailures >= MAX_LOGIN_FAILURES) cutOff("Too many failed logins");
 			return;
 		}
 		creds = candidate;
@@ -801,7 +809,9 @@ export function attachImapSession(socket: Duplex, opts: ImapServerOptions, initi
 		const username = parts[1] ?? "";
 		const password = parts[2] ?? "";
 		if (!username || !password) {
+			loginFailures += 1;
 			write(`${tag} NO Invalid AUTHENTICATE PLAIN payload\r\n`);
+			if (loginFailures >= MAX_LOGIN_FAILURES) cutOff("Too many failed logins");
 			return;
 		}
 		await verifyAndLogin(tag, username, password);
@@ -810,8 +820,10 @@ export function attachImapSession(socket: Duplex, opts: ImapServerOptions, initi
 	const pump = () => {
 		if (closing) return;
 		// Counted before anything else, also while a literal is awaited, and with the lines that wait behind a
-		// login being checked: unauthenticated clients must not have megabytes kept for them.
-		const buffered = buffer.length + pendingBytes;
+		// login being checked: unauthenticated clients must not have megabytes kept for them, and pipelined
+		// APPEND uploads cannot accumulate unbounded literals in memory while an upload is in flight.
+		const pendingAppendBytes = pendingAppend ? pendingAppend.size - pendingAppend.remaining : 0;
+		const buffered = buffer.length + pendingBytes + queuedAppendBytes + pendingAppendBytes;
 		if (creds ? buffered > MAX_IMAP_BUFFER_BYTES : buffered + queuedBytes > MAX_PREAUTH_BYTES) return cutOff(creds ? "Buffer limit exceeded" : "Line too long");
 		if (!awaitingLiteral) flushChunks();
 		while (buffer.length > 0 && !awaitingLiteral && !closing) {
@@ -832,25 +844,48 @@ export function attachImapSession(socket: Duplex, opts: ImapServerOptions, initi
 					// Consume optional trailing CRLF after literal.
 					if (buffer.length >= 2 && buffer[0] === 13 && buffer[1] === 10) buffer = buffer.subarray(2);
 					else if (buffer.length >= 1 && buffer[0] === 10) buffer = buffer.subarray(1);
-					processing = processing.then(async () => {
-						const as = creds;
-						if (!as) {
-							write(`${job.tag} NO Authentication required\r\n`);
-							return;
-						}
-						lastSaid = Date.now();
-						try {
-							const raw = Buffer.concat(job.chunks);
+					if (pendingCommands >= MAX_PENDING_IMAP_COMMANDS) return cutOff("Too many queued commands");
+					pendingCommands += 1;
+					queuedAppendBytes += job.size;
+					if (!paused && typeof activeSocket.pause === "function") {
+						paused = true;
+						activeSocket.pause();
+					}
+					const gen = generation;
+					processing = processing
+						.then(async () => {
+							if (gen !== generation || closing) {
+								job.chunks.length = 0;
+								return;
+							}
+							const as = creds;
+							if (!as) {
+								job.chunks.length = 0;
+								write(`${job.tag} NO Authentication required\r\n`);
+								return;
+							}
+							lastSaid = Date.now();
+							try {
+								const raw = Buffer.concat(job.chunks);
+								job.chunks.length = 0;
+								await patiently(() => opts.gateway.imapAppend(as, job.folder, raw, job.flags));
+								// The client looks for it at once, and this folder is not read again before that (RFC 3501 6.3.11).
+								if (job.folder === selectedFolder) await refreshSelected().catch(() => undefined);
+								write(`${job.tag} OK APPEND completed\r\n`);
+							} catch (error) {
+								const msg = error instanceof GatewayError ? cleanProtocolText(error.message) : "APPEND failed";
+								write(`${job.tag} NO ${msg}\r\n`);
+							}
+						})
+						.finally(() => {
 							job.chunks.length = 0;
-							await patiently(() => opts.gateway.imapAppend(as, job.folder, raw, job.flags));
-							// The client looks for it at once, and this folder is not read again before that (RFC 3501 6.3.11).
-							if (job.folder === selectedFolder) await refreshSelected().catch(() => undefined);
-							write(`${job.tag} OK APPEND completed\r\n`);
-						} catch (error) {
-							const msg = error instanceof GatewayError ? cleanProtocolText(error.message) : "APPEND failed";
-							write(`${job.tag} NO ${msg}\r\n`);
-						}
-					});
+							pendingCommands = Math.max(0, pendingCommands - 1);
+							queuedAppendBytes = Math.max(0, queuedAppendBytes - job.size);
+							if (paused && queuedAppendBytes === 0 && !closing && !activeSocket.destroyed && typeof activeSocket.resume === "function") {
+								paused = false;
+								activeSocket.resume();
+							}
+						});
 				}
 				continue;
 			}

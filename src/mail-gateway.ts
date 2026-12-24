@@ -164,14 +164,15 @@ mailGateway.use("*", async (c, next) => {
 	}
 	const settings = c.get("settings") ?? (await loadSettings(c.env.DB));
 
-	const disabledError = protocol ? protocolDisabledError(protocol, settings) : null;
+	// Authenticate credentials before checking global protocol toggles so unauthenticated callers
+	// cannot probe which protocols are enabled.
+	const country = ((c.req.raw as Request & { cf?: { country?: string } }).cf?.country ?? "").toUpperCase() || null;
+	const row = await verifyMailPassword(c.env.DB, creds, "status", country);
+	const disabledError = row && protocol ? protocolDisabledError(protocol, settings) : null;
 	if (disabledError) {
 		return c.json({ error: disabledError }, 403);
 	}
-
-	const country = ((c.req.raw as Request & { cf?: { country?: string } }).cf?.country ?? "").toUpperCase() || null;
-	const row = await verifyMailPassword(c.env.DB, creds, protocol ?? "status", country);
-	if (!row) {
+	if (!row || (protocol && !protocolPermitted(protocol, row))) {
 		// Failures are limited per address and username, never by locking out the address: every
 		// mail app behind one bridge shares its IP, so one wrong password must not lock out the rest.
 		// (Mail App Passwords are long and random, so guessing one is not the threat this guards.)
@@ -232,7 +233,12 @@ mailGateway.get("/imap/folders", async (c) => {
 	// STATUS is about one folder, and mail apps send it for each of them.
 	const asked = c.req.query("folder");
 	const only = isMailboxFolder(asked) ? asked : undefined;
-	const [stats, uidStates] = await Promise.all([counted ? folderStats(db, only) : null, allFolderUidStates(db)]);
+	const [stats, uidStates] = await Promise.all([
+		counted ? folderStats(db, only) : null,
+		only
+			? folderUidState(db, only).then((state) => ({ [only]: state }) as Record<MailboxFolder, { uidvalidity: number; uidnext: number }>)
+			: allFolderUidStates(db),
+	]);
 	const folders = (only ? [only] : MAILBOX_FOLDERS).map((name) => ({
 		name,
 		specialUse: SPECIAL_USE[name],
@@ -754,6 +760,15 @@ mailGateway.post("/smtp/send", async (c) => {
 	const sentIds: string[] = [];
 	const notSent: string[] = [];
 	const failures: D1PreparedStatement[] = [];
+	// Pre-encode attachments once outside the recipient loop (up to MAX_SMTP_RECIPIENTS = 20).
+	const mailflareAttachments =
+		viaMailflare && attachments.length
+			? attachments.map((att) => ({
+					filename: att.filename,
+					type: att.type,
+					contentBase64: bytesToBase64(new Uint8Array(att.content as ArrayBuffer)),
+				}))
+			: undefined;
 	for (const [index, to] of recipients.entries()) {
 		const cleanTo = normalizeEmail(to);
 		try {
@@ -767,15 +782,7 @@ mailGateway.post("/smtp/send", async (c) => {
 					html: parsed.html || undefined,
 					...(inReplyTo ? { inReplyTo } : {}),
 					...(references.length ? { references } : {}),
-					...(attachments.length
-						? {
-								attachments: attachments.map((att) => ({
-									filename: att.filename,
-									type: att.type,
-									contentBase64: bytesToBase64(new Uint8Array(att.content as ArrayBuffer)),
-								})),
-							}
-						: {}),
+					...(mailflareAttachments ? { attachments: mailflareAttachments } : {}),
 				});
 				sentIds.push(newId("smtp"));
 			} else {

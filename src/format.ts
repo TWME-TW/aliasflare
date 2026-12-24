@@ -293,7 +293,7 @@ export function replaceAddresses(body: string, replacements: Replacement[], opti
 	if (!map.size) return body;
 	const entries = [...map.keys()].sort((a, b) => b.length - a.length);
 	const prefix = options.encodedPlus ? "(?:(?<![A-Za-z0-9._%+-])|(?<=%[0-9a-f]{2}))" : "(?<![A-Za-z0-9._%+-])";
-	const suffix = "(?![A-Za-z0-9.-]*[A-Za-z0-9])";
+	const suffix = "(?![.-]*[A-Za-z0-9])";
 	// Letters, digits and the marks of any domain are written as they are; the rest may be encoded.
 	const encode = (from: string) => (options.encodedPlus ? from.replace(/[^A-Za-z0-9_-]/gu, (char) => (char === "." ? "\\." : encodedChar(char))) : escapeRegExp(from));
 	let out = body;

@@ -368,37 +368,28 @@ type StoredMessage = { id: string; storage_kind: string; storage_key: string | n
 export const MARKED_DELETED = `flags LIKE '%"\\\\Deleted"%'`;
 
 /**
- * Deletes only messages that are still in the folder given with them (and still marked as deleted,
- * with `marked`): one that another device moved in the meantime stays. The row goes first, as that
- * settles it, and what is stored of it right after, a group at a time: a request cut short leaves
- * little behind. Respects the S3 subrequest budget before claiming S3 rows.
+ * Deletes only messages that still meet `condition`, which comes with the list of them ([id, folder] each, as
+ * JSON) as its first value: one that another device changed in the meantime stays. The row goes first, as that
+ * settles it, and what is stored of it right after, a group at a time: a request cut short leaves little
+ * behind. Respects the S3 subrequest budget before claiming S3 rows.
  */
-export async function deleteMailboxMessagesInFolder(
+async function deleteStillMatching(
 	env: Env,
 	config: AppConfig,
-	items: ({ id: string; folder: MailboxFolder } & Partial<StoredMessage>)[],
-	s3Budget = config.workersPlan === "free" ? 25 : 400,
-	marked = false,
+	items: (StoredMessage & { folder?: MailboxFolder })[],
+	s3Budget: number,
+	condition: string,
+	...values: number[]
 ): Promise<{ deletedIds: string[]; s3Remaining: number }> {
-	if (!items.length) return { deletedIds: [], s3Remaining: s3Budget };
-	let stored = new Map(items.map((item) => [item.id, item]));
-	if (items.some((item) => item.storage_kind === undefined)) {
-		const { results } = await env.DB.prepare("SELECT id, storage_kind, storage_key FROM mailbox_messages WHERE id IN (SELECT value FROM json_each(?))")
-			.bind(JSON.stringify(items.map((item) => item.id)))
-			.all<StoredMessage>();
-		const found = new Map(results.map((row) => [row.id, row]));
-		stored = new Map(items.flatMap((item) => (found.has(item.id) ? [[item.id, { ...item, ...found.get(item.id)! }]] : [])));
-	}
-	const all = [...stored.values()];
-	const onS3 = all.filter((item) => item.storage_kind === "s3" && item.storage_key);
-	const elsewhere = all.filter((item) => !onS3.includes(item));
+	const onS3 = items.filter((item) => item.storage_kind === "s3" && item.storage_key);
+	const elsewhere = items.filter((item) => !(item.storage_kind === "s3" && item.storage_key));
 	const deletedIds: string[] = [];
 	let s3Remaining = s3Budget;
 	/** Each on S3 is a request of its own, so fewer of those at a time. */
-	const remove = async (group: typeof all) => {
+	const remove = async (group: typeof items) => {
 		const list = JSON.stringify(group.map((item) => [item.id, item.folder]));
 		const [claimed] = await env.DB.batch<StoredMessage>([
-			env.DB.prepare(`DELETE FROM mailbox_messages WHERE (id, folder) IN (SELECT value ->> 0, value ->> 1 FROM json_each(?))${marked ? ` AND ${MARKED_DELETED}` : ""} RETURNING id, storage_kind, storage_key`).bind(list),
+			env.DB.prepare(`DELETE FROM mailbox_messages WHERE ${condition} RETURNING id, storage_kind, storage_key`).bind(list, ...values),
 			env.DB.prepare("DELETE FROM mailbox_blobs WHERE message_id IN (SELECT value ->> 0 FROM json_each(?)) AND NOT EXISTS (SELECT 1 FROM mailbox_messages WHERE id = message_id)").bind(list),
 		]);
 		const rows = claimed!.results;
@@ -415,6 +406,27 @@ export async function deleteMailboxMessagesInFolder(
 	for (let i = 0; i < elsewhere.length; i += 500) await remove(elsewhere.slice(i, i + 500));
 	for (let i = 0; i < onS3.length && i < s3Budget; i += 50) await remove(onS3.slice(i, Math.min(i + 50, s3Budget)));
 	return { deletedIds, s3Remaining: Math.max(0, s3Remaining) };
+}
+
+/** Deletes only messages that are still in the folder given with them (and still marked as deleted, with `marked`). */
+export async function deleteMailboxMessagesInFolder(
+	env: Env,
+	config: AppConfig,
+	items: ({ id: string; folder: MailboxFolder } & Partial<StoredMessage>)[],
+	s3Budget = config.workersPlan === "free" ? 25 : 400,
+	marked = false,
+): Promise<{ deletedIds: string[]; s3Remaining: number }> {
+	if (!items.length) return { deletedIds: [], s3Remaining: s3Budget };
+	let stored = new Map(items.map((item) => [item.id, item]));
+	if (items.some((item) => item.storage_kind === undefined)) {
+		const { results } = await env.DB.prepare("SELECT id, storage_kind, storage_key FROM mailbox_messages WHERE id IN (SELECT value FROM json_each(?))")
+			.bind(JSON.stringify(items.map((item) => item.id)))
+			.all<StoredMessage>();
+		const found = new Map(results.map((row) => [row.id, row]));
+		stored = new Map(items.flatMap((item) => (found.has(item.id) ? [[item.id, { ...item, ...found.get(item.id)! }]] : [])));
+	}
+	const condition = `(id, folder) IN (SELECT value ->> 0, value ->> 1 FROM json_each(?))${marked ? ` AND ${MARKED_DELETED}` : ""}`;
+	return deleteStillMatching(env, config, [...stored.values()] as (StoredMessage & { folder: MailboxFolder })[], s3Budget, condition);
 }
 
 /**
@@ -911,17 +923,26 @@ export async function cleanupMailbox(env: Env, config: AppConfig, settings: Sett
 	const free = config.workersPlan === "free";
 	let s3Budget = free ? 25 : 200;
 	let removed = 0;
+	const retentionCutoff = settings.mailboxRetentionDays > 0 ? at - settings.mailboxRetentionDays * 86400 : null;
 	for (let round = 0; round < CLEANUP_ROUNDS[free ? "free" : "paid"]; round += 1) {
 		const queries = [
 			env.DB.prepare("SELECT id, storage_kind, storage_key FROM mailbox_messages WHERE folder = 'Trash' AND updated_at < ? ORDER BY updated_at LIMIT ?").bind(trashCutoff, CLEANUP_BATCH),
 		];
-		if (settings.mailboxRetentionDays > 0) {
-			const cutoff = at - settings.mailboxRetentionDays * 86400;
-			queries.push(env.DB.prepare("SELECT id, storage_kind, storage_key FROM mailbox_messages WHERE created_at < ? ORDER BY created_at LIMIT ?").bind(cutoff, CLEANUP_BATCH));
+		if (retentionCutoff !== null) {
+			queries.push(env.DB.prepare("SELECT id, storage_kind, storage_key FROM mailbox_messages WHERE created_at < ? ORDER BY created_at LIMIT ?").bind(retentionCutoff, CLEANUP_BATCH));
 		}
 		const found = await env.DB.batch<Expired>(queries);
 		const expired = [...new Map(found.flatMap(({ results }) => results).map((row) => [row.id, row])).values()];
-		const { deletedIds, s3Remaining } = await deleteMailboxMessages(env, config, expired, s3Budget);
+		// One that was taken out of Trash since stays, unless it is too old anywhere.
+		const { deletedIds, s3Remaining } = await deleteStillMatching(
+			env,
+			config,
+			expired,
+			s3Budget,
+			"id IN (SELECT value ->> 0 FROM json_each(?)) AND ((folder = 'Trash' AND updated_at < ?) OR created_at < ?)",
+			trashCutoff,
+			retentionCutoff ?? 0,
+		);
 		s3Budget = s3Remaining;
 		removed += deletedIds.length;
 		// The next round would find the same again when nothing went, and nothing when no list was full.

@@ -76,7 +76,7 @@ describe("outbound region options are a key destination", () => {
 		await saveConfig(db, { outboundApiKey: "" });
 		const html = await (await app.fetch(new Request(`${ORIGIN}/connection`, { headers: { cookie: await signIn(db) } }), env)).text();
 		expect(html).toContain(
-			'data-reauth="publicUrl mailflareUrl outboundProvider outboundApiKey smtpHost smtpPort smtpSecurity mailgunRegion sesRegion customUrl customHeaders customBody mailboxS3Endpoint mailboxS3Bucket"',
+			'data-reauth="publicUrl mailflareUrl outboundProvider outboundApiKey smtpHost smtpPort smtpSecurity smtpUsername mailgunRegion sesRegion sesAccessKeyId mailbabyOrderId customUrl customHeaders customBody mailboxS3Endpoint mailboxS3Bucket"',
 		);
 	});
 });
