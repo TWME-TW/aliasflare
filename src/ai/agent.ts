@@ -8,6 +8,7 @@ import type { AppConfig } from "../config";
 import { ownHosts } from "../config";
 import { eventStatement, newId, now } from "../db";
 import { LOCALE_NAMES, type Locale, type MessageKey, type Translate } from "../i18n";
+import { decidingNote } from "../rules";
 import { loadSettings, type Settings } from "../settings";
 import { isMemoryTool, listMemories, memoryPrompt, type Memory } from "./memory";
 import { AiError, AiRefusal, complete, DEFAULT_AI_TIMEOUT, estimateTokens, setupFingerprint, type ChatMessage, type Completion, type LivePart, type ToolCall, type ToolOutput, type TurnStats } from "./provider";
@@ -128,8 +129,9 @@ async function readMessages(db: D1Database, chatId: string): Promise<{ messages:
 	return { messages: results.map((row) => ({ seq: row.seq, message: JSON.parse(row.content) as ChatMessage, at: row.created_at })), length: results.reduce((sum, row) => sum + row.content.length, 0) };
 }
 
-/** Maximum serialized ChatMessage length written to a single D1 cell (well below D1's 2 MB limit). */
-const MAX_STORED_MESSAGE_CHARS = 1_500_000;
+/** The most bytes a message may take in D1, which holds 2 MB per value. */
+const MAX_STORED_MESSAGE_BYTES = 1_900_000;
+const tooLargeToStore = (text: string) => text.length * 3 > MAX_STORED_MESSAGE_BYTES && new TextEncoder().encode(text).byteLength > MAX_STORED_MESSAGE_BYTES;
 
 /** Whether conversation ?1 still belongs to the turn with claim ?5 that held it until ?2, stopped (between ?3 and ?4) or not. */
 const CLAIMED = "id = ?1 AND claim_id = ?5 AND (busy_until = ?2 OR busy_until BETWEEN ?3 AND ?4)";
@@ -159,7 +161,7 @@ class Claim {
 		const at = now();
 		const until = at + this.hold;
 		let serialized = JSON.stringify(message);
-		if (serialized.length > MAX_STORED_MESSAGE_CHARS && message.role === "assistant" && message.raw !== undefined) {
+		if (tooLargeToStore(serialized) && message.role === "assistant" && message.raw !== undefined) {
 			const { raw: _raw, ...withoutRaw } = message;
 			message = withoutRaw;
 			serialized = JSON.stringify(message);
@@ -525,8 +527,12 @@ export async function runTurn(context: AiContext, t: Translate, { chat, text, re
 			const { seq } = await add({ role: "assistant", text: answer.text, calls: answer.calls, from, raw: answer.raw, stats: stats() });
 			if (answer.text) emit({ type: "text", text: answer.text, seq });
 			if (!answer.calls.length) return emit({ type: "stats", ...stats() });
-			// If the owner stopped the turn while the answer was in flight, do not execute its tool calls.
-			if (claim.stopped) return await stop("");
+			// Stopped while the answer was on its way: its calls do not run. Providers refuse a conversation with a call
+			// that has no answer, so each gets one.
+			if (claim.stopped) {
+				await add({ role: "tool", results: answer.calls.map(({ id, name }) => ({ id, name, content: "Not run: the owner stopped this answer.", error: true })) });
+				return await stop("");
+			}
 			emit({ type: "live", kind: "thinking", text: "", tokens: used.output, exact: used.exact });
 
 			const results: ToolOutput[] = [];
@@ -632,7 +638,9 @@ export async function decide(context: AiContext, t: Translate, id: string, answe
 	const proposed = JSON.parse(row.input) as Proposal;
 	const proposal = selectChanges(proposed, answer.keys);
 	if (!proposal) return { gone: true };
-	if (needsPasskey(proposal) && !(await verified())) return { reauth: true };
+	// The rules may have changed since the card was made, so what a note decides is looked up again.
+	const asks = needsPasskey(proposal) || (proposal.tool === "set_alias_note" && (await decidingNote(db, [proposal.address], proposal.after)) !== null);
+	if (asks && !(await verified())) return { reauth: true };
 	const input = JSON.stringify(proposal);
 	if (!(await take("running", input, null))) return { gone: true };
 	// Re-read settings after claiming the row so concurrent edits cannot slip past the stale check.

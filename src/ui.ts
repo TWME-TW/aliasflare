@@ -1555,7 +1555,7 @@ ${checkbox("wkdHost", false, t("cf.wkdHost"), t("cf.wkdHostHelp"))}
 </ol>
 </details>
 </section>
-<form method="post" action="/connection" class="sections"${hasOutboundKey || hasApiKey || hasWebhookSecret || hasS3Secret ? html` data-reauth` : html` data-reauth="publicUrl mailflareUrl outboundProvider outboundApiKey smtpHost smtpPort smtpSecurity mailgunRegion sesRegion customUrl customHeaders customBody mailboxS3Endpoint mailboxS3Bucket"`}>
+<form method="post" action="/connection" class="sections"${hasOutboundKey || hasApiKey || hasWebhookSecret || hasS3Secret ? html` data-reauth` : html` data-reauth="publicUrl mailflareUrl outboundProvider outboundApiKey smtpHost smtpPort smtpSecurity smtpUsername mailgunRegion sesRegion sesAccessKeyId mailbabyOrderId customUrl customHeaders customBody mailboxS3Endpoint mailboxS3Bucket"`}>
 ${errorBox(t)}
 <section id="sending">
 <h2>${t("conn.sendingTitle")}</h2>
@@ -2036,7 +2036,7 @@ ${result.newDestinations.length
 </section>
 <section>
 <h2>${t("imp.fromSimplelogin")}</h2>
-<form method="post" action="/import/simplelogin" data-import data-reauth="destinations">${errorBox(t)}
+<form method="post" action="/import/simplelogin" data-import data-reauth>${errorBox(t)}
 ${keyField("sl", "imp.slKeyHelp")}
 ${checkbox("contacts", true, t("imp.contacts"), t("imp.contactsHelp"))}
 ${serverField("sl", "https://app.simplelogin.io")}${domainsField}
@@ -2052,7 +2052,7 @@ ${keyField("addy", "imp.addyKeyHelp")}${serverField("addy", "https://app.addy.io
 </section>
 <section>
 <h2>${t("imp.fromCsv")}</h2>
-<form method="post" action="/import/csv" enctype="multipart/form-data" data-import data-reauth="destinations">${errorBox(t)}
+<form method="post" action="/import/csv" enctype="multipart/form-data" data-import data-reauth>${errorBox(t)}
 <label for="imp-file">${t("imp.file")}</label>
 <input id="imp-file" name="file" type="file" accept=".csv,text/csv" required />
 <p class="help">${t("imp.csvHelp")}</p>${domainsField}
@@ -2442,7 +2442,7 @@ ${importResult.skippedDomains.length
 </section>
 <section>
 <h2>${t("imp.fromSimplelogin")}</h2>
-<form method="post" action="/onboarding/import/simplelogin" data-import data-reauth="destinations">${errorBox(t)}
+<form method="post" action="/onboarding/import/simplelogin" data-import data-reauth>${errorBox(t)}
 ${keyField("sl", "imp.slKeyHelp")}
 ${checkbox("contacts", true, t("imp.contacts"), t("imp.contactsHelp"))}
 ${serverField("https://app.simplelogin.io")}${domainsHidden}
@@ -2458,7 +2458,7 @@ ${keyField("addy", "imp.addyKeyHelp")}${serverField("https://app.addy.io")}${dom
 </section>
 <section>
 <h2>${t("imp.fromCsv")}</h2>
-<form method="post" action="/onboarding/import/csv" enctype="multipart/form-data" data-import data-reauth="destinations">${errorBox(t)}
+<form method="post" action="/onboarding/import/csv" enctype="multipart/form-data" data-import data-reauth>${errorBox(t)}
 <label for="onb-imp-file">${t("imp.file")}</label>
 <input id="onb-imp-file" name="file" type="file" accept=".csv,text/csv" required />
 <p class="help">${t("imp.csvHelp")}</p>${domainsHidden}

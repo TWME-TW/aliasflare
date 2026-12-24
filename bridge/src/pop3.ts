@@ -328,19 +328,21 @@ export function attachPop3Session(socket: Duplex, opts: Pop3ServerOptions, initi
 					sock.destroy();
 					return;
 				}
+				// `nl` has moved on by the time the command is done.
+				const size = nl + 1;
 				const end = nl > 0 && buffer[nl - 1] === CR ? nl - 1 : nl;
 				const line = buffer.subarray(0, end).toString("utf8");
 				buffer = buffer.subarray(nl + 1);
 				const gen = generation;
 				pendingCommands += 1;
-				queuedBytes += nl + 1;
+				queuedBytes += size;
 				processing = processing
 					.then(() => (gen === generation && !closing ? handleLine(line) : undefined))
 					.catch(() => undefined)
 					.then(() => drained(activeSocket))
 					.then(() => {
 						pendingCommands = Math.max(0, pendingCommands - 1);
-						queuedBytes -= nl + 1;
+						queuedBytes -= size;
 					});
 			}
 			// RFC 1939 commands are at most 255 octets; anything this long is not a client.

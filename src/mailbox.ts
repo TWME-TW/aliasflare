@@ -362,133 +362,71 @@ export async function deleteMailboxMessages(
 	return { deletedIds, s3Remaining: remainingS3 };
 }
 
-/** Deletes S3, R2, and D1 blobs for rows already atomically removed from `mailbox_messages`. */
-async function deleteClaimedBlobs(
+type StoredMessage = { id: string; storage_kind: string; storage_key: string | null };
+
+/** The condition for a message that a mail app marked for the next expunge. */
+export const MARKED_DELETED = `flags LIKE '%"\\\\Deleted"%'`;
+
+/**
+ * Deletes only messages that still meet `condition`, which comes with the list of them ([id, folder] each, as
+ * JSON) as its first value: one that another device changed in the meantime stays. The row goes first, as that
+ * settles it, and what is stored of it right after, a group at a time: a request cut short leaves little
+ * behind. Respects the S3 subrequest budget before claiming S3 rows.
+ */
+async function deleteStillMatching(
 	env: Env,
 	config: AppConfig,
-	claimed: { id: string; storage_kind: string; storage_key: string | null }[],
+	items: (StoredMessage & { folder?: MailboxFolder })[],
 	s3Budget: number,
+	condition: string,
+	...values: number[]
 ): Promise<{ deletedIds: string[]; s3Remaining: number }> {
-	if (!claimed.length) return { deletedIds: [], s3Remaining: s3Budget };
-	const s3Items = claimed.filter((row) => row.storage_kind === "s3" && row.storage_key);
-	if (s3Items.length) await deleteS3BlobsConcurrent(env, config, s3Items);
-	const r2Keys = claimed.filter((row) => row.storage_kind === "r2" && row.storage_key).map((row) => row.storage_key!);
-	if (r2Keys.length && env.MAILBOX_BUCKET) {
-		await env.MAILBOX_BUCKET.delete(r2Keys.length === 1 ? r2Keys[0]! : r2Keys).catch(() => console.warn("Left behind in R2, could not be deleted:", r2Keys.join(" ")));
-	}
-	const deletedIds = claimed.map((row) => row.id);
-	for (let k = 0; k < deletedIds.length; k += 500) {
-		await env.DB.prepare("DELETE FROM mailbox_blobs WHERE message_id IN (SELECT value FROM json_each(?))").bind(JSON.stringify(deletedIds.slice(k, k + 500))).run();
-	}
-	return { deletedIds, s3Remaining: Math.max(0, s3Budget - s3Items.length) };
+	const onS3 = items.filter((item) => item.storage_kind === "s3" && item.storage_key);
+	const elsewhere = items.filter((item) => !(item.storage_kind === "s3" && item.storage_key));
+	const deletedIds: string[] = [];
+	let s3Remaining = s3Budget;
+	/** Each on S3 is a request of its own, so fewer of those at a time. */
+	const remove = async (group: typeof items) => {
+		const list = JSON.stringify(group.map((item) => [item.id, item.folder]));
+		const [claimed] = await env.DB.batch<StoredMessage>([
+			env.DB.prepare(`DELETE FROM mailbox_messages WHERE ${condition} RETURNING id, storage_kind, storage_key`).bind(list, ...values),
+			env.DB.prepare("DELETE FROM mailbox_blobs WHERE message_id IN (SELECT value ->> 0 FROM json_each(?)) AND NOT EXISTS (SELECT 1 FROM mailbox_messages WHERE id = message_id)").bind(list),
+		]);
+		const rows = claimed!.results;
+		deletedIds.push(...rows.map((row) => row.id));
+		const s3Items = rows.filter((row) => row.storage_kind === "s3" && row.storage_key);
+		s3Remaining -= s3Items.length;
+		if (s3Items.length) await deleteS3BlobsConcurrent(env, config, s3Items);
+		const r2Keys = rows.filter((row) => row.storage_kind === "r2" && row.storage_key).map((row) => row.storage_key!);
+		if (r2Keys.length && env.MAILBOX_BUCKET) {
+			await env.MAILBOX_BUCKET.delete(r2Keys.length === 1 ? r2Keys[0]! : r2Keys).catch(() => console.warn("Left behind in R2, could not be deleted:", r2Keys.join(" ")));
+		}
+	};
+	// The others cost no request each: they do not wait for tomorrow behind the ones on S3.
+	for (let i = 0; i < elsewhere.length; i += 500) await remove(elsewhere.slice(i, i + 500));
+	for (let i = 0; i < onS3.length && i < s3Budget; i += 50) await remove(onS3.slice(i, Math.min(i + 50, s3Budget)));
+	return { deletedIds, s3Remaining: Math.max(0, s3Remaining) };
 }
 
-/**
- * Atomically claims candidate rows in grouped batches (500 IDs per `DELETE ... WHERE ... RETURNING`
- * statement) so folder/flag/expiry predicates are enforced atomically without per-row D1 overhead,
- * then removes their S3/R2/D1 blobs.
- */
-export async function claimAndDeleteGrouped<
-	C extends { id: string; storage_kind: string; storage_key: string | null },
-	R extends { id: string; storage_kind: string; storage_key: string | null } = { id: string; storage_kind: string; storage_key: string | null },
->(
-	env: Env,
-	config: AppConfig,
-	candidates: C[],
-	makeGroupedDelete: (idsJson: string) => D1PreparedStatement,
-	s3Budget = config.workersPlan === "free" ? 25 : 400,
-): Promise<{ claimed: R[]; deletedIds: string[]; s3Remaining: number }> {
-	if (!candidates.length) return { claimed: [], deletedIds: [], s3Remaining: s3Budget };
-	const claimableIds: string[] = [];
-	let remainingS3 = s3Budget;
-	for (const item of candidates) {
-		if (item.storage_kind === "s3" && item.storage_key) {
-			if (remainingS3 <= 0) continue;
-			remainingS3 -= 1;
-		}
-		claimableIds.push(item.id);
-	}
-	if (!claimableIds.length) return { claimed: [], deletedIds: [], s3Remaining: remainingS3 };
-	const claimed: R[] = [];
-	for (let k = 0; k < claimableIds.length; k += 500) {
-		const res = await makeGroupedDelete(JSON.stringify(claimableIds.slice(k, k + 500))).all<R>();
-		for (const row of res.results) claimed.push(row);
-	}
-	const { deletedIds, s3Remaining } = await deleteClaimedBlobs(env, config, claimed, s3Budget);
-	return { claimed, deletedIds, s3Remaining };
-}
-
-/**
- * Atomically claims rows in D1 via caller-supplied `DELETE ... RETURNING` statements (closing
- * folder/flag/expiry TOCTOU), respecting the S3 subrequest budget before claiming S3 rows, then
- * removes their S3/R2/D1 blobs.
- */
-export async function claimAndDeleteMailboxMessages<
-	C extends { storage_kind: string; storage_key: string | null },
-	R extends { id: string; storage_kind: string; storage_key: string | null } = { id: string; storage_kind: string; storage_key: string | null },
->(
-	env: Env,
-	config: AppConfig,
-	candidates: C[],
-	makeDelete: (candidate: C) => D1PreparedStatement,
-	s3Budget = config.workersPlan === "free" ? 25 : 400,
-): Promise<{ claimed: R[]; deletedIds: string[]; s3Remaining: number }> {
-	if (!candidates.length) return { claimed: [], deletedIds: [], s3Remaining: s3Budget };
-	const claimable: C[] = [];
-	let remainingS3 = s3Budget;
-	for (const item of candidates) {
-		if (item.storage_kind === "s3" && item.storage_key) {
-			if (remainingS3 <= 0) continue;
-			remainingS3 -= 1;
-		}
-		claimable.push(item);
-	}
-	if (!claimable.length) return { claimed: [], deletedIds: [], s3Remaining: remainingS3 };
-	const claimed: R[] = [];
-	for (let i = 0; i < claimable.length; i += 100) {
-		const chunk = claimable.slice(i, i + 100);
-		const results = await env.DB.batch<R>(chunk.map(makeDelete));
-		for (const res of results) {
-			const row = res.results[0];
-			if (row) claimed.push(row);
-		}
-	}
-	const { deletedIds, s3Remaining } = await deleteClaimedBlobs(env, config, claimed, s3Budget);
-	return { claimed, deletedIds, s3Remaining };
-}
-
-/**
- * Atomically deletes only messages that are still in their expected folder (closing folder TOCTOU),
- * then removes their D1/R2/S3 blobs. Respects the S3 subrequest budget before claiming S3 rows.
- */
+/** Deletes only messages that are still in the folder given with them (and still marked as deleted, with `marked`). */
 export async function deleteMailboxMessagesInFolder(
 	env: Env,
 	config: AppConfig,
-	items: { id: string; folder: MailboxFolder }[],
+	items: ({ id: string; folder: MailboxFolder } & Partial<StoredMessage>)[],
 	s3Budget = config.workersPlan === "free" ? 25 : 400,
+	marked = false,
 ): Promise<{ deletedIds: string[]; s3Remaining: number }> {
 	if (!items.length) return { deletedIds: [], s3Remaining: s3Budget };
-	const { results: meta } = await env.DB.prepare(
-		"SELECT id, storage_kind, storage_key FROM mailbox_messages WHERE id IN (SELECT value FROM json_each(?))",
-	)
-		.bind(JSON.stringify(items.map((item) => item.id)))
-		.all<{ id: string; storage_kind: string; storage_key: string | null }>();
-	const byId = new Map(meta.map((row) => [row.id, row]));
-	const candidates = items.flatMap((item) => {
-		const row = byId.get(item.id);
-		return row ? [{ ...row, folder: item.folder }] : [];
-	});
-	const { deletedIds, s3Remaining } = await claimAndDeleteMailboxMessages(
-		env,
-		config,
-		candidates,
-		(item) =>
-			env.DB
-				.prepare("DELETE FROM mailbox_messages WHERE id = ? AND folder = ? RETURNING id, storage_kind, storage_key")
-				.bind(item.id, item.folder),
-		s3Budget,
-	);
-	return { deletedIds, s3Remaining };
+	let stored = new Map(items.map((item) => [item.id, item]));
+	if (items.some((item) => item.storage_kind === undefined)) {
+		const { results } = await env.DB.prepare("SELECT id, storage_kind, storage_key FROM mailbox_messages WHERE id IN (SELECT value FROM json_each(?))")
+			.bind(JSON.stringify(items.map((item) => item.id)))
+			.all<StoredMessage>();
+		const found = new Map(results.map((row) => [row.id, row]));
+		stored = new Map(items.flatMap((item) => (found.has(item.id) ? [[item.id, { ...item, ...found.get(item.id)! }]] : [])));
+	}
+	const condition = `(id, folder) IN (SELECT value ->> 0, value ->> 1 FROM json_each(?))${marked ? ` AND ${MARKED_DELETED}` : ""}`;
+	return deleteStillMatching(env, config, [...stored.values()] as (StoredMessage & { folder: MailboxFolder })[], s3Budget, condition);
 }
 
 /**
@@ -629,9 +567,10 @@ export async function storeMailboxMessage(
 	const sizeBytes = rawBytes?.byteLength ?? input.sizeBytes ?? 0;
 
 	let parsed = input.parsed ?? null;
-	if (!input.skipParse && !parsed && rawBytes && sizeBytes <= 2 * 1024 * 1024) {
+	if (!input.skipParse && !parsed && rawBytes) {
 		try {
-			parsed = await PostalMime.parse(rawBytes, { attachmentEncoding: "arraybuffer" });
+			// Of a large message only the headers: enough to list it by, without holding it in memory twice.
+			parsed = await PostalMime.parse(sizeBytes <= 2 * 1024 * 1024 ? rawBytes : `${extractHeaderBlock(rawBytes)}\r\n\r\n`, { attachmentEncoding: "arraybuffer" });
 		} catch {
 			parsed = null;
 		}
@@ -639,7 +578,8 @@ export async function storeMailboxMessage(
 
 	const fromAddress = (input.fromAddress || parsed?.from?.address || "").trim().toLowerCase().slice(0, 320);
 	const fromName = (input.fromName ?? parsed?.from?.name ?? null)?.slice(0, 120) || null;
-	const toAddress = (input.toAddress || input.aliasAddress || "").trim().toLowerCase().slice(0, 320);
+	// A message a mail app uploads (its copy of one sent, say) comes with nothing but itself.
+	const toAddress = (input.toAddress || input.aliasAddress || parsed?.to?.find((to) => to.address)?.address || "").trim().toLowerCase().slice(0, 320);
 	const subject = cleanSubjectLine(input.subject ?? parsed?.subject ?? "").slice(0, 500) || "(no subject)";
 	const snippet = input.snippet ?? makeSnippet(parsed?.text, parsed?.html);
 	const flags = validFlags(input.flags);
@@ -905,20 +845,10 @@ export async function emptyMailboxFolder(env: Env, config: AppConfig, folder: Ma
 			.bind(folder, BATCH)
 			.all<{ id: string; storage_kind: string; storage_key: string | null }>();
 		if (!results.length) break;
-		// Atomically require messages to still be in `folder` in one grouped DELETE so concurrent moves are safe.
-		const res = await claimAndDeleteGrouped(
-			env,
-			config,
-			results,
-			(idsJson) =>
-				env.DB
-					.prepare("DELETE FROM mailbox_messages WHERE folder = ? AND id IN (SELECT value FROM json_each(?)) RETURNING id, storage_kind, storage_key")
-					.bind(folder, idsJson),
-			s3Budget,
-		);
+		const res = await deleteMailboxMessagesInFolder(env, config, results.map((row) => ({ ...row, folder })), s3Budget);
 		s3Budget = res.s3Remaining;
 		deleted += res.deletedIds.length;
-		if (res.deletedIds.length < results.length || results.length < BATCH) break;
+		if (!res.deletedIds.length || results.length < BATCH) break;
 	}
 	return deleted;
 }
@@ -1002,41 +932,21 @@ export async function cleanupMailbox(env: Env, config: AppConfig, settings: Sett
 			queries.push(env.DB.prepare("SELECT id, storage_kind, storage_key FROM mailbox_messages WHERE created_at < ? ORDER BY created_at LIMIT ?").bind(retentionCutoff, CLEANUP_BATCH));
 		}
 		const found = await env.DB.batch<Expired>(queries);
-		const retentionRows = found[1]?.results ?? [];
-		const retentionIds = new Set(retentionRows.map((row) => row.id));
-		const trashRows = (found[0]?.results ?? []).filter((row) => !retentionIds.has(row.id));
-		let roundDeleted = 0;
-		if (trashRows.length) {
-			const res = await claimAndDeleteGrouped(
-				env,
-				config,
-				trashRows,
-				(idsJson) =>
-					env.DB
-						.prepare("DELETE FROM mailbox_messages WHERE folder = 'Trash' AND updated_at < ? AND id IN (SELECT value FROM json_each(?)) RETURNING id, storage_kind, storage_key")
-						.bind(trashCutoff, idsJson),
-				s3Budget,
-			);
-			s3Budget = res.s3Remaining;
-			roundDeleted += res.deletedIds.length;
-		}
-		if (retentionRows.length && retentionCutoff !== null) {
-			const res = await claimAndDeleteGrouped(
-				env,
-				config,
-				retentionRows,
-				(idsJson) =>
-					env.DB
-						.prepare("DELETE FROM mailbox_messages WHERE created_at < ? AND id IN (SELECT value FROM json_each(?)) RETURNING id, storage_kind, storage_key")
-						.bind(retentionCutoff, idsJson),
-				s3Budget,
-			);
-			s3Budget = res.s3Remaining;
-			roundDeleted += res.deletedIds.length;
-		}
-		removed += roundDeleted;
+		const expired = [...new Map(found.flatMap(({ results }) => results).map((row) => [row.id, row])).values()];
+		// One that was taken out of Trash since stays, unless it is too old anywhere.
+		const { deletedIds, s3Remaining } = await deleteStillMatching(
+			env,
+			config,
+			expired,
+			s3Budget,
+			"id IN (SELECT value ->> 0 FROM json_each(?)) AND ((folder = 'Trash' AND updated_at < ?) OR created_at < ?)",
+			trashCutoff,
+			retentionCutoff ?? 0,
+		);
+		s3Budget = s3Remaining;
+		removed += deletedIds.length;
 		// The next round would find the same again when nothing went, and nothing when no list was full.
-		if (!roundDeleted || found.every(({ results }) => results.length < CLEANUP_BATCH)) break;
+		if (!deletedIds.length || found.every(({ results }) => results.length < CLEANUP_BATCH)) break;
 	}
 	return removed;
 }

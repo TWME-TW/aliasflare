@@ -14,6 +14,7 @@ import { isForwardMode, newId, now, type ForwardMode } from "./db";
 import { splitLabels } from "./export";
 import { cleanDisplayName, domainOf, extractEmail, makeReverseLocal, normalizeEmail } from "./format";
 import { aliasDomainOfReverse, isOwnAddress } from "./domains";
+import { listKnownDestinationEmails } from "./compat/aliases";
 import { MAX_RECIPIENTS_PER_ALIAS } from "./recipients";
 import type { Settings } from "./settings";
 import { discard, readTextLimited } from "./streams";
@@ -39,6 +40,8 @@ export type ImportedAlias = {
 	pinned: boolean;
 	/** Where it forwards to, the first one first. */
 	destinations: string[];
+	/** Only mail from its own addresses counts as the owner's reply. */
+	attachedOnly?: boolean;
 	createdAt: number | null;
 	forwarded: number;
 	blocked: number;
@@ -328,6 +331,7 @@ export async function fetchAddy(base: string, apiKey: string, budget: FetchBudge
 				enabled: raw.active !== false,
 				pinned: raw.pinned === true,
 				destinations: recipients,
+				attachedOnly: raw.attached_recipients_only === true,
 				createdAt: toTimestamp(raw.created_at),
 				forwarded: count(raw.emails_forwarded),
 				blocked: count(raw.emails_blocked),
@@ -561,6 +565,7 @@ const COLUMNS = {
 	enabled: ["enabled", "active"],
 	pinned: ["pinned"],
 	destination: ["mailboxes", "mailbox", "recipients", "recipient", "recipient_emails"],
+	attachedOnly: ["attached_recipients_only"],
 	createdAt: ["created_at", "creation_date", "creation_timestamp", "created"],
 	forwarded: ["emails_forwarded", "nb_forward", "forwarded"],
 	blocked: ["emails_blocked", "nb_block", "blocked"],
@@ -613,6 +618,7 @@ export function parseAliasCsv(input: string): ImportedAlias[] {
 			enabled: truthy(cell(row, "enabled")),
 			pinned: (cell(row, "pinned") ?? "").trim() !== "" && truthy(cell(row, "pinned")),
 			destinations,
+			attachedOnly: (cell(row, "attachedOnly") ?? "").trim() !== "" && truthy(cell(row, "attachedOnly")),
 			createdAt: toTimestamp(cell(row, "createdAt")),
 			forwarded: count(cell(row, "forwarded")),
 			blocked: count(cell(row, "blocked")),
@@ -726,23 +732,12 @@ export async function importAliases(
 	const list = selection.chosen;
 	// Forwarding addresses already in use here. Others from the import are only taken when asked:
 	// every forwarding address can write through reverse aliases and appears in the apps.
-	const known = new Set<string>([settings.defaultDestination].filter(Boolean).map((email) => email.toLowerCase()));
-	const [usedRes, storedRes] = await db.batch([
-		db.prepare(
-			`SELECT email FROM recipients
-			 UNION
-			 SELECT DISTINCT destination AS email FROM aliases WHERE destination IS NOT NULL AND destination != '' AND imported_from IS NULL AND deleted_at IS NULL
-			 UNION
-			 SELECT DISTINCT ar.recipient_email AS email FROM alias_recipients ar JOIN aliases a ON a.address = ar.alias_address WHERE a.imported_from IS NULL AND a.deleted_at IS NULL
-			 UNION
-			 SELECT default_recipient AS email FROM domains WHERE default_recipient IS NOT NULL AND default_recipient != ''`,
-		),
-		// One query for both existing addresses and newest mailbox per domain (Free plan allows 50 queries).
-		db.prepare("SELECT address, mailbox_id FROM aliases ORDER BY updated_at DESC"),
-	]);
-	for (const row of (usedRes?.results ?? []) as { email: string }[]) known.add(row.email.toLowerCase());
+	// In use is what the passkey check means by it too: also an address that is only the second of an alias.
+	const known = await listKnownDestinationEmails(db, settings);
+	// One query for the addresses there are and the newest Mailflare mailbox per domain: on the Workers Free
+	// plan a request may make only 50 D1 queries in all.
+	const { results: storedAliases } = await db.prepare("SELECT address, mailbox_id FROM aliases ORDER BY updated_at DESC").all<{ address: string; mailbox_id: string }>();
 	const existing = new Set<string>();
-	const storedAliases = (storedRes?.results ?? []) as { address: string; mailbox_id: string }[];
 	const wanted = new Set(list.map((alias) => alias.email));
 	const mailboxByDomain = new Map<string, string>();
 	for (const row of storedAliases) {
@@ -806,10 +801,10 @@ export async function importAliases(
 		const enabled = alias.enabled && deletedAt === null;
 		return db
 			.prepare(
-				`INSERT INTO aliases (address, mailbox_id, forward_enabled, forward_mode, destination, note, name, pinned, deleted_at, num_id, uid, created_at, updated_at,
+				`INSERT INTO aliases (address, mailbox_id, forward_enabled, forward_mode, destination, note, name, pinned, attached_recipients_only, deleted_at, num_id, uid, created_at, updated_at,
 				 imported_from, imported_at, imported_forwarded, imported_blocked, imported_replied, imported_sent,
 				 imported_last_forward_at, imported_last_block_at, imported_last_reply_at, imported_last_sent_at, imported_details)
-				 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, (SELECT MAX(COALESCE(MAX(num_id), 0), COALESCE((SELECT value FROM num_id_floor WHERE tbl = 'aliases'), 0)) + 1 FROM aliases), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+				 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, (SELECT MAX(COALESCE(MAX(num_id), 0), COALESCE((SELECT value FROM num_id_floor WHERE tbl = 'aliases'), 0)) + 1 FROM aliases), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 				 ON CONFLICT (address) DO NOTHING`,
 			)
 			.bind(
@@ -821,6 +816,7 @@ export async function importAliases(
 				alias.note,
 				name,
 				alias.pinned && deletedAt === null ? 1 : 0,
+				alias.attachedOnly ? 1 : 0,
 				deletedAt,
 				crypto.randomUUID(),
 				alias.createdAt ?? timestamp,

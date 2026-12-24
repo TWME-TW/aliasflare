@@ -468,6 +468,8 @@ export const APP_SCRIPT = `(() => {
       if (value) {
         const needs = !!(option && option.hasAttribute("data-needs-value"));
         value.hidden = !needs;
+        // A hidden field is still checked: an address half typed for another action would stop the form without a word.
+        value.disabled = !needs;
         if (needs) {
           value.type = action.value === "destination" ? "email" : "text";
           value.multiple = action.value === "destination";

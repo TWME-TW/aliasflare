@@ -5,7 +5,7 @@ import type { AliasRow } from "./db";
  * uses where they overlap), so a file exported here can be imported again here or elsewhere.
  * Deleted aliases are included with their deletion date, so they come back deleted.
  */
-export const EXPORT_COLUMNS = ["email", "description", "from_name", "active", "forward_mode", "pinned", "recipients", "labels", "created_at", "last_used_at", "deleted_at"] as const;
+export const EXPORT_COLUMNS = ["email", "description", "from_name", "active", "forward_mode", "pinned", "recipients", "attached_recipients_only", "labels", "created_at", "last_used_at", "deleted_at"] as const;
 
 /** Separates label names in the labels column. */
 const LABEL_SEPARATOR = ";";
@@ -13,7 +13,7 @@ const LABEL_SEPARATOR = ";";
 export const joinLabels = (names: string[]): string => names.map((name) => name.replace(/[\\;]/g, "\\$&")).join(LABEL_SEPARATOR);
 export const splitLabels = (cell: string): string[] => (cell.match(/(?:\\[\\;]|[^;])+/g) ?? []).map((name) => name.replace(/\\([\\;])/g, "$1"));
 
-type ExportRow = Pick<AliasRow, "address" | "note" | "name" | "forward_mode" | "pinned" | "destination" | "created_at" | "last_used_at" | "deleted_at"> & { recipients?: string | null };
+type ExportRow = Pick<AliasRow, "address" | "note" | "name" | "forward_mode" | "pinned" | "destination" | "attached_recipients_only" | "created_at" | "last_used_at" | "deleted_at"> & { recipients?: string | null };
 
 const date = (seconds: number | null | undefined) => (seconds ? new Date(seconds * 1000).toISOString().slice(0, 19).replace("T", " ") : "");
 
@@ -39,6 +39,7 @@ export function aliasesCsv(aliases: ExportRow[], labels: Map<string, string[]>):
 				alias.forward_mode,
 				alias.pinned ? "true" : "false",
 				alias.recipients || (alias.destination ?? ""),
+				alias.attached_recipients_only ? "true" : "false",
 				joinLabels(labels.get(alias.address) ?? []),
 				date(alias.created_at),
 				date(alias.last_used_at),
@@ -54,7 +55,7 @@ export function aliasesCsv(aliases: ExportRow[], labels: Map<string, string[]>):
 /** Every alias, deleted ones too, with recipients and label names: one batch of three queries, whatever the number of aliases. */
 export async function exportAliases(db: D1Database): Promise<string> {
 	const [aliasesRes, recipientsRes, labelsRes] = await db.batch([
-		db.prepare("SELECT address, note, name, forward_mode, pinned, destination, created_at, last_used_at, deleted_at FROM aliases ORDER BY created_at, address"),
+		db.prepare("SELECT address, note, name, forward_mode, pinned, destination, attached_recipients_only, created_at, last_used_at, deleted_at FROM aliases ORDER BY created_at, address"),
 		db.prepare("SELECT alias_address AS address, recipient_email AS email FROM alias_recipients ORDER BY alias_address, position ASC"),
 		db.prepare("SELECT al.alias_address AS address, l.name AS name FROM alias_labels al JOIN labels l ON l.id = al.label_id ORDER BY l.name"),
 	]);

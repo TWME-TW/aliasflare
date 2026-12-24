@@ -14,14 +14,14 @@ import { domainRowStatement, type DomainRow } from "./domain-settings";
 import { cleanAttachment, cleanDisplayName, cleanSubjectLine, domainOf, extractEmail, normalizeEmail, parseMessageIds } from "./format";
 import {
 	allFolderUidStates,
-	claimAndDeleteGrouped,
-	claimAndDeleteMailboxMessages,
 	deleteMailboxMessage,
+	deleteMailboxMessagesInFolder,
 	folderStats,
 	folderUidState,
 	getMailboxMessage,
 	isMailboxFolder,
 	MAILBOX_FOLDERS,
+	MARKED_DELETED,
 	moveMailboxMessage,
 	moveMailboxMessages,
 	parseFlags,
@@ -168,21 +168,14 @@ mailGateway.use("*", async (c, next) => {
 	// cannot probe which protocols are enabled.
 	const country = ((c.req.raw as Request & { cf?: { country?: string } }).cf?.country ?? "").toUpperCase() || null;
 	const row = await verifyMailPassword(c.env.DB, creds, "status", country);
-	if (!row) {
-		// Failures are limited per address and username, never by locking out the address: every
-		// mail app behind one bridge shares its IP, so one wrong password must not lock out the rest.
-		// (Mail App Passwords are long and random, so guessing one is not the threat this guards.)
-		if (c.env.LOGIN_RATE_LIMIT) {
-			const { success } = await c.env.LOGIN_RATE_LIMIT.limit({ key: `mailgw:${ip}:${creds.username ?? ""}` });
-			if (!success) return c.json({ error: "Too many failed attempts" }, 429);
-		}
-		return c.json({ error: "Invalid credentials or protocol not permitted" }, 401);
-	}
-	const disabledError = protocol ? protocolDisabledError(protocol, settings) : null;
+	const disabledError = row && protocol ? protocolDisabledError(protocol, settings) : null;
 	if (disabledError) {
 		return c.json({ error: disabledError }, 403);
 	}
-	if (protocol && !protocolPermitted(protocol, row)) {
+	if (!row || (protocol && !protocolPermitted(protocol, row))) {
+		// Failures are limited per address and username, never by locking out the address: every
+		// mail app behind one bridge shares its IP, so one wrong password must not lock out the rest.
+		// (Mail App Passwords are long and random, so guessing one is not the threat this guards.)
 		if (c.env.LOGIN_RATE_LIMIT) {
 			const { success } = await c.env.LOGIN_RATE_LIMIT.limit({ key: `mailgw:${ip}:${creds.username ?? ""}` });
 			if (!success) return c.json({ error: "Too many failed attempts" }, 429);
@@ -452,24 +445,13 @@ mailGateway.post("/imap/folders/:folder/expunge", async (c) => {
 	const folder = c.req.param("folder");
 	if (!isMailboxFolder(folder)) return c.json({ error: "Unknown folder" }, 404);
 	const { results } = await c.env.DB.prepare(
-		"SELECT id, uid, storage_kind, storage_key FROM mailbox_messages WHERE folder = ? AND flags LIKE '%\"\\\\Deleted\"%' ORDER BY uid ASC LIMIT 500",
+		`SELECT id, uid, folder, storage_kind, storage_key FROM mailbox_messages WHERE folder = ? AND ${MARKED_DELETED} ORDER BY uid ASC LIMIT 500`,
 	)
 		.bind(folder)
-		.all<{ id: string; uid: number; storage_kind: string; storage_key: string | null }>();
-	// Atomically verify folder and \Deleted flag in one grouped DELETE so concurrent MOVE or -FLAGS (\Deleted) cannot lose mail.
-	const { claimed } = await claimAndDeleteGrouped<
-		{ id: string; uid: number; storage_kind: string; storage_key: string | null },
-		{ id: string; uid: number; storage_kind: string; storage_key: string | null }
-	>(
-		c.env,
-		c.get("config"),
-		results,
-		(idsJson) =>
-			c.env.DB
-				.prepare("DELETE FROM mailbox_messages WHERE folder = ? AND flags LIKE '%\"\\\\Deleted\"%' AND id IN (SELECT value FROM json_each(?)) RETURNING id, uid, storage_kind, storage_key")
-				.bind(folder, idsJson),
-	);
-	const expunged = claimed.map((row) => row.uid);
+		.all<{ id: string; uid: number; folder: MailboxFolder; storage_kind: string; storage_key: string | null }>();
+	const { deletedIds } = await deleteMailboxMessagesInFolder(c.env, c.get("config"), results, undefined, true);
+	const deletedSet = new Set(deletedIds);
+	const expunged = results.filter((row) => deletedSet.has(row.id)).map((row) => row.uid);
 	// The next request goes on where this one stopped: more than fit in the list, or in the requests to S3.
 	return c.json({ folder, expunged, more: results.length === 500 || expunged.length < results.length });
 });
@@ -560,15 +542,7 @@ mailGateway.post("/pop3/messages/delete", async (c) => {
 	});
 	if (!visible.length) return c.json({ ok: true, deleted: [] });
 	if (settings.pop3DeleteAction === "expunge") {
-		const { deletedIds } = await claimAndDeleteMailboxMessages(
-			c.env,
-			c.get("config"),
-			visible,
-			(row) =>
-				c.env.DB
-					.prepare("DELETE FROM mailbox_messages WHERE id = ? AND folder = ? AND flags NOT LIKE '%\"\\\\Deleted\"%' AND flags NOT LIKE '%\"$Pop3Archived\"%' RETURNING id, storage_kind, storage_key")
-					.bind(row.id, row.folder),
-		);
+		const { deletedIds } = await deleteMailboxMessagesInFolder(c.env, c.get("config"), visible);
 		return c.json({ ok: true, deleted: deletedIds, action: settings.pop3DeleteAction });
 	}
 	if (settings.pop3DeleteAction === "archive") {
@@ -601,7 +575,7 @@ mailGateway.delete("/pop3/messages/:id", async (c) => {
 	const msg = await pop3Message(c, id);
 	if (!msg) return c.json({ error: "Message not found" }, 404);
 	if (settings.pop3DeleteAction === "expunge") {
-		await deleteMailboxMessage(c.env, c.get("config"), id);
+		await deleteMailboxMessagesInFolder(c.env, c.get("config"), [msg]);
 	} else if (settings.pop3DeleteAction === "archive") {
 		await updateMailboxFlags(c.env.DB, id, { add: ["\\Seen", POP3_ARCHIVED_FLAG] });
 	} else {

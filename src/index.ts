@@ -105,7 +105,7 @@ import { addressedTo, handleReverseAliasMail, NOT_ADDRESSED } from "./reply";
 import { blockStatement, parseBlockEntries } from "./blocklist";
 import { createLabel, deleteLabel, LabelError, labelsOf, listLabels, MAX_LABELS, setAliasLabels, toggleAliasLabels, updateLabel } from "./labels";
 import { ruleNotice } from "./rule-text";
-import { cleanRule, createRule, deleteRule, getRule, listRules, MAX_CONDITIONS, MAX_RULES, MAX_VALUE_LENGTH, MAX_VALUES, moveRule, RuleError, runRules, setRuleActive, unusableRules, updateRule, webhookKey, webhookUrls, type Rule } from "./rules";
+import { cleanRule, createRule, decidingNote, deleteRule, getRule, listRules, MAX_CONDITIONS, MAX_RULES, MAX_VALUE_LENGTH, MAX_VALUES, moveRule, RuleError, runRules, setRuleActive, unusableRules, updateRule, webhookKey, webhookUrls, type Rule } from "./rules";
 import { isRandomAliasFormat, loadSettings, MAX_ALIAS_DOMAINS, normalizeSettings, saveSettingKeys, settingsFromRows, type Settings } from "./settings";
 import {
 	aiSettingsPage,
@@ -425,6 +425,12 @@ function turnsEncryptionOff(raw: Record<string, unknown>): boolean {
 		if (error instanceof RuleError) return false;
 		throw error;
 	}
+}
+
+/** Null when these aliases may get this note. A rule may encrypt or hold back their mail because of the one they have. */
+async function askBeforeNote(c: C, addresses: string[], note: string | null): Promise<Response | null> {
+	const decided = await decidingNote(c.env.DB, addresses, note);
+	return askBeforeWeaker(c, decided !== null, decided ?? "");
 }
 
 /** The same for a change that would let mail out unencrypted: `what` names the rule or address. */
@@ -2302,7 +2308,11 @@ async function executeImport(c: C, sourceName: string, options: { allowAutoDetec
 		urls: (extras?.rules ?? []).flatMap((rule) => (Array.isArray(rule.actions) ? (rule.actions as { type?: unknown; value?: unknown }[]) : [])).filter((action) => action?.type === "webhook").map((action) => String(action.value)),
 	};
 	// A rule that turns encryption off is asked about here as it is when it is made on the Rules page.
-	const weaker = (extras?.rules ?? []).some(turnsEncryptionOff) && !(await recentlyVerified(c));
+	// So is a note for an alias that is here already and has none.
+	const notes = new Map(selection.chosen.filter((alias) => alias.note?.trim()).map((alias) => [alias.email, alias.note]));
+	const weaker =
+		!(await recentlyVerified(c)) &&
+		((extras?.rules ?? []).some(turnsEncryptionOff) || (notes.size > 0 && (await decidingNote(c.env.DB, [...notes.keys()], (address, current) => current || (notes.get(address) ?? null))) !== null));
 	if (weaker || (await newPlaces(c, settings, imported)).length) return { domains, sourceLabel: source.label, error: t("err.reauth"), status: 400 };
 
 	// Optionally register imported custom domains into aliasDomains so the user does not have to enter them twice.
@@ -2754,6 +2764,10 @@ app.post("/aliases/bulk", async (c) => {
 		if (ask) return ask;
 		return done("notice.bulkDone", { count: String((await forwardTo(db, ids, given.emails)).at(-1)!.meta.changes) });
 	}
+	if (action === "note") {
+		const ask = await askBeforeNote(c, ids, value.slice(0, MAX_NOTE_LENGTH) || null);
+		if (ask) return ask;
+	}
 	if (action === "forget") {
 		// Its published key goes too, and deleting that is asked about.
 		const { results } = await db
@@ -2861,6 +2875,8 @@ app.post("/aliases/:address/note", async (c) => {
 	const address = normalizeEmail(c.req.param("address"));
 	const form = await c.req.parseBody();
 	const note = (typeof form.note === "string" ? form.note : "").trim().slice(0, MAX_NOTE_LENGTH) || null;
+	const ask = await askBeforeNote(c, [address], note);
+	if (ask) return ask;
 	const result = await c.env.DB.prepare("UPDATE aliases SET note = ?, updated_at = ? WHERE address = ? AND deleted_at IS NULL").bind(note, now(), address).run();
 	if (c.req.header("X-Autosave") === "1") {
 		// Saved in place from the alias list or alias page.

@@ -29,7 +29,7 @@ import {
 	type Settings,
 } from "../settings";
 import { createLabel, deleteLabel, getLabelWithCount, LabelError, labelsOf, listLabels, setAliasLabels, updateLabel, type LabelRow } from "../labels";
-import { cleanRule, createRule, deleteRule, getRule, listRules, reorderRules, RuleError, ruleOrder, setRuleActive, updateRule, webhookUrls, type Rule, type RuleInput } from "../rules";
+import { cleanRule, createRule, decidingNote, deleteRule, getRule, listRules, reorderRules, RuleError, ruleOrder, setRuleActive, updateRule, webhookUrls, type Rule, type RuleInput } from "../rules";
 import { contents, freesOthers, orderLetsOut, releasesKept, weakensEncryption } from "../ai/rules";
 import { PgpError, readPublicKey } from "../pgp";
 import {
@@ -70,6 +70,7 @@ import {
 	deleteAlias,
 	deleteAliases,
 	destinationOf,
+	domainDefaults,
 	destinationIds,
 	forgetAlias,
 	forgetAliases,
@@ -238,11 +239,11 @@ function slContact(c: C, contact: ContactRow, existed?: boolean) {
 }
 
 /** `ids` is shared by the aliases of a page: most go to the same few addresses. */
-async function slAlias(c: C, alias: AliasView, preloadedContact?: ContactRow | null, ids = new Map<string, ReturnType<typeof destinationIds>>(), recipients?: Map<string, string[]>) {
+async function slAlias(c: C, alias: AliasView, preloadedContact?: ContactRow | null, ids = new Map<string, ReturnType<typeof destinationIds>>(), recipients?: Map<string, string[]>, defaults?: Map<string, string>) {
 	const settings = c.get("settings");
 	const attached = (recipients ?? (await attachedRecipientsMap(c.env.DB, [alias.address]))).get(alias.address);
 	const mailboxes = await Promise.all(
-		(attached ?? [destinationOf(alias, settings)]).filter((email) => email !== null).map(async (email) => {
+		(attached ?? [destinationOf(alias, settings, defaults ?? (await domainDefaults(c.env.DB)))]).filter((email) => email !== null).map(async (email) => {
 			if (!ids.has(email)) ids.set(email, destinationIds(email));
 			return { id: (await ids.get(email)!).numId, email };
 		}),
@@ -425,9 +426,9 @@ async function slListAliases(c: C) {
 	};
 	const { aliases } = await listAliasViews(c.env.DB, { ...filter, search: query, limit: SL_PAGE_SIZE, offset: pageId(c) * SL_PAGE_SIZE });
 	const addresses = aliases.map((alias) => alias.address);
-	const [latest, recipients] = await Promise.all([latestContacts(c.env.DB, addresses), attachedRecipientsMap(c.env.DB, addresses)]);
+	const [latest, recipients, defaults] = await Promise.all([latestContacts(c.env.DB, addresses), attachedRecipientsMap(c.env.DB, addresses), domainDefaults(c.env.DB)]);
 	const ids = new Map<string, ReturnType<typeof destinationIds>>();
-	return c.json({ aliases: await Promise.all(aliases.map((alias) => slAlias(c, alias, latest.get(alias.address) ?? null, ids, recipients))) });
+	return c.json({ aliases: await Promise.all(aliases.map((alias) => slAlias(c, alias, latest.get(alias.address) ?? null, ids, recipients, defaults))) });
 }
 api.get("/v2/aliases", slListAliases);
 api.post("/v2/aliases", slListAliases);
@@ -455,6 +456,8 @@ const updateSlAlias = async (c: C) => {
 			throw new ClientError(400, "Unknown mailbox");
 		}
 	}
+	const note = input.note === null ? null : str(input.note);
+	await requireNote(c, alias, note);
 	const several = await severalMailboxes(c, input);
 	const mailboxId = Array.isArray(input.mailbox_ids) ? input.mailbox_ids[0] : input.mailbox_id;
 	let destination = await resolveDestination(c.env.DB, c.get("settings"), domainOf(alias.address), mailboxId as number | undefined);
@@ -466,7 +469,7 @@ const updateSlAlias = async (c: C) => {
 		if (first && (await destinationIds(first)).numId === Number(mailboxId)) destination = undefined;
 	}
 	await updateAlias(c.env.DB, alias.address, {
-		note: input.note === null ? null : str(input.note),
+		note,
 		name: input.name === null ? null : str(input.name, 100),
 		pinned: typeof input.pinned === "boolean" ? input.pinned : undefined,
 		destination: exact === undefined ? destination : undefined,
@@ -583,6 +586,11 @@ function requireSensitive(c: C, sensitive: boolean): void {
 	if (sensitive && !c.get("settings").appSensitive) {
 		throw new ClientError(403, "This could send your mail to a new place or unencrypted, so make this change in the aliasflare dashboard, or allow it for apps in the aliasflare settings.");
 	}
+}
+
+/** Another note on an alias can keep a rule from encrypting its mail or holding it back (undefined: none was given). */
+async function requireNote(c: C, alias: AliasView, note: string | null | undefined): Promise<void> {
+	if (note !== undefined && !c.get("settings").appSensitive) requireSensitive(c, (await decidingNote(c.env.DB, [alias.address], note)) !== null);
 }
 
 const jsonBody = (c: C) => readBody(c, true);
@@ -1138,8 +1146,10 @@ api.get("/v1/aliases/:id", async (c) => c.json({ data: await addyAlias(c, await 
 api.patch("/v1/aliases/:id", async (c) => {
 	const alias = await addyFind(c, c.req.param("id"));
 	const input = await body(c);
+	const note = input.description === null ? null : str(input.description);
+	await requireNote(c, alias, note);
 	await updateAlias(c.env.DB, alias.address, {
-		note: input.description === null ? null : str(input.description),
+		note,
 		name: input.from_name === null ? null : str(input.from_name, 100),
 		attachedRecipientsOnly: typeof input.attached_recipients_only === "boolean" ? input.attached_recipients_only : undefined,
 	});

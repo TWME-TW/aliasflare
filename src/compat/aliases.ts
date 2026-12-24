@@ -6,7 +6,7 @@
  */
 import { now, setDestinationStatements, type AliasRow, type ContactRow } from "../db";
 import { isOwnAddress } from "../domains";
-import { cleanDisplayName, likePattern, MAX_NOTE_LENGTH, normalizeEmail } from "../format";
+import { cleanDisplayName, domainOf, likePattern, MAX_NOTE_LENGTH, normalizeEmail } from "../format";
 import { getDomainRow } from "../domain-settings";
 import type { AliasSeparator, RandomAliasFormat, Settings } from "../settings";
 
@@ -349,7 +349,7 @@ export async function listKnownDestinationEmails(db: D1Database, settings: Setti
 
 export async function listDestinations(db: D1Database, settings: Settings): Promise<Destination[]> {
 	const [recRes, attachCountsRes, fallbackCountsRes] = await db.batch([
-		db.prepare("SELECT email FROM recipients"),
+		db.prepare("SELECT email FROM recipients UNION SELECT default_recipient AS email FROM domains WHERE default_recipient IS NOT NULL"),
 		db.prepare(
 			`SELECT lower(ar.recipient_email) AS email, COUNT(*) AS cnt
 			 FROM alias_recipients ar
@@ -358,11 +358,12 @@ export async function listDestinations(db: D1Database, settings: Settings): Prom
 			 GROUP BY lower(ar.recipient_email)`,
 		),
 		db.prepare(
-			`SELECT lower(COALESCE(NULLIF(a.destination, ''), '')) AS email, COUNT(*) AS cnt
+			`SELECT lower(COALESCE(NULLIF(a.destination, ''), NULLIF(d.default_recipient, ''), '')) AS email, COUNT(*) AS cnt
 			 FROM aliases a
+			 LEFT JOIN domains d ON d.domain = lower(substr(a.address, instr(a.address, '@') + 1))
 			 WHERE a.deleted_at IS NULL
 			   AND NOT EXISTS (SELECT 1 FROM alias_recipients ar WHERE ar.alias_address = a.address)
-			 GROUP BY lower(COALESCE(NULLIF(a.destination, ''), ''))`,
+			 GROUP BY lower(COALESCE(NULLIF(a.destination, ''), NULLIF(d.default_recipient, ''), ''))`,
 		),
 	]);
 	const counts = new Map<string, number>();
@@ -389,8 +390,8 @@ export async function listDestinations(db: D1Database, settings: Settings): Prom
 }
 
 /**
- * The forwarding address an app picked, by its id, for an alias on this domain. The default one is stored as none, so the
- * alias follows it, unless the domain has a default of its own, which would come first.
+ * The forwarding address an app picked, by its id, for an alias on this domain. The one it would have anyway (the
+ * domain's own default, else the general one) is stored as none, so the alias follows it.
  */
 export async function resolveDestination(db: D1Database, settings: Settings, domain: string, id: number | string | null | undefined): Promise<string | null | undefined> {
 	// null is what apps send for "no change" as often as leaving the field out.
@@ -398,13 +399,19 @@ export async function resolveDestination(db: D1Database, settings: Settings, dom
 	if (typeof id !== "number" && typeof id !== "string") throw new ClientError(400, "Unknown mailbox");
 	const match = (await listDestinations(db, settings)).find((d) => d.numId === Number(id) || d.uid === String(id));
 	if (!match) throw new ClientError(400, "Unknown mailbox");
-	if (!match.isDefault) return match.email;
-	const ownDefault = (await getDomainRow(db, domain))?.default_recipient;
-	return ownDefault && normalizeEmail(ownDefault) !== normalizeEmail(match.email) ? match.email : null;
+	const fallback = (await getDomainRow(db, domain))?.default_recipient || settings.defaultDestination;
+	return normalizeEmail(match.email) === normalizeEmail(fallback) ? null : match.email;
 }
 
-export function destinationOf(alias: AliasRow, settings: Settings): string | null {
-	return alias.destination || settings.defaultDestination || null;
+/** The forwarding address of each domain that has a default of its own. */
+export async function domainDefaults(db: D1Database): Promise<Map<string, string>> {
+	const { results } = await db.prepare("SELECT domain, default_recipient FROM domains WHERE default_recipient IS NOT NULL AND default_recipient != ''").all<{ domain: string; default_recipient: string }>();
+	return new Map(results.map((row) => [row.domain, normalizeEmail(row.default_recipient)]));
+}
+
+/** Where an alias without attached recipients forwards to, in the order forwarding goes by. */
+export function destinationOf(alias: AliasRow, settings: Settings, defaults: Map<string, string>): string | null {
+	return alias.destination || defaults.get(domainOf(alias.address)) || settings.defaultDestination || null;
 }
 
 // ── Creating aliases ──────────────────────────────────────────────────────────────────────────

@@ -1,12 +1,13 @@
 const encoder = new TextEncoder();
 const MAX_HMAC_KEY_CACHE = 32;
-const hmacKeyCache = new Map<string, Promise<CryptoKey>>();
+/** Keys, not promises of them: one request must not wait for what another began. */
+const hmacKeyCache = new Map<string, CryptoKey>();
 
 async function hmacKey(secret: string): Promise<CryptoKey> {
 	let cached = hmacKeyCache.get(secret);
 	if (!cached) {
+		cached = await crypto.subtle.importKey("raw", encoder.encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
 		if (hmacKeyCache.size >= MAX_HMAC_KEY_CACHE) hmacKeyCache.clear();
-		cached = crypto.subtle.importKey("raw", encoder.encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
 		hmacKeyCache.set(secret, cached);
 	}
 	return cached;

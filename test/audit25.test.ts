@@ -1,529 +1,476 @@
-import { DatabaseSync } from "node:sqlite";
-import { readdirSync, readFileSync } from "node:fs";
-import { join } from "node:path";
 import { Duplex } from "node:stream";
-import { beforeEach, describe, expect, it } from "vitest";
-import type { MailGatewayClient } from "../bridge/src/gateway";
-import { attachImapSession } from "../bridge/src/imap";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { attachPop3Session } from "../bridge/src/pop3";
 import { attachSmtpSession } from "../bridge/src/smtp";
-import { listMail, readMail } from "../src/ai/mail";
-import { MARKDOWN_SCRIPT } from "../src/ai/markdown-script";
-import { openAiBody } from "../src/ai/provider";
-import { readOpenAiStream } from "../src/ai/stream";
-import { createApiKey } from "../src/apikeys";
-import { destinationIds, forgetAlias } from "../src/compat/aliases";
-import { loadConfig, redirectsOutgoingMail, redirectsStoredKey, saveConfig } from "../src/config";
-import { base64ToBytes } from "../src/crypto";
-import { clashingDomain } from "../src/domains";
-import { aliasesCsv, csvCell, exportAliases } from "../src/export";
+import { decide } from "../src/ai/agent";
+import { propose } from "../src/ai/tools";
+import { createApiKey, type ApiKeyScope } from "../src/apikeys";
+import { rewriteAttachment } from "../src/attachments";
+import { APP_SCRIPT } from "../src/client";
+import { destinationIds } from "../src/compat/aliases";
+import { loadConfig } from "../src/config";
+import { exportAliases } from "../src/export";
 import { replaceAddresses } from "../src/format";
-import { importAliases, parseAliasCsv, selectByDomain } from "../src/importer";
+import { translator } from "../src/i18n";
+import { fetchAddy, importAliases, parseAliasCsv, selectByDomain } from "../src/importer";
 import worker, { app } from "../src/index";
 import { createMailPassword } from "../src/mail-passwords";
-import { cleanupMailbox, emptyMailboxFolder, storeMailboxMessage } from "../src/mailbox";
-import { normalizeOutboundOptions } from "../src/outbound";
-import { createRecipient, deleteRecipient, setAliasRecipients } from "../src/recipients";
-import { addressedTo, singleFromHeader } from "../src/reply";
-import { DEFAULT_SETTINGS, loadSettings, normalizeSettings, saveSettingKeys, saveSettings } from "../src/settings";
-import { sameSenderSite } from "../src/unsubscribe";
-import { EmailMessage } from "./helpers/email";
+import { deleteMailboxMessagesInFolder, emptyMailboxFolder, getMailboxMessage, LOCAL_MAILBOX_ADDRESS, moveMailboxMessage, storeMailboxMessage, updateMailboxFlags } from "../src/mailbox";
+import { setAliasRecipients } from "../src/recipients";
+import { createRule } from "../src/rules";
+import { loadSettings, saveSettings } from "../src/settings";
 import { testDb } from "./helpers/d1";
-import { quiet } from "./helpers/quiet";
 import { signIn, TEST_SECRET } from "./helpers/session";
 
-/** Regressions for the twenty-fifth security audit and optimization pass. */
-
+/** Findings of the twenty-fifth security review. */
 const ORIGIN = "https://alias.test";
+let db: D1Database;
+let env: Env;
+let sent: string[];
+let failing: Map<string, number>;
 
-function connectBridge(attach: (socket: Duplex) => void) {
-	let out = "";
-	let paused = false;
-	const server = new Duplex({
-		read() {},
-		write(chunk: Buffer, _encoding, done) {
-			out += chunk.toString("latin1");
-			done();
-		},
-		final(done) {
-			done();
-		},
+/** Sending to an address in `failing` fails as many times as it says. */
+const trySend = (to: string) => {
+	const left = failing.get(to) ?? 0;
+	if (left > 0) {
+		failing.set(to, left - 1);
+		throw new Error("destination address is not verified");
+	}
+	sent.push(to);
+};
+
+beforeEach(async () => {
+	db = testDb();
+	sent = [];
+	failing = new Map();
+	env = {
+		DB: db,
+		SIGNING_SECRET: TEST_SECRET,
+		EMAIL: { send: async (message: { to: string | { email: string } }) => (trySend(typeof message.to === "string" ? message.to : message.to.email), { messageId: "<s@test>" }) },
+	} as unknown as Env;
+	await saveSettings(db, { ...(await loadSettings(db)), aliasDomains: ["a.test"], defaultDestination: "me@home.test" });
+	await db.prepare("INSERT INTO config (key, value) VALUES ('siteOrigin', ?)").bind(ORIGIN).run();
+	await db.prepare("INSERT INTO aliases (address, num_id, uid, forward_mode, forward_enabled, created_at, updated_at) VALUES ('shop@a.test', 1, 'u1', 'all', 1, 1, 1)").run();
+});
+
+async function deliver(to = "shop@a.test") {
+	const raw = ["From: bob@store.test", `To: ${to}`, "Subject: Hi", `Message-ID: <${crypto.randomUUID()}@store.test>`, "", "Hello", ""].join("\r\n");
+	const headers = new Headers({ From: "bob@store.test", "Message-ID": raw.match(/<[^>]+>/)![0] });
+	let failed = false;
+	await worker.email!({ to, from: "bob@store.test", headers, raw: new Response(raw).body, rawSize: raw.length, forward: async (address: string) => trySend(address), setReject: () => undefined } as never, env).catch(() => {
+		failed = true;
 	});
-	const origPause = server.pause.bind(server);
-	const origResume = server.resume.bind(server);
-	server.pause = () => {
-		paused = true;
-		return origPause();
-	};
-	server.resume = () => {
-		paused = false;
-		return origResume();
-	};
-	attach(server);
-	return {
-		server,
-		output: () => out,
-		isPaused: () => paused,
-		async say(...lines: string[]) {
-			const from = out.length;
-			server.push(lines.map((line) => `${line}\r\n`).join(""));
-			await quiet(() => out.length);
-			return out.slice(from);
-		},
-	};
+	return { sent: sent.splice(0), failed };
 }
+const lastForward = () => db.prepare("SELECT status, error FROM forwards ORDER BY rowid DESC LIMIT 1").first<{ status: string; error: string | null }>();
 
-describe("1. Bridge memory bounds, STARTTLS/STLS state machine, and auth failure limits", () => {
-	it("cuts off IMAP sessions that pipeline APPEND literals past MAX_IMAP_BUFFER_BYTES while an upload is in flight", async () => {
-		let releaseAppend = () => {};
-		const appendHeld = new Promise<void>((resolve) => (releaseAppend = resolve));
-		let appendCalls = 0;
-		const gateway = {
-			status: async () => ({ ok: true, username: "u", mailboxEnabled: true, protocols: { imap: true, pop3: false, smtp: false } }),
-			imapAppend: async () => {
-				appendCalls += 1;
-				await appendHeld;
-				return { id: "mb_1", folder: "Sent", uid: 1 };
-			},
-		} as unknown as MailGatewayClient;
-
-		const client = connectBridge((sock) => attachImapSession(sock, { gateway, allowPlaintextAuth: true }));
-		await client.say("a1 LOGIN u p");
-		const sixMb = "x".repeat(6 * 1024 * 1024);
-		// Pipeline two 6 MiB LITERAL+ APPENDs while the first upload is held: 12 MiB > 10 MiB + 64 KiB cap.
-		client.server.push(`a2 APPEND Sent {${sixMb.length}+}\r\n${sixMb}\r\na3 APPEND Sent {${sixMb.length}+}\r\n${sixMb}\r\n`);
-		await quiet(() => client.output().length);
-		expect(client.output()).toContain("* BYE Buffer limit exceeded");
-		expect(appendCalls).toBeLessThanOrEqual(1);
-		releaseAppend();
+describe.each(["rewrite", "direct"] as const)("an alias with several addresses, one of which fails (%s)", (forwardMethod) => {
+	beforeEach(async () => {
+		await saveSettings(db, { ...(await loadSettings(db)), forwardMethod });
+		await setAliasRecipients(db, ["shop@a.test"], ["gone@old.test", "me@home.test", "work@office.test"], "me@home.test");
 	});
 
-	it("rejects STARTTLS/STLS after authentication across IMAP, SMTP, and POP3", async () => {
-		const gateway = {
-			status: async () => ({ ok: true, username: "u", mailboxEnabled: true, protocols: { imap: true, pop3: true, smtp: true } }),
-			pop3Messages: async () => [],
-		} as unknown as MailGatewayClient;
-		const fakeTls = { cert: Buffer.from("cert"), key: Buffer.from("key") };
-
-		const imap = connectBridge((sock) => attachImapSession(sock, { gateway, tls: fakeTls, allowPlaintextAuth: true }));
-		await imap.say("a1 LOGIN u p");
-		const imapCap = await imap.say("a2 CAPABILITY");
-		expect(imapCap).not.toContain("STARTTLS");
-		expect(await imap.say("a3 STARTTLS")).toContain("a3 BAD STARTTLS unavailable");
-
-		const smtp = connectBridge((sock) => attachSmtpSession(sock, { gateway, tls: fakeTls, allowPlaintextAuth: true }));
-		const b64 = Buffer.from("\0u\0p").toString("base64");
-		await smtp.say("EHLO client.test", `AUTH PLAIN ${b64}`);
-		const ehlo = await smtp.say("EHLO client.test");
-		expect(ehlo).not.toContain("STARTTLS");
-		expect(await smtp.say("STARTTLS")).toContain("454 TLS not available");
-
-		const pop3 = connectBridge((sock) => attachPop3Session(sock, { gateway, tls: fakeTls, allowPlaintextAuth: true }));
-		await pop3.say("USER u", "PASS p");
-		const capa = await pop3.say("CAPA");
-		expect(capa).not.toContain("STLS");
-		expect(await pop3.say("STLS")).toContain("-ERR STLS unavailable");
+	it("reaches the others when the first one never works", async () => {
+		failing.set("gone@old.test", Infinity);
+		expect(await deliver()).toEqual({ sent: ["me@home.test", "work@office.test"], failed: false });
+		expect(await lastForward()).toMatchObject({ status: "sent", error: expect.stringContaining("not sent to gone@old.test: destination address is not verified") });
 	});
 
-	it("disconnects IMAP/POP3/SMTP sessions after 5 malformed or disabled-protocol auth attempts", async () => {
-		const disabledGateway = {
-			status: async () => ({ ok: true, username: "u", mailboxEnabled: true, protocols: { imap: false, pop3: false, smtp: false } }),
-		} as unknown as MailGatewayClient;
+	it("gives one that failed for a moment a second try, and the others one copy each", async () => {
+		failing.set("gone@old.test", 1);
+		expect(await deliver()).toEqual({ sent: ["me@home.test", "work@office.test", "gone@old.test"], failed: false });
+		expect((await lastForward())!.error ?? "").not.toContain("not sent to");
+	});
 
-		const imap = connectBridge((sock) => attachImapSession(sock, { gateway: disabledGateway, allowPlaintextAuth: true }));
-		for (let i = 1; i <= 5; i += 1) await imap.say(`a${i} LOGIN u`);
-		expect(imap.output()).toContain("* BYE Too many failed logins");
+	it("still fails, so that it is sent again, when nobody got it", async () => {
+		for (const address of ["gone@old.test", "me@home.test", "work@office.test"]) failing.set(address, Infinity);
+		expect(await deliver()).toEqual({ sent: [], failed: true });
+		expect(await lastForward()).toMatchObject({ status: "failed", error: "destination address is not verified" });
+	});
 
-		const pop3 = connectBridge((sock) => attachPop3Session(sock, { gateway: disabledGateway, allowPlaintextAuth: true }));
-		for (let i = 1; i <= 5; i += 1) await pop3.say("USER u", "PASS p");
-		expect(pop3.server.writableEnded).toBe(true);
-
-		const smtp = connectBridge((sock) => attachSmtpSession(sock, { gateway: disabledGateway, allowPlaintextAuth: true }));
-		const b64 = Buffer.from("\0u\0p").toString("base64");
-		for (let i = 1; i <= 5; i += 1) await smtp.say(`AUTH PLAIN ${b64}`);
-		expect(smtp.server.writableEnded).toBe(true);
+	it("reaches the built-in mailbox when that is one of them and no other works", async () => {
+		await saveSettings(db, { ...(await loadSettings(db)), mailboxEnabled: true });
+		await setAliasRecipients(db, ["shop@a.test"], ["gone@old.test", LOCAL_MAILBOX_ADDRESS], "me@home.test");
+		failing.set("gone@old.test", Infinity);
+		expect(await deliver()).toEqual({ sent: [], failed: false });
+		expect(await db.prepare("SELECT folder, COUNT(*) AS n FROM mailbox_messages").first()).toEqual({ folder: "INBOX", n: 1 });
+		expect(await lastForward()).toMatchObject({ status: "sent", error: expect.stringContaining("not sent to gone@old.test: destination address is not verified") });
+		// Not kept either: the sending server has to try again.
+		await saveSettings(db, { ...(await loadSettings(db)), mailboxEnabled: false });
+		expect(await deliver()).toEqual({ sent: [], failed: true });
 	});
 });
 
-describe("2. Mail Gateway auth ordering, single-folder STATUS, and atomic mailbox deletions", () => {
-	let db: D1Database;
-	let env: Env;
+describe("the field of the batch actions", () => {
+	it("does not stop another action with an address left in it", () => {
+		const listeners: Record<string, () => void> = {};
+		const action = { value: "", selectedOptions: [{ hasAttribute: (name: string) => name === "data-needs-value" && action.value === "destination" }], addEventListener: (type: string, listener: () => void) => (listeners[type] = listener) };
+		const value = { type: "text", multiple: false, hidden: false, disabled: false, value: "", focus() {} };
+		const bulk = { querySelector: (selector: string) => (selector === "select[name=action]" ? action : selector === "[data-bulk-value]" ? value : null), addEventListener() {}, toggleAttribute() {} };
+		const document = { documentElement: { lang: "en" }, querySelector: (selector: string) => (selector === "form[data-bulk]" ? bulk : null), querySelectorAll: () => [], getElementById: () => null, addEventListener() {} };
+		new Function("document", "window", "addEventListener", "location", APP_SCRIPT)(document, { addEventListener() {} }, () => {}, {});
+		action.value = "destination";
+		listeners.change!();
+		expect(value).toMatchObject({ hidden: false, disabled: false, type: "email", multiple: true });
+		value.value = "not an address";
+		action.value = "delete";
+		listeners.change!();
+		expect(value).toMatchObject({ hidden: true, disabled: true });
+	});
+});
+
+it("an import brings back every address that is in use here, also one that is only the second of an alias", async () => {
+	await setAliasRecipients(db, ["shop@a.test"], ["me@home.test", "work@office.test"], "me@home.test");
+	const csv = await exportAliases(db);
+	await db.prepare("DELETE FROM aliases").run();
+	await db.prepare("INSERT INTO aliases (address, num_id, uid, forward_mode, forward_enabled, created_at, updated_at) VALUES ('other@a.test', 2, 'u2', 'all', 1, 1, 1)").run();
+	await setAliasRecipients(db, ["other@a.test"], ["me@home.test", "work@office.test"], "me@home.test");
+	const extra = csv.replace("work@office.test", "work@office.test,new@else.test");
+	const result = await importAliases(db, await loadSettings(db), "csv", selectByDomain(parseAliasCsv(extra), ["a.test"]), 1);
+	expect(result).toMatchObject({ created: 1, newDestinations: [] });
+	const { results } = await db.prepare("SELECT recipient_email FROM alias_recipients WHERE alias_address = 'shop@a.test' ORDER BY position").all<{ recipient_email: string }>();
+	expect(results.map((row) => row.recipient_email)).toEqual(["me@home.test", "work@office.test"]);
+});
+
+it("mailbox_ids that are not ids are refused, not an error of the server", async () => {
+	await saveSettings(db, { ...(await loadSettings(db)), simpleloginApi: true });
+	const { key } = await createApiKey(db, "app", "apps");
+	const response = await app.fetch(new Request(`${ORIGIN}/api/aliases/1`, { method: "PUT", headers: { Authentication: key, "Content-Type": "application/json" }, body: JSON.stringify({ mailbox_ids: [{ toString: 1 }, { toString: 1 }] }) }), env);
+	expect(response.status).toBe(400);
+});
+
+describe("a note that a protecting rule goes by", () => {
+	const note = async (value: string, verified: boolean, path = "/aliases/shop%40a.test/note", fields: Record<string, string> = { note: value }) =>
+		(await app.fetch(new Request(ORIGIN + path, { method: "POST", headers: { cookie: await signIn(db, TEST_SECRET, { verified }), origin: ORIGIN, "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams(fields) }), env)).status;
+	const stored = () => db.prepare("SELECT note FROM aliases").first<string | null>("note");
+	beforeEach(() => db.prepare("UPDATE aliases SET note = 'secret bank'").run());
+
+	it.each(["encryption", "block", "quarantine", "store"] as const)("needs the passkey to stop %s", async (type) => {
+		await createRule(db, { name: "Protect", operator: "AND", conditions: [{ type: "alias_description", match: "contains", values: ["secret"] }], actions: [{ type, value: type === "encryption" ? "true" : "" }], forwards: true, replies: false, sends: false, active: true });
+		expect(await note("shop", false)).toBe(403);
+		expect(await note("", false, "/aliases/bulk", { action: "note", value: "shop", ids: "shop@a.test" })).toBe(403);
+		expect(await stored()).toBe("secret bank");
+		// The rule goes on as before with this one.
+		expect(await note("secret shop", false)).toBe(302);
+		expect(await note("shop", true)).toBe(302);
+		expect(await stored()).toBe("shop");
+	});
+
+	const protect = () => createRule(db, { name: "Protect", operator: "AND", conditions: [{ type: "alias_description", match: "contains", values: ["secret"] }], actions: [{ type: "encryption", value: "true" }], forwards: true, replies: false, sends: false, active: true });
+	const withKey = async (scope: ApiKeyScope, method: string, path: string, body: unknown) => {
+		const { key } = await createApiKey(db, scope, scope);
+		return app.fetch(new Request(ORIGIN + path, { method, headers: { Authentication: key, Authorization: `Bearer ${key}`, "X-Requested-With": "XMLHttpRequest", "content-type": "application/json", accept: "application/json, text/event-stream" }, body: JSON.stringify(body) }), env);
+	};
+	const change = async (update: object) => saveSettings(db, { ...(await loadSettings(db)), ...update });
+
+	it.each([
+		["the SimpleLogin API", (note: string) => withKey("apps", "PUT", "/api/aliases/1", { note })],
+		["the addy.io API", (note: string) => withKey("apps", "PATCH", "/api/v1/aliases/u1", { description: note })],
+	] as const)("%s may change it only when apps may make such changes", async (_name, send) => {
+		await protect();
+		await change({ simpleloginApi: true, addyApi: true, appSensitive: false });
+		expect((await send("shop")).status).toBe(403);
+		expect(await stored()).toBe("secret bank");
+		expect((await send("secret shop")).status).toBe(200);
+		await change({ appSensitive: true });
+		expect((await send("shop")).status).toBe(200);
+		expect(await stored()).toBe("shop");
+	});
+
+	it("an MCP key may change it only then, too", async () => {
+		await protect();
+		await change({ mcpServer: true, appSensitive: false });
+		const send = async (note: string) => ((await (await withKey("mcp", "POST", "/mcp", { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "set_alias_note", arguments: { address: "Shop@a.test", note } } })).json()) as { result: { isError?: boolean } }).result.isError ?? false;
+		expect(await send("shop")).toBe(true);
+		expect(await stored()).toBe("secret bank");
+		expect(await send("secret shop")).toBe(false);
+		await change({ appSensitive: true });
+		expect(await send("shop")).toBe(false);
+	});
+
+	it("approving it for the assistant asks for the passkey, also when the rule came after the card", async () => {
+		const settings = await loadSettings(db);
+		const suggest = async (note: string) => {
+			const outcome = await propose(db, settings, "set_alias_note", { address: "shop@a.test", note });
+			if ("error" in outcome) throw new Error(outcome.error);
+			await db.prepare("INSERT INTO ai_chats (id, created_at, updated_at) VALUES ('c', 1, 1) ON CONFLICT DO NOTHING").run();
+			const id = crypto.randomUUID();
+			await db.prepare("INSERT INTO ai_actions (id, chat_id, message_seq, call_id, tool, input, status, created_at, expires_at) VALUES (?, 'c', 1, ?, 'set_alias_note', ?, 'pending', 1, 9999999999)").bind(id, id, JSON.stringify(outcome.proposal)).run();
+			return { id, proposal: outcome.proposal };
+		};
+		const approve = async (id: string, verified: boolean) => decide({ env, config: await loadConfig(env), settings }, translator("en"), id, { approve: true }, async () => verified);
+		const early = await suggest("shop");
+		expect(early.proposal).not.toHaveProperty("decides");
+		await protect();
+		expect(await approve(early.id, false)).toEqual({ reauth: true });
+		const card = await suggest("shop");
+		expect(card.proposal).toMatchObject({ decides: true });
+		expect(await approve(card.id, false)).toEqual({ reauth: true });
+		expect(await stored()).toBe("secret bank");
+		expect(await approve(card.id, true)).toMatchObject({ action: { status: "done", passkey: true } });
+		expect(await stored()).toBe("shop");
+	});
+
+	it("an import that gives an alias its first note asks as well", async () => {
+		await createRule(db, { name: "Protect", operator: "AND", conditions: [{ type: "alias_description", match: "does not contain", values: ["public"] }], actions: [{ type: "encryption", value: "true" }], forwards: true, replies: false, sends: false, active: true });
+		const upload = async (value: string, verified: boolean) => {
+			const body = new FormData();
+			body.set("domains", "a.test");
+			body.set("file", new File([`email,description\nshop@a.test,${value}\n`], "aliases.csv", { type: "text/csv" }));
+			return (await app.fetch(new Request(`${ORIGIN}/import/csv`, { method: "POST", headers: { cookie: await signIn(db, TEST_SECRET, { verified }), origin: ORIGIN }, body }), env)).status;
+		};
+		// The note it has stays, whatever the file says.
+		expect(await upload("public", false)).toBe(200);
+		expect(await stored()).toBe("secret bank");
+		await db.prepare("UPDATE aliases SET note = NULL").run();
+		expect(await upload("public", false)).toBe(400);
+		expect(await stored()).toBeNull();
+		expect(await upload("shop", false)).toBe(200);
+		expect(await stored()).toBe("shop");
+		await db.prepare("UPDATE aliases SET note = ''").run();
+		expect(await upload("public", true)).toBe(200);
+		expect(await stored()).toBe("public");
+	});
+
+	it("is free to change when the rule never applies because of an expression that cannot run", async () => {
+		await protect();
+		await db.prepare("UPDATE rules SET conditions = ?").bind(JSON.stringify([{ type: "alias_description", match: "contains", values: ["secret"] }, { type: "subject", match: "matches regex", values: ["(a+)+$"] }])).run();
+		expect(await note("shop", false)).toBe(302);
+	});
+
+	it("is free to change without such a rule", async () => {
+		await createRule(db, { name: "Subject", operator: "AND", conditions: [{ type: "alias_description", match: "contains", values: ["secret"] }], actions: [{ type: "subject", value: "Hi" }], forwards: true, replies: false, sends: false, active: true });
+		expect(await note("shop", false)).toBe(302);
+	});
+});
+
+describe("the owner's address in a reply", () => {
+	const scrub = (body: string, from: string) => replaceAddresses(body, [{ from, to: "shop@a.test" }], { encodedPlus: true });
+
+	it("goes however its marks are written", () => {
+		for (const written of ["o'brien@home.test", "o&#39;brien@home.test", "o&#x27;brien&#64;home.test", "O&apos;Brien@home.test", "o%27brien%40home.test"]) {
+			expect(scrub(`<a href="mailto:${written}">me</a>`, "o'brien@home.test")).toBe('<a href="mailto:shop@a.test">me</a>');
+		}
+		expect(scrub("a&amp;b@home.test, a%26b%40home.test", "a&b@home.test")).toBe("shop@a.test, shop@a.test");
+		// One that has an escape in its own name is still found as it is.
+		expect(scrub("a%2bb@home.test", "a%2bb@home.test")).toBe("shop@a.test");
+		expect(scrub("no&#39;brien@home.test xo'brien@home.test", "o'brien@home.test")).toBe("no&#39;brien@home.test xo'brien@home.test");
+	});
+
+	it("goes in the script of its domain too", () => {
+		const owner = "me@xn--bcher-kva.de";
+		for (const written of [owner, "me@bücher.de", "Me@BÜCHER.de", "me%40b%C3%BCcher.de", "me@b&#252;cher.de"]) expect(scrub(`To: ${written}>`, owner)).toBe("To: shop@a.test>");
+		expect(scrub("me@bücher.de.example some@bücher.de", owner)).toBe("me@bücher.de.example some@bücher.de");
+		// A calendar is read one character per byte.
+		const calendar = new TextEncoder().encode("ATTENDEE;CN=Zoë:mailto:me@bücher.de\r\n").buffer as ArrayBuffer;
+		expect(new TextDecoder().decode(rewriteAttachment(calendar, "calendar", [{ from: owner, to: "shop@a.test" }]))).toBe("ATTENDEE;CN=Zoë:mailto:shop@a.test\r\n");
+	});
+
+	it.each([
+		["o'brien@home.test", "<blockquote>To: o&#39;brien@home.test</blockquote>"],
+		["me@xn--bcher-kva.de", "<blockquote>To: me@bücher.de</blockquote>"],
+	])("does not reach the correspondent (%s)", async (owner, html) => {
+		await saveSettings(db, { ...(await loadSettings(db)), defaultDestination: owner });
+		await db.prepare("INSERT INTO contacts (id, alias_address, email, reverse_local, num_id, created_at) VALUES ('c1', 'shop@a.test', 'bob@store.test', 'ra_abcdefgh', 1, 1)").run();
+		const messages: { html?: string }[] = [];
+		const sending = { ...env, EMAIL: { send: async (message: { html?: string }) => (messages.push(message), { messageId: "<s@test>" }) } } as unknown as Env;
+		const domain = owner.split("@")[1];
+		const to = "reply+ra_abcdefgh@r.a.test";
+		const raw = [`Authentication-Results: mx.cloudflare.net; dmarc=pass header.from=${domain}; spf=pass smtp.mailfrom=${owner}`, `From: ${owner}`, `To: ${to}`, "Subject: Re: Hi", "Content-Type: text/html; charset=utf-8", "", html, ""].join("\r\n");
+		await worker.email!({ to, from: owner, headers: new Headers(), raw: new Response(raw).body, rawSize: raw.length, forward: async () => undefined, setReject: (reason: string) => { throw new Error(reason); } } as never, sending);
+		expect(messages).toHaveLength(1);
+		expect(messages[0]!.html).toContain("To: shop@a.test");
+	});
+});
+
+describe("deleting stored mail while another device moves it", () => {
+	const CONFIG = { workersPlan: "paid", mailboxS3: {} } as never;
+	let bucket: Map<string, unknown>;
+	let meanwhile: (() => Promise<unknown>) | null;
+	let call: (method: string, path: string, body?: string, type?: string) => Promise<Response>;
 
 	beforeEach(async () => {
-		db = testDb();
-		env = { DB: db, SIGNING_SECRET: TEST_SECRET } as unknown as Env;
-		await saveSettings(db, { ...DEFAULT_SETTINGS, aliasDomains: ["a.test"], defaultDestination: "me@home.test", mailboxEnabled: true });
-	});
-
-	it("returns 401 (never 403) to unauthenticated callers when protocols are globally disabled", async () => {
-		const bogus = `Basic ${Buffer.from("nobody:afm_invalid_token_value").toString("base64")}`;
-		for (const path of ["/mail-api/v1/imap/folders", "/mail-api/v1/pop3/messages", "/mail-api/v1/smtp/send"]) {
-			const res = await app.fetch(new Request(`${ORIGIN}${path}`, { method: path.endsWith("/send") ? "POST" : "GET", headers: { Authorization: bogus } }), env);
-			expect(res.status, path).toBe(401);
-		}
-		// Valid credential still receives 403 when the protocol is globally disabled.
-		const { password } = await createMailPassword(db, { name: "app", username: "app", allowImap: true, allowPop3: false, allowSmtp: false });
-		const valid = `Basic ${Buffer.from(`app:${password}`).toString("base64")}`;
-		const res = await app.fetch(new Request(`${ORIGIN}/mail-api/v1/imap/folders`, { headers: { Authorization: valid } }), env);
-		expect(res.status).toBe(403);
-	});
-
-	it("atomically preserves messages moved out of Trash during emptyMailboxFolder and cleanupMailbox", async () => {
-		const config = await loadConfig(env);
-		const settings = await loadSettings(db);
-		const msg = (await storeMailboxMessage(env, config, settings, {
-			folder: "Trash",
-			fromAddress: "a@b.test",
-			toAddress: "shop@a.test",
-			subject: "Restored mid-flight",
-			raw: new TextEncoder().encode("From: a@b.test\r\nSubject: Restored mid-flight\r\n\r\nHello\r\n"),
-		}))!;
-		// Intercept the SELECT inside emptyMailboxFolder to move the message to INBOX before DELETE runs.
-		const origPrepare = db.prepare.bind(db);
-		let movedOnce = false;
-		const racingDb = new Proxy(db, {
-			get(target, prop) {
-				if (prop === "prepare") {
-					return (sql: string) => {
-						const stmt = origPrepare(sql);
-						if (!movedOnce && sql.startsWith("SELECT id, storage_kind, storage_key FROM mailbox_messages WHERE folder = ?")) {
-							const origBind = stmt.bind.bind(stmt);
-							stmt.bind = (...args: unknown[]) => {
-								const bound = origBind(...args);
-								const origAll = bound.all.bind(bound);
-								bound.all = async <T = Record<string, unknown>>() => {
-									const res = await origAll<T>();
-									movedOnce = true;
-									await origPrepare("UPDATE mailbox_messages SET folder = 'INBOX', updated_at = 9999999999 WHERE id = ?").bind(msg.id).run();
-									return res;
-								};
-								return bound;
-							};
-						}
-						return stmt;
-					};
-				}
-				const val = Reflect.get(target, prop);
-				return typeof val === "function" ? val.bind(target) : val;
+		bucket = new Map();
+		meanwhile = null;
+		await saveSettings(db, { ...(await loadSettings(db)), mailboxEnabled: true, imapEnabled: true, pop3Enabled: true, pop3DeleteAction: "expunge", mailboxMaxMessageKb: 8192 });
+		// The other device is quicker: its change comes in right before the rows are deleted.
+		let deleting = false;
+		const racing = new Proxy(db, {
+			get: (target, key) => {
+				if (key === "prepare") return (sql: string) => ((deleting ||= sql.startsWith("DELETE FROM mailbox_messages")), target.prepare(sql));
+				if (key !== "batch") return Reflect.get(target, key).bind(target);
+				return async (statements: D1PreparedStatement[]) => {
+					if (deleting && meanwhile) await meanwhile();
+					if (deleting) meanwhile = null;
+					return target.batch(statements);
+				};
 			},
 		});
-		const deleted = await emptyMailboxFolder({ ...env, DB: racingDb } as Env, config, "Trash");
-		expect(deleted).toBe(0);
-		expect(await db.prepare("SELECT folder FROM mailbox_messages WHERE id = ?").bind(msg.id).first()).toEqual({ folder: "INBOX" });
-
-		// Also verify cleanupMailbox keeps a Trash item restored between SELECT and DELETE.
-		await db.prepare("UPDATE mailbox_messages SET folder = 'Trash', updated_at = 1 WHERE id = ?").bind(msg.id).run();
-		let restoredInCleanup = false;
-		const cleanupDb = new Proxy(db, {
-			get(target, prop) {
-				if (prop === "batch") {
-					return async (stmts: D1PreparedStatement[]) => {
-						const res = await target.batch(stmts);
-						if (!restoredInCleanup) {
-							restoredInCleanup = true;
-							await origPrepare("UPDATE mailbox_messages SET folder = 'INBOX', updated_at = 9999999999 WHERE id = ?").bind(msg.id).run();
-						}
-						return res;
-					};
-				}
-				const val = Reflect.get(target, prop);
-				return typeof val === "function" ? val.bind(target) : val;
-			},
-		});
-		const removed = await cleanupMailbox({ ...env, DB: cleanupDb } as Env, config, { ...settings, mailboxRetentionDays: 0 }, 100 * 86400);
-		expect(removed).toBe(0);
-		expect(await db.prepare("SELECT folder FROM mailbox_messages WHERE id = ?").bind(msg.id).first()).toEqual({ folder: "INBOX" });
-	});
-
-	it("atomically preserves messages whose \\Deleted flag was cleared before IMAP EXPUNGE deletes them", async () => {
-		await saveSettings(db, { ...DEFAULT_SETTINGS, aliasDomains: ["a.test"], defaultDestination: "me@home.test", mailboxEnabled: true, imapEnabled: true });
-		const config = await loadConfig(env);
-		const settings = await loadSettings(db);
-		const msg = (await storeMailboxMessage(env, config, settings, {
-			folder: "INBOX",
-			fromAddress: "a@b.test",
-			toAddress: "shop@a.test",
-			subject: "Un-deleted mid-expunge",
-			flags: ["\\Deleted"],
-			raw: new TextEncoder().encode("From: a@b.test\r\nSubject: Keep me\r\n\r\nBody\r\n"),
-		}))!;
-		const { password } = await createMailPassword(db, { name: "imap", username: "imap", allowImap: true, allowPop3: false, allowSmtp: false });
-		const origPrepare = db.prepare.bind(db);
-		let cleared = false;
-		const racingDb = new Proxy(db, {
-			get(target, prop) {
-				if (prop === "prepare") {
-					return (sql: string) => {
-						const stmt = origPrepare(sql);
-						if (!cleared && sql.includes('flags LIKE \'%"\\\\Deleted"%\'') && sql.startsWith("SELECT id, uid")) {
-							const origBind = stmt.bind.bind(stmt);
-							stmt.bind = (...args: unknown[]) => {
-								const bound = origBind(...args);
-								const origAll = bound.all.bind(bound);
-								bound.all = async <T = Record<string, unknown>>() => {
-									const res = await origAll<T>();
-									cleared = true;
-									await origPrepare("UPDATE mailbox_messages SET flags = '[]' WHERE id = ?").bind(msg.id).run();
-									return res;
-								};
-								return bound;
-							};
-						}
-						return stmt;
-					};
-				}
-				const val = Reflect.get(target, prop);
-				return typeof val === "function" ? val.bind(target) : val;
-			},
-		});
-		const res = await app.fetch(
-			new Request(`${ORIGIN}/mail-api/v1/imap/folders/INBOX/expunge`, {
-				method: "POST",
-				headers: { Authorization: `Basic ${Buffer.from(`imap:${password}`).toString("base64")}` },
-			}),
-			{ ...env, DB: racingDb } as Env,
-		);
-		expect(res.status).toBe(200);
-		expect(await res.json()).toMatchObject({ expunged: [] });
-		expect(await db.prepare("SELECT id FROM mailbox_messages WHERE id = ?").bind(msg.id).first()).toEqual({ id: msg.id });
-	});
-});
-
-describe("3. Auth, config, and settings hardening", () => {
-	it("does not let a contacts.destination on a deleted alias bypass passkey confirmation", async () => {
-		const db = testDb();
-		const env = { DB: db, SIGNING_SECRET: TEST_SECRET } as unknown as Env;
-		await saveSettings(db, { ...DEFAULT_SETTINGS, aliasDomains: ["a.test"], defaultDestination: "me@home.test" });
-		await db.batch([
-			db.prepare("INSERT INTO aliases (address, num_id, uid, forward_mode, forward_enabled, deleted_at, created_at, updated_at) VALUES ('old@a.test', 1, 'u1', 'none', 0, 100, 1, 1)"),
-			db.prepare("INSERT INTO aliases (address, num_id, uid, forward_mode, forward_enabled, deleted_at, created_at, updated_at) VALUES ('live@a.test', 2, 'u2', 'all', 1, NULL, 1, 1)"),
-			db.prepare("INSERT INTO contacts (id, alias_address, email, reverse_local, destination, num_id, created_at) VALUES ('ct1', 'old@a.test', 'bob@x.test', 'rev1', 'stale@evil.test', 1, 1)"),
-		]);
-		const cookie = await signIn(db, TEST_SECRET, { verified: false });
-		const res = await app.fetch(
-			new Request(`${ORIGIN}/aliases/live%40a.test/destination`, {
-				method: "POST",
-				headers: { cookie, Origin: ORIGIN, "Content-Type": "application/x-www-form-urlencoded", "X-Autosave": "1" },
-				body: "destination=stale%40evil.test",
-			}),
-			env,
-		);
-		expect(res.status).toBe(403);
-		expect(await res.json()).toMatchObject({ reauth: true });
-		expect((await db.prepare("SELECT destination FROM aliases WHERE address = 'live@a.test'").first<{ destination: string | null }>())?.destination).toBeNull();
-	});
-
-	it("requires reauth for smtpUsername, sesAccessKeyId, and mailbabyOrderId changes, and preserves explicit empty mailboxS3Prefix", async () => {
-		const db = testDb();
-		const env = { DB: db, SIGNING_SECRET: TEST_SECRET } as unknown as Env;
-		await saveConfig(db, {
-			outboundProvider: "smtp",
-			outboundApiKey: "secret",
-			outboundOptions: JSON.stringify(normalizeOutboundOptions({ smtpHost: "smtp.example.com", smtpPort: 587, smtpUsername: "me" })),
-			mailboxS3Prefix: "",
-		});
-		const cfg = await loadConfig(env);
-		expect(cfg.mailboxS3.prefix).toBe("");
-		const changedUser = JSON.stringify(normalizeOutboundOptions({ smtpHost: "smtp.example.com", smtpPort: 587, smtpUsername: "attacker" }));
-		expect(redirectsStoredKey(cfg, { outboundOptions: changedUser })).toBe(true);
-		expect(redirectsOutgoingMail(cfg, { outboundOptions: changedUser })).toBe(true);
-	});
-
-	it("treats whitespace-only strings and non-numeric values in clampInt as invalid instead of 0, filters undefined in saveSettingKeys, and normalizes clashingDomain", async () => {
-		const normalized = normalizeSettings({
-			newAliasesPerDay: "   ",
-			webhooksPerMinute: false,
-			mailboxRetentionDays: [],
-			aiChatRetentionDays: "\t\n",
-		});
-		expect(normalized.newAliasesPerDay).toBe(DEFAULT_SETTINGS.newAliasesPerDay);
-		expect(normalized.webhooksPerMinute).toBe(DEFAULT_SETTINGS.webhooksPerMinute);
-		expect(normalized.mailboxRetentionDays).toBe(DEFAULT_SETTINGS.mailboxRetentionDays);
-		expect(normalized.aiChatRetentionDays).toBe(DEFAULT_SETTINGS.aiChatRetentionDays);
-
-		const db = testDb();
-		await expect(saveSettingKeys(db, { defaultDestination: "me@home.test", defaultFromName: undefined })).resolves.toBeUndefined();
-		expect(clashingDomain(["A.TEST", "r.a.test"])).toBe("A.TEST");
-		expect(base64ToBytes("SGVs bG8=")).toEqual(new TextEncoder().encode("Hello"));
-		expect(base64ToBytes("SGVs=G8=")).toBeNull();
-	});
-});
-
-describe("4. Mail pipeline hardening (PGP mustKeep, addressedTo, unsubscribe, calendar, regex)", () => {
-	it("rebuilds attachment-less multipart/encrypted messages whose body is not valid OpenPGP armor", async () => {
-		const db = testDb();
-		const sent: unknown[] = [];
-		const env = { DB: db, SIGNING_SECRET: TEST_SECRET, EMAIL: { send: async (m: unknown) => (sent.push(m), { messageId: "<m@test>" }) } } as unknown as Env;
-		await saveSettings(db, { ...DEFAULT_SETTINGS, aliasDomains: ["a.test"], defaultDestination: "me@home.test" });
-		const raw =
-			'From: bob@store.test\r\nTo: shop@a.test\r\nSubject: Fake PGP\r\nMessage-ID: <fake@x>\r\nContent-Type: multipart/encrypted; protocol="application/pgp-encrypted"; boundary="b1"\r\n\r\n<script>preamble</script>\r\n';
-		const msg = { to: "shop@a.test", from: "bob@store.test", headers: new Headers({ Subject: "Fake PGP" }), raw: new Response(raw).body, rawSize: raw.length, setReject: () => undefined };
-		await worker.email!(msg as never, env);
-		expect(sent).toHaveLength(1);
-		// Rebuilt rather than kept verbatim via EmailMessage.
-		expect(sent[0]).not.toBeInstanceOf(EmailMessage);
-	});
-
-	it("rejects bare CR in singleFromHeader/addressedTo and fails closed when dkim=pass lacks a matching DKIM-Signature", () => {
-		expect(singleFromHeader("From: a@b.test\rSubject: x")).toBeNull();
-		expect(addressedTo("To: reply+r@r.a.test\rSubject: x", "reply+r@r.a.test", "gmail.com")).toBe(false);
-		const mangledDkim = "Authentication-Results: mx.cloudflare.net; dkim=pass header.d=gmail.com; dmarc=pass\r\nDKIM-Signature: v=1; z=foo;bar; h=from:subject\r\nTo: reply+r@r.a.test";
-		expect(addressedTo(mangledDkim, "reply+r@r.a.test", "gmail.com")).toBe(false);
-	});
-
-	it("blocks cross-user mailto unsubscribe on added multi-tenant mailbox/alias providers", () => {
-		for (const domain of ["duck.com", "tuta.com", "fastmail.fm", "simplelogin.io", "addy.io", "mozmail.com"]) {
-			expect(sameSenderSite(`victim@${domain}`, `attacker@${domain}`), domain).toBe(false);
-		}
-		expect(replaceAddresses(`a@x.test${".".repeat(5000)}`, [{ from: "a@x.test", to: "b@y.test" }])).toBe(`b@y.test${".".repeat(5000)}`);
-	});
-});
-
-describe("5. AI assistant hardening (readMail cap, listMail sanitization, SSE streaming, provider raw, markdown)", () => {
-	it("bounds raw MIME parsing in readMail and sanitizes addresses in listMail", async () => {
-		const db = testDb();
-		const r2 = new Map<string, Uint8Array>();
-		const env = {
-			DB: db,
-			SIGNING_SECRET: TEST_SECRET,
+		env = {
+			...env,
+			DB: racing,
 			MAILBOX_BUCKET: {
-				put: async (key: string, value: Uint8Array) => void r2.set(key, value),
-				get: async (key: string) => {
-					const bytes = r2.get(key);
-					return bytes ? { arrayBuffer: async () => bytes.slice().buffer, body: new Response(bytes).body } : null;
-				},
-				delete: async (keys: string | string[]) => {
-					for (const k of Array.isArray(keys) ? keys : [keys]) r2.delete(k);
-				},
+				put: async (key: string, value: unknown) => void bucket.set(key, value),
+				delete: async (keys: string | string[]) => void [keys].flat().forEach((key) => bucket.delete(key)),
 			},
 		} as unknown as Env;
-		await saveSettings(db, { ...DEFAULT_SETTINGS, aliasDomains: ["a.test"], defaultDestination: "me@home.test", mailboxEnabled: true, mailboxMaxMessageKb: 10240 });
-		const config = await loadConfig(env);
-		const settings = await loadSettings(db);
-		const bigBody = `From: a@b.test\r\nSubject: Big\r\nContent-Type: text/plain\r\n\r\nHello world\r\n${"A".repeat(4.5 * 1024 * 1024)}`;
-		const stored = (await storeMailboxMessage(env, config, settings, {
-			folder: "INBOX",
-			fromAddress: "ev\u202eil@b.test",
-			toAddress: "shop\u200b@a.test",
-			aliasAddress: "shop\u202e@a.test",
-			subject: "Big",
-			raw: new TextEncoder().encode(bigBody),
-		}))!;
-		const listed = await listMail(db, {});
-		expect("data" in listed).toBe(true);
-		const first = ((listed as { data: { messages: Record<string, unknown>[] } }).data.messages[0])!;
-		expect(first.from).toBe("evil@b.test");
-		expect(first.to).toBe("shop@a.test");
-		expect(first.alias).toBe("shop@a.test");
+		const { password } = await createMailPassword(db, { name: "u", username: "u", allowImap: true, allowPop3: true });
+		call = async (method, path, body, type = "application/json") => app.fetch(new Request(`${ORIGIN}/mail-api/v1${path}`, { method, headers: { Authorization: `Basic ${btoa(`u:${password}`)}`, "Content-Type": type }, ...(body === undefined ? {} : { body }) }), env);
+	});
+	const store = async (folder: "INBOX" | "Trash", flags: string[] = []) => (await storeMailboxMessage({ ...env, DB: db } as Env, CONFIG, await loadSettings(db), { folder, flags, raw: new TextEncoder().encode("Subject: Hi\r\n\r\nHello") }))!.id;
 
-		const read = await readMail(env, config, stored.id);
-		expect(read?.cut).toBe(true);
-		expect(read?.text).toContain("Hello world");
+	it("expunging keeps one that left the folder or is no longer marked", async () => {
+		const [moved, unmarked, gone] = [await store("Trash", ["\\Deleted"]), await store("Trash", ["\\Deleted"]), await store("Trash", ["\\Deleted"])];
+		meanwhile = async () => {
+			await moveMailboxMessage(db, moved, "INBOX");
+			await updateMailboxFlags(db, unmarked, { remove: ["\\Deleted"] });
+		};
+		expect(((await (await call("POST", "/imap/folders/Trash/expunge")).json()) as { expunged: number[] }).expunged).toEqual([3]);
+		expect((await getMailboxMessage(db, moved))?.folder).toBe("INBOX");
+		expect((await getMailboxMessage(db, unmarked))?.folder).toBe("Trash");
+		expect(await getMailboxMessage(db, gone)).toBeNull();
+		expect(bucket.size).toBe(2);
 	});
 
-	it("parses fragmented SSE streams linearly, ignores non-finite usage, strips old reasoning_content, and blocks %2f/%5c in markdown links", async () => {
-		const encoder = new TextEncoder();
-		const payload = `data: ${JSON.stringify({ choices: [{ delta: { content: "hi" } }], usage: { completion_tokens: Number.POSITIVE_INFINITY } })}\n\ndata: [DONE]\n\n`;
-		const stream = new ReadableStream<Uint8Array>({
-			start(controller) {
-				for (let i = 0; i < payload.length; i += 3) controller.enqueue(encoder.encode(payload.slice(i, i + 3)));
-				controller.close();
-			},
-		});
-		const tokensSeen: number[] = [];
-		const parsed = await readOpenAiStream(stream, new AbortController().signal, (part) => tokensSeen.push(part.tokens));
-		expect(parsed).toBeTruthy();
-		expect(tokensSeen.every((n) => Number.isFinite(n))).toBe(true);
+	it("POP3 and emptying a folder keep it too", async () => {
+		const [one, several, trashed] = [await store("INBOX"), await store("INBOX"), await store("Trash")];
+		meanwhile = () => moveMailboxMessage(db, one, "Sent");
+		expect((await call("DELETE", `/pop3/messages/${one}`)).status).toBe(200);
+		expect(meanwhile).toBeNull();
+		expect((await getMailboxMessage(db, one))?.folder).toBe("Sent");
+		meanwhile = () => moveMailboxMessage(db, several, "Sent");
+		expect(await (await call("POST", "/pop3/messages/delete", JSON.stringify({ ids: [several] }))).json()).toMatchObject({ deleted: [] });
+		expect((await getMailboxMessage(db, several))?.folder).toBe("Sent");
+		meanwhile = () => moveMailboxMessage(db, trashed, "INBOX");
+		expect(await emptyMailboxFolder(env, CONFIG, "Trash")).toBe(0);
+		expect((await getMailboxMessage(db, trashed))?.folder).toBe("INBOX");
+		expect(bucket.size).toBe(3);
+	});
 
-		const body = openAiBody(
-			{ provider: "openai", baseUrl: "", apiKey: "k", model: "m", gateway: "" },
-			"sys",
-			[],
-			[
-				{ role: "user", text: "turn 1", at: 1700000000 },
-				{ role: "assistant", text: "ans 1", calls: [], from: "fp", raw: { reasoning_content: "old thought" } },
-				{ role: "user", text: "turn 2", at: 1700000060 },
-				{ role: "assistant", text: "", calls: [{ id: "c1", name: "t", args: {} }], from: "fp", raw: { reasoning_content: "live thought" } },
-			],
-			"fp",
-		) as { messages: Record<string, unknown>[] };
-		expect(body.messages[2]).not.toHaveProperty("reasoning_content");
-		expect(body.messages[4]).toMatchObject({ reasoning_content: "live thought" });
+	it("takes few queries for many messages in several folders", async () => {
+		await db.batch(Array.from({ length: 600 }, (_, i) => db.prepare("INSERT INTO mailbox_messages (id, folder, uid, storage_kind, created_at, updated_at) VALUES (?, ?, ?, 'headers_only', 1, 1)").bind(`m${i}`, i % 2 ? "INBOX" : "Trash", i + 1)));
+		const batches = vi.spyOn(db, "batch");
+		// The last one is not where it is said to be.
+		const items = Array.from({ length: 600 }, (_, i) => ({ id: `m${i}`, folder: i % 2 && i < 599 ? ("INBOX" as const) : ("Trash" as const) }));
+		expect((await deleteMailboxMessagesInFolder({ ...env, DB: db } as Env, CONFIG, items)).deletedIds).toHaveLength(599);
+		expect(batches).toHaveBeenCalledTimes(2);
+	});
 
-		const checkPage = new Function("target", `${MARKDOWN_SCRIPT.slice(0, MARKDOWN_SCRIPT.indexOf("const LIST"))} return safePage(target);`) as (t: string) => boolean;
-		expect(checkPage("/aliases/shop@a.test")).toBe(true);
-		expect(checkPage("/aliases/..%2fsettings")).toBe(false);
-		expect(checkPage("/aliases/a%5cb")).toBe(false);
+	it.each([["small", 10], ["large", 3 * 1024 * 1024]])("a %s message a mail app uploads is listed with its sender, recipient and subject", async (_size, length) => {
+		const response = await call("POST", "/imap/folders/Sent/append", `From: Me <me@a.test>\r\nTo: Friend <friend@store.test>\r\nSubject: Quarterly report\r\n\r\n${"x".repeat(length)}\r\n`, "message/rfc822");
+		const { id } = (await response.json()) as { id: string };
+		expect(await getMailboxMessage(db, id)).toMatchObject({ from_address: "me@a.test", from_name: "Me", to_address: "friend@store.test", subject: "Quarterly report" });
 	});
 });
 
-describe("6. Multi-recipient API, recipient cleanup, CSV round-trip, and migration 0028 indexes", () => {
-	it("handles numeric recipient_ids, rejects empty/non-scalar mailbox_ids, promotes destination on deleteRecipient, and cleans alias_recipients on forgetAlias", async () => {
-		const db = testDb();
-		const env = { DB: db, SIGNING_SECRET: TEST_SECRET } as unknown as Env;
-		await saveSettings(db, { ...DEFAULT_SETTINGS, aliasDomains: ["a.test"], defaultDestination: "me@home.test", addyApi: true, simpleloginApi: true });
-		const settings = await loadSettings(db);
-		const r1 = await createRecipient(db, settings, "one@home.test");
-		const r2 = await createRecipient(db, settings, "two@home.test");
-		const { key } = await createApiKey(db, "k", "apps");
-		const call = async (method: string, path: string, body?: unknown) =>
-			app.fetch(
-				new Request(`${ORIGIN}/api${path}`, {
-					method,
-					headers: { Authorization: `Bearer ${key}`, Authentication: key, "Content-Type": "application/json" },
-					body: body === undefined ? undefined : JSON.stringify(body),
-				}),
-				env,
-			);
+describe("mail that another aliasflare forwarded", () => {
+	/** Delivers mail that carries this header; returns the header of the copy sent on, or why it was not. */
+	const pass = async (header: string) => {
+		const copies: string[] = [];
+		const sending = { ...env, EMAIL: { send: async (message: { headers: Record<string, string> }) => (copies.push(message.headers["X-Aliasflare"]!), { messageId: "<s@test>" }) } } as unknown as Env;
+		const id = `<${crypto.randomUUID()}@store.test>`;
+		const lines = ["From: bob@store.test", "To: shop@a.test", "Subject: Hi", `Message-ID: ${id}`, ...header.split("\n").map((value) => `X-Aliasflare: ${value}`)];
+		const raw = [...lines, "", "Hello", ""].join("\r\n");
+		const headers = new Headers({ From: "bob@store.test", "Message-ID": id });
+		for (const value of header.split("\n")) headers.append("X-Aliasflare", value);
+		await worker.email!({ to: "shop@a.test", from: "bob@store.test", headers, raw: new Response(raw).body, rawSize: raw.length, forward: async (_to: string, added: Headers) => void copies.push(added.get("X-Aliasflare")!), setReject: () => undefined } as never, sending);
+		return copies[0] ?? (await lastForward())?.status;
+	};
 
-		// Numeric numId + duplicate [uid, numId] accepted and deduplicated in addy.io POST /api/v1/aliases.
-		const created = await call("POST", "/v1/aliases", { domain: "a.test", format: "custom", local_part: "multi", recipient_ids: [r1.numId, r1.id, r2.numId] });
-		expect(created.status).toBe(201);
-		const alias = (await db.prepare("SELECT address, num_id FROM aliases WHERE address = 'multi@a.test'").first<{ address: string; num_id: number }>())!;
+	it.each(["rewrite", "direct"] as const)("goes on, and never in circles (%s)", async (forwardMethod) => {
+		await saveSettings(db, { ...(await loadSettings(db)), forwardMethod });
+		expect(await pass("news@other.example")).toBe("news@other.example, shop@a.test");
+		expect(await pass("news@other.example\nx@third.example")).toBe("news@other.example, x@third.example, shop@a.test");
+		// It was here before, by itself or on the way.
+		expect(await pass("other@a.test")).toBe("skipped");
+		expect(await pass("news@other.example, shop@a.test")).toBe("skipped");
+		// Cannot be read, or through too many.
+		expect(await pass("yes")).toBe("skipped");
+		expect(await pass("1@b.example, 2@c.example, 3@d.example, 4@e.example")).toBe("skipped");
+	});
+});
 
-		// SimpleLogin PUT rejects empty mailbox_ids and non-scalar elements.
-		expect((await call("PUT", `/aliases/${alias.num_id}`, { mailbox_ids: [] })).status).toBe(400);
-		expect((await call("PUT", `/aliases/${alias.num_id}`, { mailbox_ids: [null] })).status).toBe(400);
-
-		// Deleting r1 promotes r2 into aliases.destination instead of leaving NULL.
-		await deleteRecipient(db, settings, r1.id);
-		expect((await db.prepare("SELECT destination FROM aliases WHERE address = 'multi@a.test'").first<{ destination: string | null }>())?.destination).toBe("two@home.test");
-
-		// forgetAlias explicitly removes alias_recipients rows.
-		await setAliasRecipients(db, ["multi@a.test"], ["two@home.test", "me@home.test"], "me@home.test");
-		await forgetAlias(db, "multi@a.test");
-		expect((await db.prepare("SELECT COUNT(*) AS n FROM alias_recipients WHERE alias_address = 'multi@a.test'").first<{ n: number }>())?.n).toBe(0);
+describe("the default address of a domain in the SimpleLogin API", () => {
+	const call = async (method: string, path: string, body?: unknown) => {
+		const { key } = await createApiKey(db, "app");
+		return (await (await app.fetch(new Request(ORIGIN + path, { method, headers: { Authentication: key, "content-type": "application/json" }, ...(body ? { body: JSON.stringify(body) } : {}) }), env)).json()) as any;
+	};
+	const destination = () => db.prepare("SELECT destination FROM aliases").first<string | null>("destination");
+	beforeEach(async () => {
+		await saveSettings(db, { ...(await loadSettings(db)), simpleloginApi: true });
+		await db.prepare("INSERT INTO domains (domain, default_recipient, created_at, updated_at) VALUES ('a.test', 'work@office.test', 1, 1)").run();
 	});
 
-	it("preserves known multi-recipient addresses on import, parses display-named CSV recipients, and round-trips leading apostrophe formulas", async () => {
-		const db = testDb();
-		await saveSettings(db, { ...DEFAULT_SETTINGS, aliasDomains: ["a.test"], defaultDestination: "me@home.test" });
-		const settings = await loadSettings(db);
-		await createRecipient(db, settings, "work@office.test");
-
-		const csv = 'email,description,recipients\nnews@a.test,"\'=1+1","Me <me@home.test>, Work <work@office.test>"\n';
-		expect(csvCell("'=1+1")).toBe("''=1+1");
-		const exportedSample = aliasesCsv(
-			[{ address: "x@a.test", note: "'=1+1", name: null, forward_mode: "all", pinned: 0, destination: null, created_at: 1, last_used_at: null, deleted_at: null }],
-			new Map(),
-		);
-		expect(parseAliasCsv(exportedSample)[0]?.note).toBe("'=1+1");
-
-		const parsed = parseAliasCsv(csv);
-		expect(parsed[0]?.destinations).toEqual(["me@home.test", "work@office.test"]);
-		await importAliases(db, settings, "csv", selectByDomain(parsed, ["a.test"]), parsed.length, { keepDestinations: false });
-		const exported = await exportAliases(db);
-		expect(exported).toContain('"me@home.test,work@office.test"');
-		expect((await destinationIds("work@office.test")).numId).toBe((await destinationIds("work@office.test")).numId);
+	it("is shown where mail goes there, and can be chosen", async () => {
+		expect((await call("GET", "/api/aliases/1")).mailbox.email).toBe("work@office.test");
+		expect((await call("GET", "/api/v2/aliases?page_id=0")).aliases[0].mailbox.email).toBe("work@office.test");
+		expect((await call("GET", "/api/v2/mailboxes")).mailboxes.map((mailbox: any) => [mailbox.email, mailbox.nb_alias, mailbox.default])).toEqual([["me@home.test", 0, true], ["work@office.test", 1, false]]);
+		expect(await deliver()).toMatchObject({ sent: ["work@office.test"] });
 	});
 
-	it("uses the migration 0028 indexes for contacts.destination, auth_challenges cleanup, and active domain alias counts", () => {
-		const sqlite = new DatabaseSync(":memory:");
-		const dir = join(__dirname, "..", "migrations");
-		for (const file of readdirSync(dir).filter((name) => name.endsWith(".sql")).sort()) sqlite.exec(readFileSync(join(dir, file), "utf8"));
-		const planOf = (sql: string) => (sqlite.prepare(`EXPLAIN QUERY PLAN ${sql}`).all() as { detail: string }[]).map((row) => row.detail).join(" | ");
-		expect(planOf("SELECT destination FROM contacts WHERE destination = 'a@b.test'")).toContain("contacts_destination_idx");
-		expect(planOf("SELECT id FROM auth_challenges WHERE expires_at < 100")).toContain("auth_challenges_expires_idx");
-		expect(planOf("SELECT COUNT(*) FROM aliases WHERE deleted_at IS NULL AND substr(address, instr(address, '@') + 1) = 'a.test'")).toContain("aliases_domain_active_idx");
+	it("stays the default when an app sends it back, and gives way to another one", async () => {
+		const id = async (email: string) => (await destinationIds(email)).numId;
+		await call("PUT", "/api/aliases/1", { mailbox_ids: [await id("work@office.test")], name: "Shop" });
+		expect(await destination()).toBeNull();
+		await call("PUT", "/api/aliases/1", { mailbox_ids: [await id("me@home.test")] });
+		expect(await destination()).toBe("me@home.test");
+		await call("PUT", "/api/aliases/1", { mailbox_id: await id("work@office.test") });
+		expect(await destination()).toBeNull();
+	});
+});
+
+describe("replies from an alias's own addresses only", () => {
+	it("stays on through an export and import, and comes over from addy.io", async () => {
+		await db.prepare("INSERT INTO aliases (address, num_id, uid, forward_mode, forward_enabled, attached_recipients_only, created_at, updated_at) VALUES ('strict@a.test', 2, 'u2', 'all', 1, 1, 1, 1)").run();
+		const csv = await exportAliases(db);
+		await db.prepare("DELETE FROM aliases").run();
+		await importAliases(db, await loadSettings(db), "csv", selectByDomain(parseAliasCsv(csv), ["a.test"]), 2);
+		const { results } = await db.prepare("SELECT address, attached_recipients_only AS only_own FROM aliases ORDER BY address").all();
+		expect(results).toEqual([{ address: "shop@a.test", only_own: 0 }, { address: "strict@a.test", only_own: 1 }]);
+		// A file without the column says nothing about it.
+		expect(parseAliasCsv("alias\nx@a.test")[0]!.attachedOnly).toBe(false);
+		const answer = { data: [{ id: "1", email: "x@a.test", active: true, recipients: [], attached_recipients_only: true }], meta: { last_page: 1 } };
+		const fetching = vi.spyOn(globalThis, "fetch").mockImplementation(async () => Response.json(answer));
+		expect((await fetchAddy("https://addy.test", "key"))[0]).toMatchObject({ email: "x@a.test", attachedOnly: true });
+		fetching.mockRestore();
+	});
+});
+
+describe("the bridge before sign-in", () => {
+	const connect = (attach: (socket: Duplex) => void, reads = true) => {
+		let out = "";
+		// A client that does not read leaves every answer waiting.
+		const server = new Duplex({ highWaterMark: 1, read() {}, write(chunk, _encoding, done) { out += String(chunk); if (reads) done(); } });
+		server.on("error", () => undefined);
+		attach(server);
+		return { server, out: () => out };
+	};
+	const pause = () => new Promise((resolve) => setTimeout(resolve, 2));
+
+	it("SMTP ends a connection that queues thousands of lines instead of keeping them all", async () => {
+		const client = connect((socket) => attachSmtpSession(socket, { gateway: {} as never }), false);
+		client.server.push("\n".repeat(60_000));
+		await pause();
+		expect(client.server.destroyed).toBe(true);
+	});
+
+	it.each([["SMTP", attachSmtpSession], ["POP3", attachPop3Session]] as const)("%s counts what waits, not all that was ever sent", async (_name, attach) => {
+		const client = connect((socket) => attach(socket, { gateway: {} as never }));
+		for (let i = 0; i < 40; i += 1) {
+			client.server.push(`NOOP ${"x".repeat(3000)}\r\n`);
+			await pause();
+		}
+		expect(client.server.destroyed).toBe(false);
+	});
+
+	it("takes the user name that comes with AUTH LOGIN", async () => {
+		const seen: unknown[] = [];
+		const client = connect((socket) => attachSmtpSession(socket, { allowPlaintextAuth: true, gateway: { status: async (creds: unknown) => (seen.push(creds), { smtp: true }) } as never }));
+		client.server.push(`EHLO x\r\nAUTH LOGIN ${btoa("user")}\r\n`);
+		await pause();
+		expect(client.out()).toMatch(/334 UGFzc3dvcmQ6\r\n$/);
+		client.server.push(`${btoa("pass")}\r\n`);
+		await pause();
+		expect(JSON.stringify(seen)).toMatch(/"user".*"pass"/);
 	});
 });

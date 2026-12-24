@@ -323,8 +323,8 @@ describe("multi-recipient forwarding safety and inline PGP fallbacks", () => {
 			"",
 		].join("\r\n");
 
-	it("sends to no one when a later recipient's key is missing", async () => {
-		const home = ((await call("/v1/recipients")).json.data as { id: string }[])[0]!;
+	it("sends nothing to a recipient whose key is missing, which is noted, and the others get theirs", async () => {
+		const home = ((await call("/v1/recipients")).json.data as { id: string; email: string }[])[0]!;
 		const extra = (await call("/v1/recipients", "POST", { email: "team@home.test" })).json.data;
 		await call(`/v1/recipient-keys/${extra.id}`, "PATCH", { key_data: publicKey });
 		await call("/v1/aliases", "POST", { domain: "a.test", format: "custom", local_part: "pair", recipient_ids: [home.id, extra.id] });
@@ -332,9 +332,14 @@ describe("multi-recipient forwarding safety and inline PGP fallbacks", () => {
 		await db.prepare("DELETE FROM pgp_keys WHERE email = 'team@home.test'").run();
 		await saveSettings(db, { ...(await loadSettings(db)), pgpRecipients: ["team@home.test"] });
 		await deliver("pair@a.test");
-		expect(sent).toHaveLength(0);
-		const row = await db.prepare("SELECT status, error FROM forwards ORDER BY created_at DESC LIMIT 1").first<{ status: string; error: string }>();
-		expect(row).toMatchObject({ status: "failed", error: expect.stringMatching(/key is missing/) });
+		expect(sent.map((message) => (message as { to: { email: string } }).to.email)).toEqual([home.email]);
+		const last = () => db.prepare("SELECT status, error FROM forwards ORDER BY rowid DESC LIMIT 1").first<{ status: string; error: string }>();
+		expect(await last()).toMatchObject({ status: "sent", error: expect.stringMatching(/not sent to team@home\.test: .*key is missing/) });
+		// With no one left to send to, the message has failed.
+		await call("/v1/alias-recipients", "POST", { alias_id: (await call("/v1/aliases")).json.data[0].id, recipient_ids: [extra.id] });
+		await deliver("pair@a.test");
+		expect(sent).toHaveLength(1);
+		expect(await last()).toMatchObject({ status: "failed", error: expect.stringMatching(/^not sent: .*key is missing/) });
 	});
 
 	it("keeps the first copy and records the rest when a later send fails", async () => {

@@ -1,4 +1,5 @@
 /** Pure helpers: sender formatting, reverse-alias naming and reverse-alias replacement. */
+import { domainToUnicode } from "node:url";
 
 export type SenderFormat = "AT" | "A" | "NAME_ONLY" | "AT_ONLY" | "NO_NAME";
 
@@ -237,8 +238,42 @@ function escapeRegExp(value: string): string {
 
 export type Replacement = { from: string; to: string };
 
-const ENCODED_PLUS_DECODE = /%2b|&#0*43;|&#x0*2b;|&plus;/gi;
-const ENCODED_AT_DECODE = /%40|&#0*64;|&#x0*40;|&commat;/gi;
+/** Characters of an address that HTML has a name for. */
+const ENTITIES: Record<string, string> = { "+": "plus", "@": "commat", "'": "apos", "&": "amp" };
+const ENTITY_CHARS = Object.fromEntries(Object.entries(ENTITIES).map(([char, name]) => [name, char]));
+const ENCODED = /&#x0*([0-9a-f]{1,6});|&#0*(\d{1,7});|&(plus|commat|apos|amp);|((?:%[0-9a-f]{2})+)/gi;
+
+/** A pattern for one character as it is, escaped as in a mailto: link (%2B), and as an HTML entity. */
+function encodedChar(char: string): string {
+	const code = char.codePointAt(0)!;
+	const escaped = [...new TextEncoder().encode(char)].map((byte) => `%${byte.toString(16).padStart(2, "0")}`).join("");
+	return `(?:${[escapeRegExp(char), escaped, `&#0*${code};`, `&#x0*${code.toString(16)};`, ...(ENTITIES[char] ? [`&${ENTITIES[char]};`] : [])].join("|")})`;
+}
+
+/** What encodedChar() found, as plain characters. */
+const decodeChars = (value: string): string =>
+	value.replace(ENCODED, (whole, hex?: string, decimal?: string, name?: string) => {
+		if (name) return ENTITY_CHARS[name.toLowerCase()]!;
+		if (hex || decimal) return String.fromCodePoint(hex ? parseInt(hex, 16) : Number(decimal));
+		try {
+			return decodeURIComponent(whole);
+		} catch {
+			return whole;
+		}
+	});
+
+/**
+ * An address in each way it can be written. Mail apps show an internationalized domain in its own
+ * script (bücher.de for xn--bcher-kva.de); in a file read as one character per byte, that is its UTF-8.
+ */
+export function addressSpellings(address: string): string[] {
+	const at = address.lastIndexOf("@");
+	const domain = address.slice(at + 1);
+	if (!/(?:^|\.)xn--/i.test(domain)) return [address];
+	// Nothing comes back for a domain that is not valid; "me@" alone would match other people's addresses.
+	const shown = address.slice(0, at + 1) + (domainToUnicode(domain) || domain);
+	return [...new Set([address, shown, String.fromCharCode(...new TextEncoder().encode(shown))])];
+}
 
 /**
  * Replaces addresses inside a reply body, case-insensitively: each reverse alias with
@@ -250,27 +285,22 @@ export function replaceAddresses(body: string, replacements: Replacement[], opti
 	const map = new Map<string, string>();
 	for (const { from, to } of replacements) {
 		if (!from) continue;
-		const key = from.toLowerCase();
-		if (!map.has(key)) map.set(key, to);
+		for (const spelling of addressSpellings(from)) {
+			const key = spelling.toLowerCase();
+			if (!map.has(key)) map.set(key, to);
+		}
 	}
 	if (!map.size) return body;
 	const entries = [...map.keys()].sort((a, b) => b.length - a.length);
 	const prefix = options.encodedPlus ? "(?:(?<![A-Za-z0-9._%+-])|(?<=%[0-9a-f]{2}))" : "(?<![A-Za-z0-9._%+-])";
 	const suffix = "(?![.-]*[A-Za-z0-9])";
-	const encode = (from: string) =>
-		options.encodedPlus
-			? escapeRegExp(from)
-					.replaceAll("\\+", "(?:\\+|%2b|&#0*43;|&#x0*2b;|&plus;)")
-					.replaceAll("@", "(?:@|%40|&#0*64;|&#x0*40;|&commat;)")
-			: escapeRegExp(from);
+	// Letters, digits and the marks of any domain are written as they are; the rest may be encoded.
+	const encode = (from: string) => (options.encodedPlus ? from.replace(/[^A-Za-z0-9_-]/gu, (char) => (char === "." ? "\\." : encodedChar(char))) : escapeRegExp(from));
 	let out = body;
 	for (let i = 0; i < entries.length; i += 500) {
 		const chunk = entries.slice(i, i + 500);
 		const pattern = new RegExp(`${prefix}(?:${chunk.map(encode).join("|")})${suffix}`, "gi");
-		out = out.replace(pattern, (matched) => {
-			const normalized = (options.encodedPlus ? matched.replace(ENCODED_PLUS_DECODE, "+").replace(ENCODED_AT_DECODE, "@") : matched).toLowerCase();
-			return map.get(normalized) ?? matched;
-		});
+		out = out.replace(pattern, (matched) => map.get(matched.toLowerCase()) ?? map.get(decodeChars(matched).toLowerCase()) ?? matched);
 	}
 	return out;
 }
