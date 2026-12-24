@@ -1035,6 +1035,13 @@ const dictionary: Dictionary = {
 	"notice.mbResentCount": "{total} iletiden {count} tanesi yeniden gönderildi.",
 	"notice.nothingSelected": "Hiçbir şey seçilmedi.",
 	"bulk.selectAll": "Bu sayfadaki her şeyi seç",
+	"contacts.help": "Takma adlarınızın e-posta alışverişi yaptığı herkes. Bir kişiyi engellemek, o göndericinin e-postalarını yalnızca o takma ad için durdurur. Bir göndericiyi tüm takma adlarda engellemek için engelleme listesini kullanın.",
+	"contacts.search": "Adresleri, adları veya takma adları arayın",
+	"contacts.all": "Tüm kişiler",
+	"contacts.blocked": "Engellendi",
+	"contacts.noResults": "Eşleşen kişi yok.",
+	"contacts.confirmDelete": "Seçilen kişiler silinsin mi? Ters takma adları çalışmayı durdurur. Tekrar yazarlarsa yenilerini alırlar.",
+	"notice.contactsDone": "{count} kişi güncellendi.",
 };
 
 export default dictionary;

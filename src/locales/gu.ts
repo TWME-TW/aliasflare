@@ -1044,6 +1044,13 @@ const dictionary: Dictionary = {
 	"notice.mbResentCount": "સંદેશા ફરીથી મોકલ્યા: {total} માંથી {count}.",
 	"notice.nothingSelected": "કંઈ પસંદ કર્યું નથી.",
 	"bulk.selectAll": "આ પાના પરનું બધું પસંદ કરો",
+	"contacts.help": "તમારા ઉપનામો સાથે જેમની મેઇલની આપ-લે થઈ છે તે બધા. સંપર્કને બ્લૉક કરવાથી તે મોકલનારનો મેઇલ ફક્ત તે એક જ ઉપનામ પર અટકે છે. મોકલનારને બધા ઉપનામો માટે બ્લૉક કરવા, બ્લૉકલિસ્ટ વાપરો.",
+	"contacts.search": "સરનામાં, નામ અથવા ઉપનામ શોધો",
+	"contacts.all": "બધા સંપર્કો",
+	"contacts.blocked": "બ્લૉક કરેલ",
+	"contacts.noResults": "કોઈ સંપર્ક મેળ ખાતો નથી.",
+	"contacts.confirmDelete": "પસંદ કરેલા સંપર્કો કાઢી નાખવા છે? તેમના રિવર્સ ઉપનામ કામ કરવાનું બંધ કરી દેશે. તેઓ ફરી લખશે તો તેમને નવા મળશે.",
+	"notice.contactsDone": "{count} સંપર્કો અપડેટ કર્યા.",
 };
 
 export default dictionary;

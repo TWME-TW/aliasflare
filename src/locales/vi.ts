@@ -1035,6 +1035,13 @@ const dictionary: Dictionary = {
 	"notice.mbResentCount": "Đã gửi lại {count} trên {total} thư.",
 	"notice.nothingSelected": "Chưa chọn mục nào.",
 	"bulk.selectAll": "Chọn tất cả trên trang này",
+	"contacts.help": "Tất cả những người đã trao đổi thư với các bí danh của bạn. Chặn một liên hệ chỉ dừng thư của người gửi đó đến đúng bí danh ấy. Để chặn một người gửi cho mọi bí danh, hãy dùng danh sách chặn.",
+	"contacts.search": "Tìm địa chỉ, tên hoặc bí danh",
+	"contacts.all": "Tất cả liên hệ",
+	"contacts.blocked": "Đã chặn",
+	"contacts.noResults": "Không có liên hệ nào khớp.",
+	"contacts.confirmDelete": "Xóa các liên hệ đã chọn? Bí danh ngược của họ sẽ ngừng hoạt động. Nếu họ gửi thư lại, họ sẽ nhận được bí danh ngược mới.",
+	"notice.contactsDone": "Đã cập nhật {count} liên hệ.",
 };
 
 export default dictionary;

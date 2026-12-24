@@ -1050,6 +1050,13 @@ const dictionary: Dictionary = {
 	"notice.mbResentCount": "메시지 {total}개 중 {count}개를 다시 보냈습니다.",
 	"notice.nothingSelected": "선택한 항목이 없습니다.",
 	"bulk.selectAll": "이 페이지의 모든 항목 선택",
+	"contacts.help": "별칭과 메일을 주고받은 모든 상대입니다. 연락처를 차단하면 그 발신자가 해당 별칭으로 보내는 메일만 중단됩니다. 모든 별칭에서 발신자를 차단하려면 차단 목록을 사용하세요.",
+	"contacts.search": "주소, 이름 또는 별칭 검색",
+	"contacts.all": "모든 연락처",
+	"contacts.blocked": "차단됨",
+	"contacts.noResults": "일치하는 연락처가 없습니다.",
+	"contacts.confirmDelete": "선택한 연락처를 삭제할까요? 해당 역방향 별칭은 작동하지 않게 됩니다. 상대방이 다시 메일을 보내면 새 역방향 별칭을 받게 됩니다.",
+	"notice.contactsDone": "연락처 {count}개를 업데이트했습니다.",
 };
 
 export default dictionary;

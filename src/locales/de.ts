@@ -1035,6 +1035,13 @@ const dictionary: Dictionary = {
 	"notice.mbResentCount": "Nachrichten erneut gesendet: {count} von {total}.",
 	"notice.nothingSelected": "Es ist nichts ausgewählt.",
 	"bulk.selectAll": "Alles auf dieser Seite auswählen",
+	"contacts.help": "Alle, mit denen deine Aliasse E-Mails ausgetauscht haben. Einen Kontakt zu blockieren stoppt die E-Mails dieses Absenders nur an diesen einen Alias. Um einen Absender für alle Aliasse zu blockieren, nutze die Sperrliste.",
+	"contacts.search": "Adressen, Namen oder Aliasse durchsuchen",
+	"contacts.all": "Alle Kontakte",
+	"contacts.blocked": "Blockiert",
+	"contacts.noResults": "Keine passenden Kontakte.",
+	"contacts.confirmDelete": "Die ausgewählten Kontakte löschen? Ihre Reverse-Aliasse funktionieren danach nicht mehr. Schreiben sie erneut, erhalten sie neue.",
+	"notice.contactsDone": "{count} Kontakte aktualisiert.",
 };
 
 export default dictionary;

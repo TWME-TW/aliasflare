@@ -1035,6 +1035,13 @@ const dictionary: Dictionary = {
 	"notice.mbResentCount": "Berichten opnieuw verzonden: {count} van {total}.",
 	"notice.nothingSelected": "Er is niets geselecteerd.",
 	"bulk.selectAll": "Alles op deze pagina selecteren",
+	"contacts.help": "Iedereen met wie je aliassen e-mail hebben uitgewisseld. Een contact blokkeren stopt de mail van die afzender alleen naar dat ene alias. Gebruik de blokkeerlijst om een afzender voor alle aliassen te blokkeren.",
+	"contacts.search": "Zoek op adressen, namen of aliassen",
+	"contacts.all": "Alle contacten",
+	"contacts.blocked": "Geblokkeerd",
+	"contacts.noResults": "Geen contacten gevonden.",
+	"contacts.confirmDelete": "De geselecteerde contacten verwijderen? Hun omgekeerde aliassen werken dan niet meer. Als ze opnieuw mailen, krijgen ze nieuwe.",
+	"notice.contactsDone": "{count} contacten bijgewerkt.",
 };
 
 export default dictionary;

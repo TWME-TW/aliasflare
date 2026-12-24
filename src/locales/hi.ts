@@ -1035,6 +1035,13 @@ const dictionary: Dictionary = {
 	"notice.mbResentCount": "पुनः भेजे गए संदेश: {total} में से {count}।",
 	"notice.nothingSelected": "कुछ भी चुना नहीं गया है।",
 	"bulk.selectAll": "इस पेज पर सब कुछ चुनें",
+	"contacts.help": "वे सभी लोग जिनके साथ आपके उपनामों का मेल आया-गया है। किसी संपर्क को ब्लॉक करने से उस प्रेषक का मेल केवल उसी एक उपनाम पर रुकता है। किसी प्रेषक को सभी उपनामों के लिए ब्लॉक करने हेतु ब्लॉकलिस्ट का उपयोग करें।",
+	"contacts.search": "पते, नाम या उपनाम खोजें",
+	"contacts.all": "सभी संपर्क",
+	"contacts.blocked": "ब्लॉक किया गया",
+	"contacts.noResults": "कोई संपर्क मेल नहीं खाता।",
+	"contacts.confirmDelete": "चुने गए संपर्क हटाएँ? उनके रिवर्स उपनाम काम करना बंद कर देंगे। अगर वे फिर से लिखते हैं, तो उन्हें नए मिलेंगे।",
+	"notice.contactsDone": "{count} संपर्क अपडेट किए गए।",
 };
 
 export default dictionary;

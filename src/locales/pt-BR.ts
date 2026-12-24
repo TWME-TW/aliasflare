@@ -1050,6 +1050,13 @@ const dictionary: Dictionary = {
 	"notice.mbResentCount": "Mensagens reenviadas: {count} de {total}.",
 	"notice.nothingSelected": "Nada foi selecionado.",
 	"bulk.selectAll": "Selecionar tudo nesta página",
+	"contacts.help": "Todas as pessoas com quem seus aliases trocaram e-mails. Bloquear um contato interrompe os e-mails desse remetente apenas para esse alias. Para bloquear um remetente em todos os aliases, use a lista de bloqueio.",
+	"contacts.search": "Pesquise endereços, nomes ou aliases",
+	"contacts.all": "Todos os contatos",
+	"contacts.blocked": "Bloqueado",
+	"contacts.noResults": "Nenhum contato corresponde.",
+	"contacts.confirmDelete": "Excluir os contatos selecionados? Os aliases reversos deles deixarão de funcionar. Se escreverem de novo, receberão novos.",
+	"notice.contactsDone": "{count} contatos atualizados.",
 };
 
 export default dictionary;

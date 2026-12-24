@@ -1044,6 +1044,13 @@ const dictionary: Dictionary = {
 	"notice.mbResentCount": "ਮੁੜ ਭੇਜੇ ਗਏ ਸੁਨੇਹੇ: {total} ਵਿੱਚੋਂ {count}।",
 	"notice.nothingSelected": "ਕੁਝ ਵੀ ਚੁਣਿਆ ਨਹੀਂ ਗਿਆ।",
 	"bulk.selectAll": "ਇਸ ਸਫ਼ੇ 'ਤੇ ਸਭ ਕੁਝ ਚੁਣੋ",
+	"contacts.help": "ਉਹ ਸਾਰੇ ਜਿਨ੍ਹਾਂ ਨਾਲ ਤੁਹਾਡੇ ਉਪਨਾਮਾਂ ਦੀ ਮੇਲ ਆਈ-ਗਈ ਹੈ। ਕਿਸੇ ਸੰਪਰਕ ਨੂੰ ਬਲੌਕ ਕਰਨ ਨਾਲ ਉਸ ਭੇਜਣ ਵਾਲੇ ਦੀ ਮੇਲ ਸਿਰਫ਼ ਉਸੇ ਇੱਕ ਉਪਨਾਮ ਲਈ ਰੁਕਦੀ ਹੈ। ਕਿਸੇ ਭੇਜਣ ਵਾਲੇ ਨੂੰ ਸਾਰੇ ਉਪਨਾਮਾਂ ਲਈ ਬਲੌਕ ਕਰਨ ਵਾਸਤੇ ਬਲੌਕ-ਸੂਚੀ ਵਰਤੋ।",
+	"contacts.search": "ਪਤੇ, ਨਾਮ ਜਾਂ ਉਪਨਾਮ ਖੋਜੋ",
+	"contacts.all": "ਸਾਰੇ ਸੰਪਰਕ",
+	"contacts.blocked": "ਬਲੌਕ ਕੀਤਾ",
+	"contacts.noResults": "ਕੋਈ ਸੰਪਰਕ ਮੇਲ ਨਹੀਂ ਖਾਂਦਾ।",
+	"contacts.confirmDelete": "ਚੁਣੇ ਹੋਏ ਸੰਪਰਕ ਮਿਟਾਉਣੇ ਹਨ? ਇਨ੍ਹਾਂ ਦੇ ਰਿਵਰਸ ਉਪਨਾਮ ਕੰਮ ਕਰਨਾ ਬੰਦ ਕਰ ਦੇਣਗੇ। ਜੇ ਉਹ ਦੁਬਾਰਾ ਲਿਖਣਗੇ, ਤਾਂ ਉਹਨਾਂ ਨੂੰ ਨਵੇਂ ਮਿਲਣਗੇ।",
+	"notice.contactsDone": "{count} ਸੰਪਰਕ ਅੱਪਡੇਟ ਕੀਤੇ ਗਏ।",
 };
 
 export default dictionary;

@@ -1053,6 +1053,13 @@ export const en = {
 	"notice.mbResentCount": "Messages resent: {count} of {total}.",
 	"notice.nothingSelected": "Nothing is selected.",
 	"bulk.selectAll": "Select everything on this page",
+	"contacts.help": "Everyone your aliases have exchanged mail with. Blocking a contact stops that sender's mail to that one alias. To block a sender for all aliases, use the blocklist.",
+	"contacts.search": "Search addresses, names or aliases",
+	"contacts.all": "All contacts",
+	"contacts.blocked": "Blocked",
+	"contacts.noResults": "No contacts match.",
+	"contacts.confirmDelete": "Delete the selected contacts? Their reverse aliases stop working. If they write again, they get new ones.",
+	"notice.contactsDone": "Updated {count} contacts.",
 };
 
 export type MessageKey = keyof typeof en;

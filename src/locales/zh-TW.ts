@@ -1029,6 +1029,13 @@ const dictionary: Dictionary = {
 	"notice.mbResentCount": "已重新轉寄 {count} 封信（共選取 {total} 封）。",
 	"notice.nothingSelected": "還沒有選取任何項目。",
 	"bulk.selectAll": "選取這一頁的所有項目",
+	"contacts.help": "所有和你的別名通過信的對象。封鎖聯絡人，只會擋下對方寄到那個別名的信；要對所有別名封鎖某個寄件者，請用封鎖名單。",
+	"contacts.search": "搜尋地址、名稱或別名",
+	"contacts.all": "所有聯絡人",
+	"contacts.blocked": "已封鎖",
+	"contacts.noResults": "沒有符合的聯絡人。",
+	"contacts.confirmDelete": "要刪除選取的聯絡人嗎？他們的反向別名將會失效。對方再次來信時會產生新的反向別名。",
+	"notice.contactsDone": "已更新 {count} 位聯絡人。",
 };
 
 export default dictionary;

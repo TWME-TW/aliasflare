@@ -1050,6 +1050,13 @@ const dictionary: Dictionary = {
 	"notice.mbResentCount": "An sake aika saƙonni: {count} cikin {total}.",
 	"notice.nothingSelected": "Ba a zaɓi komai ba.",
 	"bulk.selectAll": "Zaɓi komai a wannan shafin",
+	"contacts.help": "Duk waɗanda laƙabinka suka yi musayar saƙonni da su. Toshe abokin hulɗa yana dakatar da saƙonnin wannan mai aikawa zuwa wannan laƙabi kaɗai. Don toshe mai aikawa ga duk laƙabi, yi amfani da jerin da aka toshe.",
+	"contacts.search": "Nemo adireshi, sunaye ko laƙabi",
+	"contacts.all": "Duk abokan hulɗa",
+	"contacts.blocked": "An toshe",
+	"contacts.noResults": "Babu abokin hulɗa da ya dace.",
+	"contacts.confirmDelete": "Goge abokan hulɗar da aka zaɓa? Laƙabin juyawarsu za su daina aiki. Idan sun sake rubutawa, za su sami sababbi.",
+	"notice.contactsDone": "An sabunta abokan hulɗa {count}.",
 };
 
 export default dictionary;

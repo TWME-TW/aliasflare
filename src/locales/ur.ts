@@ -1050,6 +1050,13 @@ const dictionary: Dictionary = {
 	"notice.mbResentCount": "دوبارہ بھیجے گئے پیغامات: {total} میں سے {count}۔",
 	"notice.nothingSelected": "کچھ بھی منتخب نہیں کیا گیا۔",
 	"bulk.selectAll": "اس صفحے پر سب کچھ منتخب کریں",
+	"contacts.help": "وہ سب لوگ جن کے ساتھ آپ کے عرف نے میل کا تبادلہ کیا۔ کسی رابطے کو بلاک کرنے سے اس بھیجنے والے کی میل صرف اسی ایک عرف پر رکتی ہے۔ کسی بھیجنے والے کو تمام عرف کے لیے بلاک کرنا ہو تو بلاک فہرست استعمال کریں۔",
+	"contacts.search": "ایڈریس، نام یا عرف تلاش کریں",
+	"contacts.all": "تمام رابطے",
+	"contacts.blocked": "بلاک شدہ",
+	"contacts.noResults": "کوئی رابطہ مماثل نہیں۔",
+	"contacts.confirmDelete": "منتخب رابطے حذف کریں؟ ان کے ریورس عرف کام کرنا بند کر دیں گے۔ اگر وہ دوبارہ لکھیں تو انہیں نئے ملیں گے۔",
+	"notice.contactsDone": "{count} رابطے اپ ڈیٹ ہو گئے۔",
 };
 
 export default dictionary;

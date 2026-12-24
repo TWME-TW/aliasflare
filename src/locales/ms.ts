@@ -1035,6 +1035,13 @@ const dictionary: Dictionary = {
 	"notice.mbResentCount": "Mesej dihantar semula: {count} daripada {total}.",
 	"notice.nothingSelected": "Tiada apa-apa dipilih.",
 	"bulk.selectAll": "Pilih semua pada halaman ini",
+	"contacts.help": "Semua orang yang pernah bertukar mel dengan alias anda. Menyekat kenalan hanya menghentikan mel penghantar itu ke satu alias tersebut. Untuk menyekat penghantar bagi semua alias, gunakan senarai sekatan.",
+	"contacts.search": "Cari alamat, nama atau alias",
+	"contacts.all": "Semua kenalan",
+	"contacts.blocked": "Disekat",
+	"contacts.noResults": "Tiada kenalan yang sepadan.",
+	"contacts.confirmDelete": "Padam kenalan yang dipilih? Alias terbaliknya akan berhenti berfungsi. Jika mereka menulis semula, mereka akan mendapat yang baharu.",
+	"notice.contactsDone": "{count} kenalan dikemas kini.",
 };
 
 export default dictionary;

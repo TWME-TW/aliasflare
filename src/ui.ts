@@ -5,6 +5,7 @@ import { ACTIVITY_KINDS, ACTIVITY_STATUSES, type ActivityFilter, type ActivityIt
 import { html, raw } from "hono/html";
 import type { HtmlEscapedString } from "hono/utils/html";
 import type { AliasStats } from "./compat/aliases";
+import { CONTACT_ACTIONS, type ContactAction, type ContactFilter, type ListedContact } from "./contacts";
 import type { AliasRow, BlocklistRow, ContactRow } from "./db";
 import { FORWARD_MODES } from "./db";
 import { contactReverseAddress, reverseDomainFor } from "./domains";
@@ -97,6 +98,13 @@ const NARROW_PAGE = `	.topbar { padding:8px 14px; min-height:56px; }
 	table.rt.activity td.a-status { grid-row:2; grid-column:1; }
 	table.rt.activity td.a-detail { grid-row:2; grid-column:2 / -1; font-size:13px; white-space:normal; overflow-wrap:anywhere; }
 	table.rt.activity td.a-detail:empty { display:block; }
+	table.rt.contacts tr { grid-template-columns:auto auto auto minmax(0,1fr); align-items:start; }
+	table.rt.contacts td.pick { width:auto; }
+	table.rt.contacts td.k-who, table.rt.contacts td.k-alias { grid-column:2 / -1; }
+	table.rt.contacts td.k-count { grid-row:3; grid-column:3; font-size:12px; }
+	table.rt.contacts td.k-alias + td.k-count { grid-column:2; }
+	table.rt.contacts td.k-count::before { content:attr(data-label); padding-inline-end:5px; }
+	table.rt.contacts td.k-last { grid-row:3; grid-column:4; color:var(--muted); font-size:12px; text-align:end; }
 	table.rt.busiest tr { grid-template-columns:repeat(3, minmax(0,1fr)); }
 	table.rt.busiest td:first-child { grid-column:1 / -1; }
 	table.rt.busiest td + td::before { content:attr(data-label); display:block; }
@@ -298,6 +306,8 @@ details { margin-top:16px; } summary { cursor:pointer; color:var(--primary); fon
 table.activity td.a-when, table.activity td.a-what, table.activity th { white-space:nowrap; }
 table.activity td.a-alias code { display:inline-block; max-width:min(22rem, 24vw); word-break:normal; overflow-wrap:break-word; }
 table.activity td.a-detail { overflow-wrap:anywhere; }
+table.contacts td.k-last { white-space:nowrap; }
+table.contacts .alias-cell { align-items:center; }
 /* Statistics: headline numbers, and a chart whose sizes are SVG attributes, as the page allows no inline style. */
 .tiles { display:grid; grid-template-columns:repeat(auto-fit, minmax(128px, 1fr)); gap:10px; margin:12px 0 0; }
 .tile { position:relative; padding:12px 16px; border-radius:16px; background:var(--bg); }
@@ -397,7 +407,7 @@ form.inline-save input, form.inline-save select { width:100%; min-width:12ch; }
 /* How many addresses there are besides the first, which is all the column has room for. */
 form.inline-save[data-more]:not([data-more=""])::after { content:attr(data-more); color:var(--muted); font-size:12px; }
 form[data-saving] input, form[data-saving] select { border-color:var(--primary); opacity:.75; }
-table.aliases tbody tr:has(input[data-pick]:checked), table.mailbox tbody tr:has(input[data-pick]:checked) { background:var(--soft); }
+table.aliases tbody tr:has(input[data-pick]:checked), table.mailbox tbody tr:has(input[data-pick]:checked), table.contacts tbody tr:has(input[data-pick]:checked) { background:var(--soft); }
 table.aliases tbody tr[data-mode="none"] td.c-alias code { opacity:.65; }
 table.aliases tbody tr[data-deleted] { opacity:.78; }
 table.aliases td.c-alias code { white-space:nowrap; }
@@ -566,6 +576,7 @@ const ICONS = {
 	assistant: `<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/><path d="M8 9h8M8 13h5"/>`,
 	apiKeys: `<rect width="14" height="20" x="5" y="2" rx="2" ry="2"/><path d="M12 18h.01"/>`,
 	stats: `<path d="M3 3v16a2 2 0 0 0 2 2h16M8 17v-3M13 17V5M18 17V9"/>`,
+	contacts: `<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75"/>`,
 	activity: `<path d="M22 12h-2.48a2 2 0 0 0-1.93 1.46l-2.35 8.36a.25.25 0 0 1-.48 0L9.24 2.18a.25.25 0 0 0-.48 0l-2.35 8.36A2 2 0 0 1 4.49 12H2"/>`,
 	import: `<path d="M12 3v12"/><path d="m8 11 4 4 4-4"/><path d="M8 5H4a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-4"/>`,
 	signOut: `<path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9"/>`,
@@ -622,7 +633,7 @@ function themeToggle(t: Translate, path = "/"): Html {
 }
 
 const ACTIVITY_PATHS = new Set(["/activity", "/stats"]);
-const ORGANIZE_PATHS = new Set(["/rules", "/labels", "/blocklist"]);
+const ORGANIZE_PATHS = new Set(["/rules", "/labels", "/blocklist", "/contacts"]);
 const SETTINGS_PATHS = new Set(["/settings", "/settings/mailbox", "/settings/ai", "/connection", "/api-keys", "/encryption", "/passkeys", "/import", "/onboarding"]);
 
 /** The tabs of pages that share one entry in the menu. */
@@ -643,6 +654,7 @@ const organizeSubnav = (t: Translate, current: string): Html =>
 		["/rules", "nav.rules", "rules"],
 		["/labels", "nav.labels", "labels"],
 		["/blocklist", "nav.blocklist", "blocklist"],
+		["/contacts", "alias.contacts", "contacts"],
 	]);
 
 function settingsSubnav(t: Translate, current: string): Html {
@@ -1819,6 +1831,76 @@ ${entries.map(
 	);
 }
 
+export type ContactListState = ContactFilter & { page: number; perPage: number; total: number };
+
+/** The contacts of every alias, to find one or to block, unblock or delete several. */
+export function contactsPage(t: Translate, input: { contacts: ListedContact[]; list: ContactListState; notice?: Notice }): Html {
+	const { contacts, list, notice } = input;
+	const at = (page: number) => {
+		const params = new URLSearchParams();
+		if (list.query) params.set("q", list.query);
+		if (list.blocked) params.set("filter", "blocked");
+		if (list.perPage !== DEFAULT_ALIAS_PAGE_SIZE) params.set("per", String(list.perPage));
+		if (page > 1) params.set("page", String(page));
+		const search = params.toString();
+		return search ? `/contacts?${search}` : "/contacts";
+	};
+	const lastPage = Math.max(1, Math.ceil(list.total / list.perPage));
+	const filtered = !!list.query || list.blocked;
+	const actions: Record<ContactAction, MessageKey> = { block: "alias.block", unblock: "alias.unblock", delete: "bulk.delete" };
+	return page(
+		t("alias.contacts"),
+		html`<main>
+${organizeSubnav(t, "/contacts")}
+${noticeBox(notice)}
+<section>
+<h2>${t("alias.contacts")}</h2>
+<p class="help">${t("contacts.help")}</p>
+<form class="toolbar" method="get" action="/contacts" role="search">
+<input type="search" name="q" value="${list.query}" placeholder="${t("contacts.search")}" aria-label="${t("contacts.search")}" />
+<select name="filter" aria-label="${t("dash.filter")}" data-autosubmit>
+<option value="">${t("contacts.all")}</option>
+<option value="blocked" ${list.blocked ? "selected" : ""}>${t("contacts.blocked")}</option>
+</select>
+<select name="per" aria-label="${t("dash.perPageLabel")}" data-autosubmit>
+${ALIAS_PAGE_SIZES.map((size) => html`<option value="${size}" ${list.perPage === size ? "selected" : ""}>${t("dash.perPage", { count: String(size) })}</option>`)}
+</select>
+<button>${t("dash.searchButton")}</button>
+</form>
+<p class="muted">${t("activity.results", { count: String(list.total) })}${filtered ? html` · <a href="/contacts">${t("dash.clear")}</a>` : ""}</p>
+${contacts.length === 0
+	? html`<p class="muted">${filtered ? t("contacts.noResults") : t("alias.noContacts")}</p>
+${list.page > 1 ? pager(t, list.page, Math.max(list.page, lastPage), (page) => at(page >= list.page ? list.page : Math.max(1, Math.min(page, lastPage)))) : ""}`
+	: html`${pager(t, list.page, lastPage, at)}
+<form id="bulk" class="toolbar bulk" method="post" action="/contacts/bulk" data-bulk data-confirm-delete="${t("contacts.confirmDelete")}" data-none-selected="${t("notice.nothingSelected")}">
+<input type="hidden" name="back" value="${at(list.page)}" />
+<span class="muted" data-selected-count data-template="${t("bulk.selected", { count: "{count}" })}">${t("bulk.selected", { count: "0" })}</span>
+<select name="action" aria-label="${t("bulk.choose")}" required>
+<option value="">${t("bulk.choose")}</option>
+${CONTACT_ACTIONS.map((action) => html`<option value="${action}">${t(actions[action])}</option>`)}
+</select>
+<button class="primary">${t("bulk.apply")}</button>
+</form>
+<div class="table-wrap"><table class="rt compact contacts"><thead><tr><th class="pick"><input type="checkbox" aria-label="${t("bulk.selectAll")}" data-select-all /></th><th>${t("alias.colContact")}</th><th>${t("dash.colAlias")} / ${t("alias.colReverse")}</th><th>${t("alias.colForwarded")}</th><th>${t("alias.colReplied")}</th><th>${t("hist.colLast")}</th></tr></thead><tbody>
+${contacts.map((contact) => {
+	const reverse = contactReverseAddress(contact);
+	return html`<tr>
+<td class="pick"><input type="checkbox" form="bulk" name="ids" value="${contact.id}" aria-label="${t("dash.select", { alias: contact.email })}" data-pick /></td>
+<td class="k-who">${contact.name ? html`${contact.name}<br />` : ""}${addressCode(contact.email)}${contact.blocked ? html` <span class="pill bad">${t("contacts.blocked")}</span>` : ""}</td>
+<td class="k-alias" data-label="${t("dash.colAlias")} / ${t("alias.colReverse")}"><a href="/aliases/${encodeURIComponent(contact.alias_address)}">${addressCode(contact.alias_address)}</a><br /><span class="alias-cell keep">${addressCode(reverse)}${copyButton(t, reverse)}</span></td>
+<td class="k-count" data-label="${t("alias.colForwarded")}">${formatNumber(contact.forward_count, t.locale)}</td>
+<td class="k-count" data-label="${t("alias.colReplied")}">${formatNumber(contact.reply_count, t.locale)}</td>
+<td class="k-last"><time datetime="${isoTime(contact.last_at)}" title="${when(contact.last_at, t.locale)}">${ago(contact.last_at, t.locale)}</time></td>
+</tr>`;
+})}
+</tbody></table></div>
+${pager(t, list.page, lastPage, at)}`}
+</section>
+</main>`,
+		{ t, nav: true, current: "/contacts", path: at(list.page) },
+	);
+}
+
 export function aliasPage(
 	t: Translate,
 	input: { alias: AliasRow & { recipients?: string | null }; totals: AliasStats; contacts: ContactRow[]; defaultDestination: string; labels?: LabelRow[]; aliasLabels?: string[]; wkd?: Pick<WkdKeyRow, "fingerprint"> | null; /** Mail held back from it (skippedSection). */ skipped?: Html | ""; notice?: Notice },
@@ -1922,6 +2004,7 @@ ${isDeleted
 </tr>`;
 })}
 </tbody></table></div>`}
+<p><a href="/contacts">${t("contacts.all")} <span class="arrow" aria-hidden="true">→</span></a></p>
 </section>
 ${isDeleted
 	? ""

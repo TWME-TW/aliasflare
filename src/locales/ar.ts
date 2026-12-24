@@ -1050,6 +1050,13 @@ const dictionary: Dictionary = {
 	"notice.mbResentCount": "أُعيد إرسال {count} من {total} من الرسائل.",
 	"notice.nothingSelected": "لم يتم تحديد أي شيء.",
 	"bulk.selectAll": "تحديد كل ما في هذه الصفحة",
+	"contacts.help": "كل من تبادلت أسماؤك المستعارة البريد معهم. حظر جهة اتصال يوقف رسائل ذلك المرسل إلى ذلك الاسم المستعار وحده. ولحظر مرسل عن كل الأسماء المستعارة، استخدم قائمة الحظر.",
+	"contacts.search": "ابحث في العناوين أو الأسماء أو الأسماء المستعارة",
+	"contacts.all": "كل جهات الاتصال",
+	"contacts.blocked": "محظورة",
+	"contacts.noResults": "لا توجد جهات اتصال مطابقة.",
+	"contacts.confirmDelete": "هل تريد حذف جهات الاتصال المحددة؟ ستتوقف أسماؤها المستعارة العكسية عن العمل. إذا راسلتك مرة أخرى، فستحصل على أسماء مستعارة عكسية جديدة.",
+	"notice.contactsDone": "تم تحديث {count} جهة اتصال.",
 };
 
 export default dictionary;

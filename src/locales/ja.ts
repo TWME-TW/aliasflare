@@ -1029,6 +1029,13 @@ const dictionary: Dictionary = {
 	"notice.mbResentCount": "{total} 件中 {count} 件のメッセージを再送信しました。",
 	"notice.nothingSelected": "何も選択されていません。",
 	"bulk.selectAll": "このページの項目をすべて選択",
+	"contacts.help": "エイリアスとメールのやり取りがあった相手の一覧です。連絡先をブロックすると、その相手からそのエイリアスに届くメールだけが止まります。すべてのエイリアスで送信者をブロックするには、ブロックリストを使ってください。",
+	"contacts.search": "アドレス、名前、エイリアスを検索",
+	"contacts.all": "すべての連絡先",
+	"contacts.blocked": "ブロック中",
+	"contacts.noResults": "一致する連絡先はありません。",
+	"contacts.confirmDelete": "選択した連絡先を削除しますか？ それらのリバースエイリアスは使えなくなります。相手が再度メールを送ると、新しいリバースエイリアスが発行されます。",
+	"notice.contactsDone": "{count} 件の連絡先を更新しました。",
 };
 
 export default dictionary;

@@ -1035,6 +1035,13 @@ const dictionary: Dictionary = {
 	"notice.mbResentCount": "Pesan dikirim ulang: {count} dari {total}.",
 	"notice.nothingSelected": "Belum ada yang dipilih.",
 	"bulk.selectAll": "Pilih semua di halaman ini",
+	"contacts.help": "Semua orang yang pernah bertukar email dengan alias Anda. Memblokir kontak hanya menghentikan email pengirim itu ke satu alias tersebut. Untuk memblokir pengirim bagi semua alias, gunakan daftar blokir.",
+	"contacts.search": "Cari alamat, nama, atau alias",
+	"contacts.all": "Semua kontak",
+	"contacts.blocked": "Diblokir",
+	"contacts.noResults": "Tidak ada kontak yang cocok.",
+	"contacts.confirmDelete": "Hapus kontak yang dipilih? Alias baliknya akan berhenti berfungsi. Jika mereka menulis lagi, mereka akan mendapat yang baru.",
+	"notice.contactsDone": "{count} kontak diperbarui.",
 };
 
 export default dictionary;

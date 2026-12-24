@@ -911,6 +911,13 @@ export const APP_SCRIPT = `(() => {
     nav.addEventListener("scroll", remember, { passive: true });
     addEventListener("pagehide", remember);
   }
+  // So are the tabs of a page, where the last ones start beyond the edge.
+  const tab = document.querySelector("nav.subnav a[aria-current]");
+  if (tab) {
+    const row = tab.parentElement.getBoundingClientRect();
+    const own = tab.getBoundingClientRect();
+    if (own.left < row.left || own.right > row.right) tab.parentElement.scrollLeft += (own.left + own.right - row.left - row.right) / 2;
+  }
 
   // Turning a page keeps the pager that was clicked where it was on the screen, so the next click
   // lands on the same button instead of the page jumping back to the top.

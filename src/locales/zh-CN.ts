@@ -1029,6 +1029,13 @@ const dictionary: Dictionary = {
 	"notice.mbResentCount": "已重新转发 {count} 封邮件（共选择 {total} 封）。",
 	"notice.nothingSelected": "尚未选择任何项目。",
 	"bulk.selectAll": "选择本页所有项目",
+	"contacts.help": "所有与您的别名有过邮件往来的对象。屏蔽联系人只会拦下对方发到该别名的邮件；要对所有别名屏蔽某个发件人，请使用屏蔽列表。",
+	"contacts.search": "搜索地址、名称或别名",
+	"contacts.all": "所有联系人",
+	"contacts.blocked": "已屏蔽",
+	"contacts.noResults": "没有匹配的联系人。",
+	"contacts.confirmDelete": "要删除所选联系人吗？他们的反向别名将失效。对方再次来信时会生成新的反向别名。",
+	"notice.contactsDone": "已更新 {count} 个联系人。",
 };
 
 export default dictionary;

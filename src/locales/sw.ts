@@ -1050,6 +1050,13 @@ const dictionary: Dictionary = {
 	"notice.mbResentCount": "Ujumbe uliotumwa tena: {count} kati ya {total}.",
 	"notice.nothingSelected": "Hakuna kilichochaguliwa.",
 	"bulk.selectAll": "Chagua vyote kwenye ukurasa huu",
+	"contacts.help": "Wote ambao lakabu zako zimebadilishana barua nao. Kuzuia anwani husimamisha barua za mtumaji huyo kwa lakabu hiyo moja tu. Ili kumzuia mtumaji kwa lakabu zote, tumia orodha ya waliozuiwa.",
+	"contacts.search": "Tafuta anwani, majina au lakabu",
+	"contacts.all": "Anwani zote",
+	"contacts.blocked": "Imezuiwa",
+	"contacts.noResults": "Hakuna anwani zinazolingana.",
+	"contacts.confirmDelete": "Ufute anwani zilizochaguliwa? Lakabu zao za kinyume zitaacha kufanya kazi. Wakiandika tena, watapata mpya.",
+	"notice.contactsDone": "Anwani {count} zimesasishwa.",
 };
 
 export default dictionary;

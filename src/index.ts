@@ -103,6 +103,7 @@ import { checkRecoveryCode, endRecoveryCode, mailRecoveryNotice, makeRecoveryCod
 import { deviceLabel, listSessions, sessionHandle, type SessionRow } from "./sessions";
 import { addressedTo, handleReverseAliasMail, NOT_ADDRESSED } from "./reply";
 import { blockStatement, parseBlockEntries } from "./blocklist";
+import { changeContacts, CONTACT_ACTIONS, listContacts } from "./contacts";
 import { createLabel, deleteLabel, LabelError, labelsOf, listLabels, MAX_LABELS, setAliasLabels, toggleAliasLabels, updateLabel } from "./labels";
 import { ruleNotice } from "./rule-text";
 import { cleanRule, createRule, decidingNote, deleteRule, getRule, listRules, MAX_CONDITIONS, MAX_RULES, MAX_VALUE_LENGTH, MAX_VALUES, moveRule, RuleError, runRules, setRuleActive, unusableRules, updateRule, webhookKey, webhookUrls, type Rule } from "./rules";
@@ -112,6 +113,7 @@ import {
 	aliasPage,
 	apiKeysPage,
 	blocklistPage,
+	contactsPage,
 	encryptionPage,
 	labelsPage,
 	ruleEditPage,
@@ -2014,6 +2016,26 @@ app.post("/blocklist", async (c) => {
 app.post("/blocklist/:id/delete", async (c) => {
 	await c.env.DB.prepare("DELETE FROM blocklist WHERE id = ?").bind(c.req.param("id")).run();
 	return redirectWithNotice(c, "/blocklist", "notice.unblocked");
+});
+
+// ---------- Contacts of all aliases ----------
+
+app.get("/contacts", async (c) => {
+	const filter = { query: (c.req.query("q") ?? "").trim().slice(0, 320), blocked: c.req.query("filter") === "blocked" };
+	const page = pageParam(c.req.query("page"), 1);
+	const requestedSize = Number(c.req.query("per"));
+	const perPage = (ALIAS_PAGE_SIZES as readonly number[]).includes(requestedSize) ? requestedSize : DEFAULT_ALIAS_PAGE_SIZE;
+	const { contacts, total } = await listContacts(c.env.DB, filter, perPage, (page - 1) * perPage);
+	return c.html(contactsPage(c.get("t"), { contacts, list: { ...filter, page, perPage, total }, notice: noticeFrom(c) }));
+});
+
+app.post("/contacts/bulk", async (c) => {
+	const form = await c.req.parseBody({ all: true });
+	const back = typeof form.back === "string" && /^\/contacts(\?|$)/.test(form.back) ? safeLocalPath(form.back) : "/contacts";
+	const action = CONTACT_ACTIONS.find((name) => name === form.action);
+	const ids = [...new Set([form.ids].flat().filter((id): id is string => typeof id === "string" && !!id))].slice(0, 500);
+	if (!action || !ids.length) return redirectWithNotice(c, back, "notice.nothingSelected");
+	return redirectWithNotice(c, back, "notice.contactsDone", { count: String(await changeContacts(c.env.DB, ids, action)) });
 });
 
 // ---------- PGP encryption ----------
