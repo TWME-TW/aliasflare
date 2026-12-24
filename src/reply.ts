@@ -152,6 +152,7 @@ function singleParsedMailbox(raw: string): string | null {
  * address (no list or group), or null. Unlike singleSender, Sender headers may differ (e.g. lists).
  */
 export function singleFromHeader(rawHeaders: string): string | null {
+	if (/\r(?!\n)/.test(rawHeaders)) return null;
 	const unfolded = rawHeaders.replace(/\r?\n[ \t]+/g, " ").split(/\r?\n/);
 	const fromHeaders = unfolded.filter((line) => /^from\s*:/i.test(line));
 	if (fromHeaders.length !== 1) return null;
@@ -324,6 +325,7 @@ function isAutoReply(headers: { key: string; value: string }[]): boolean {
  * them has the message, so it counts only when it came straight from the owner's server.
  */
 export function addressedTo(rawHeaders: string, recipient: string, fromDomain: string): boolean {
+	if (/\r(?!\n)/.test(rawHeaders)) return false;
 	const lines = rawHeaders.replace(/\r?\n[ \t]+/g, " ").split(/\r?\n/);
 	const valuesOf = (name: string) => lines.filter((line) => line.slice(0, Math.max(0, line.indexOf(":"))).trim().toLowerCase() === name).map((line) => line.slice(line.indexOf(":") + 1));
 	const [to, cc] = [valuesOf("to"), valuesOf("cc")];
@@ -332,14 +334,31 @@ export function addressedTo(rawHeaders: string, recipient: string, fromDomain: s
 	const signatures = valuesOf("dkim-signature")
 		.map((value) => new Map(value.split(";").map((tag) => [tag.slice(0, Math.max(0, tag.indexOf("="))).trim().toLowerCase(), tag.slice(tag.indexOf("=") + 1).replace(/\s+/g, "").toLowerCase()] as const)))
 		.filter((tags) => siteOf(tags.get("d") ?? "") === site);
-	const directFromSite = spfPassedForSite(firstAuthenticationResults(rawHeaders), site);
-	const vouchedFor = (name: string) => directFromSite || signatures.every((tags) => (tags.get("h") ?? "").split(":").includes(name));
+	const authResults = firstAuthenticationResults(rawHeaders);
+	const directFromSite = spfPassedForSite(authResults, site);
+	// If Cloudflare passed DKIM for this site but no matching DKIM-Signature header could be parsed
+	// (e.g. mangled tags), fail closed rather than vacuously trusting unsigned To/Cc headers.
+	const vouchedFor = (name: string) =>
+		directFromSite ||
+		(signatures.length > 0
+			? signatures.every((tags) => (tags.get("h") ?? "").split(":").includes(name))
+			: !dkimPassedForSite(authResults, site));
 	const named = (values: string[]) => values.flatMap((value) => addressParser(value, { flatten: true })).map((entry) => normalizeEmail(entry.address ?? "")).filter(Boolean);
 	const wanted = normalizeEmail(recipient);
 	const [toNames, ccNames] = [named(to), named(cc)];
 	if (toNames.includes(wanted) && vouchedFor("to")) return true;
 	if (ccNames.includes(wanted) && vouchedFor("cc")) return true;
 	return !toNames.length && !ccNames.length && directFromSite;
+}
+
+/** Whether Cloudflare's DKIM check passed for a signing domain of this site. */
+function dkimPassedForSite(authResults: string | null, site: string): boolean {
+	const [authserv, ...results] = authResultClauses(authResults ?? "");
+	if (authserv?.split(/\s+/)[0]?.toLowerCase() !== "mx.cloudflare.net") return false;
+	return results.some((result) => {
+		const domain = /^dkim\s*=\s*pass\b/i.test(result) ? result.match(/(?:^|\s)header\.d\s*=\s*"?([^\s";]+)/i)?.[1] : undefined;
+		return !!domain && siteOf(domain) === site;
+	});
 }
 
 /** Whether Cloudflare's SPF check passed for a sending address of this site. */
@@ -415,16 +434,6 @@ export async function handleReverseAliasMail(message: ForwardableEmailMessage, e
 		message.setReject("Not sent: this domain is deactivated");
 		return;
 	}
-	// The owner writes from one of the alias's destination addresses (or contact.destination / rule target unless attached_recipients_only).
-	const attachedOnly = alias ? !!alias.attached_recipients_only : !!domainRow?.default_attached_recipients_only;
-	const [knownDestinations, attachedTargets, ruleTargets] = await Promise.all([
-		listKnownDestinationEmails(db, settings),
-		effectiveAliasDestinations(db, alias ?? { address: contact.alias_address, destination: null }, settings, domainRow?.default_recipient),
-		attachedOnly ? [] : ruleForwardAddresses(db),
-	]);
-	const ruleOwners = ruleTargets.filter((address) => knownDestinations.has(normalizeEmail(address)));
-	const owners = [...new Set([...attachedTargets, ...(attachedOnly ? [] : [contact.destination]), ...ruleOwners].filter((value): value is string => !!value))];
-
 	// A reply always has to be rewritten (it goes out as the alias), so on the Free plan, with
 	// 10 ms of CPU, a large one is refused with a clear reason rather than cut off midway.
 	const sizeLimit = config.workersPlan === "free" ? FREE_PLAN_REWRITE_BYTES : MAX_MESSAGE_BYTES;
@@ -442,16 +451,39 @@ export async function handleReverseAliasMail(message: ForwardableEmailMessage, e
 	const headers = headerSection(raw);
 	const authResults = headers === null ? null : firstAuthenticationResults(headers);
 	// The sender is checked before the message is parsed, from its header block alone: a large
-	// message from anyone else costs no parsing.
+	// message from anyone else costs no parsing, and an unreadable/missing sender skips owner queries.
 	const headerOnly = headers === null ? null : await PostalMime.parse(`${headers}\r\n\r\n`).catch(() => null);
 	const headerFrom = headers === null ? null : singleSender(headers, headerOnly?.from?.address);
+	if (!headerFrom) {
+		if (!inlineTarget) {
+			await recordEvent(db, {
+				kind: "reply",
+				contactId: contact.id || null,
+				aliasAddress: contact.alias_address,
+				status: "rejected",
+				detail: "Not accepted from unknown sender (DMARC: not pass)",
+			});
+		}
+		message.setReject("Only the owner of this alias can send through this address");
+		return;
+	}
+
+	// The owner writes from one of the alias's destination addresses (or contact.destination / rule target unless attached_recipients_only).
+	const attachedOnly = alias ? !!alias.attached_recipients_only : !!domainRow?.default_attached_recipients_only;
+	const [knownDestinations, attachedTargets, ruleTargets] = await Promise.all([
+		listKnownDestinationEmails(db, settings),
+		effectiveAliasDestinations(db, alias ?? { address: contact.alias_address, destination: null }, settings, domainRow?.default_recipient),
+		attachedOnly ? [] : ruleForwardAddresses(db),
+	]);
+	const ruleOwners = ruleTargets.filter((address) => knownDestinations.has(normalizeEmail(address)));
+	const owners = [...new Set([...attachedTargets, ...(attachedOnly ? [] : [contact.destination]), ...ruleOwners].filter((value): value is string => !!value))];
 
 	// Only the alias owner may write through a reverse alias, or anyone could send as the alias.
 	const destination = owners.find((owner) => normalizeEmail(owner) === headerFrom) ?? owners[0] ?? "";
 	const dmarcPass = !!destination && dmarcPassedByCloudflare(authResults, domainOf(destination));
 	const namedHere = headers === null || addressedTo(headers, recipient, domainOf(destination));
 	if (!destination || headerFrom !== normalizeEmail(destination) || !dmarcPass || !namedHere) {
-		const claimedOwner = !!headerFrom && owners.some((owner) => normalizeEmail(owner) === headerFrom);
+		const claimedOwner = owners.some((owner) => normalizeEmail(owner) === headerFrom);
 		// Inline sends carry no secret token, so skip D1 event writes for strangers and nonexistent aliases.
 		if (!inlineTarget || (alias && claimedOwner)) {
 			await recordEvent(db, {
@@ -459,7 +491,7 @@ export async function handleReverseAliasMail(message: ForwardableEmailMessage, e
 				contactId: contact.id || null,
 				aliasAddress: contact.alias_address,
 				status: "rejected",
-				detail: `Not accepted from ${headerFrom ?? "unknown sender"} (DMARC: ${dmarcPass ? "pass" : "not pass"}${namedHere ? "" : `; ${NOT_ADDRESSED}`})`,
+				detail: `Not accepted from ${headerFrom} (DMARC: ${dmarcPass ? "pass" : "not pass"}${namedHere ? "" : `; ${NOT_ADDRESSED}`})`,
 			});
 		}
 		message.setReject("Only the owner of this alias can send through this address");

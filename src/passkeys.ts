@@ -275,7 +275,8 @@ export async function replaceAllPasskeys(
 	if (!row) return null;
 	const allowed = recovering
 		? "EXISTS (SELECT 1 FROM recovery_code WHERE hash = ?)"
-		: "EXISTS (SELECT 1 FROM sessions s JOIN passkeys p ON p.id = s.passkey_id WHERE s.id = ?)";
+		: "EXISTS (SELECT 1 FROM sessions s JOIN passkeys p ON p.id = s.passkey_id WHERE s.id = ? AND s.expires_at >= ?)";
+	const authorityParams = recovering ? [authority.recoveryHash] : [authority.sessionId, now()];
 	// Mark the freshly inserted passkey with a sentinel last_used_at = -1 (normal rows only ever
 	// have NULL or > 0) so even a same-second credential ID collision can never satisfy `added`
 	// when Statement 1 inserted 0 rows, then clear the sentinel at the end of the same batch.
@@ -283,7 +284,7 @@ export async function replaceAllPasskeys(
 	const [inserted] = await db.batch([
 		db
 			.prepare(`INSERT INTO passkeys (id, public_key, counter, transports, name, created_at, last_used_at) SELECT ?, ?, ?, ?, ?, ?, -1 WHERE ${allowed} AND NOT EXISTS (SELECT 1 FROM passkeys WHERE id = ?)`)
-			.bind(...passkeyValues(row), recovering ? authority.recoveryHash : authority.sessionId, row.id),
+			.bind(...passkeyValues(row), ...authorityParams, row.id),
 		db.prepare(`DELETE FROM sessions WHERE ${added}`).bind(row.id),
 		db.prepare(`DELETE FROM passkeys WHERE id != ? AND ${added}`).bind(row.id, row.id),
 		db.prepare(`UPDATE recovery_code SET hash = NULL WHERE ${added}`).bind(row.id),

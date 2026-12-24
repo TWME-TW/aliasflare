@@ -114,13 +114,13 @@ export function attachPop3Session(socket: Duplex, opts: Pop3ServerOptions, initi
 		try {
 			if (cmd === "CAPA") {
 				const lines = ["+OK Capability list follows", "TOP", "UIDL", "USER"];
-				if (!isSecure && opts.tls) lines.push("STLS");
+				if (!isSecure && !creds && opts.tls) lines.push("STLS");
 				lines.push("IMPLEMENTATION aliasflare-bridge", ".");
 				write(`${lines.join("\r\n")}\r\n`);
 				return;
 			}
 			if (cmd === "STLS") {
-				if (isSecure || !opts.tls || !(activeSocket instanceof net.Socket)) {
+				if (isSecure || creds || !opts.tls || !(activeSocket instanceof net.Socket)) {
 					write("-ERR STLS unavailable\r\n");
 					return;
 				}
@@ -128,6 +128,7 @@ export function attachPop3Session(socket: Duplex, opts: Pop3ServerOptions, initi
 				const rawSock = activeSocket;
 				rawSock.removeAllListeners("data");
 				generation += 1;
+				pendingUser = null;
 				buffer = Buffer.alloc(0);
 				const tlsSock = new tls.TLSSocket(rawSock, { isServer: true, cert: opts.tls.cert, key: opts.tls.key });
 				activeSocket = tlsSock;
@@ -184,6 +185,7 @@ export function attachPop3Session(socket: Duplex, opts: Pop3ServerOptions, initi
 					}
 					if (!status.protocols.pop3) {
 						write("-ERR POP3 is disabled for this account or password\r\n");
+						countFailure();
 						return;
 					}
 					messages = await opts.gateway.pop3Messages(candidate);

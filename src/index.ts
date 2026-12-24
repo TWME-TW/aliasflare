@@ -257,7 +257,7 @@ app.use("*", async (c, next) => {
 		// One D1 round trip for what nearly every page needs: the configuration, the settings and
 		// whether the session the cookie names is still live (its signature is checked later).
 		const db = c.env.DB;
-		const claimed = claimedSessionId(c);
+		const claimed = machine ? null : claimedSessionId(c);
 		const reads = [db.prepare("SELECT key, value FROM config"), db.prepare("SELECT key, value FROM settings")];
 		if (claimed) reads.push(db.prepare(LIVE_SESSION).bind(claimed, now()));
 		const [config, settings, session] = await db.batch<{ key: string; value: string }>(reads);
@@ -392,8 +392,17 @@ async function newPlaces(c: C, settings: Settings, { addresses = [], urls = [] }
 	for (const redirect of [settings.unsubscribeRedirect, ...Object.values(settings.unsubscribeDomains).map((rule) => rule.redirect)]) if (redirect) known.add(normalizeEmail(redirect));
 	let places = wanted.filter((address) => !known.has(address));
 	if (places.length) {
-		const { results } = await c.env.DB.prepare("SELECT DISTINCT lower(destination) AS email FROM contacts WHERE lower(destination) IN (SELECT value FROM json_each(?))").bind(JSON.stringify(places)).all<{ email: string }>();
-		places = places.filter((address) => !results.some((row) => row.email === address));
+		// Only active (non-deleted) aliases' contacts count as known destinations.
+		const { results } = await c.env.DB
+			.prepare(
+				`SELECT DISTINCT contacts.destination AS email
+				 FROM contacts
+				 JOIN aliases a ON a.address = contacts.alias_address
+				 WHERE a.deleted_at IS NULL AND contacts.destination IN (SELECT value FROM json_each(?))`,
+			)
+			.bind(JSON.stringify(places))
+			.all<{ email: string }>();
+		places = places.filter((address) => !results.some((row) => row.email.toLowerCase() === address));
 	}
 	const called = new Set(urls.length ? (await listRules(c.env.DB)).filter((rule) => rule.active).flatMap(webhookUrls) : []);
 	return [...places, ...[...new Set(urls)].filter((url) => !called.has(url))];

@@ -1,5 +1,4 @@
 import type { AliasRow } from "./db";
-import { RECIPIENTS_OF_ALIAS } from "./recipients";
 
 /**
  * The aliases as CSV, in the column names aliasflare's own import reads (and addy.io's export
@@ -23,7 +22,8 @@ const date = (seconds: number | null | undefined) => (seconds ? new Date(seconds
  * leading apostrophe, so a note cannot run anything when the file is opened.
  */
 export function csvCell(value: string): string {
-	const safe = /^[=+\-@\t\r]/.test(value) ? `'${value}` : value;
+	// Guard spreadsheet formula starters, and double any existing apostrophe guard so values like "'=1+1" round-trip.
+	const safe = /^'*[=+\-@\t\r]/.test(value) ? `'${value}` : value;
 	return /[",\r\n]/.test(safe) ? `"${safe.replace(/"/g, '""')}"` : safe;
 }
 
@@ -51,17 +51,28 @@ export function aliasesCsv(aliases: ExportRow[], labels: Map<string, string[]>):
 	return `${lines.join("\r\n")}\r\n`;
 }
 
-/** Every alias, deleted ones too, with label names: two queries, whatever the number of aliases. */
+/** Every alias, deleted ones too, with recipients and label names: one batch of three queries, whatever the number of aliases. */
 export async function exportAliases(db: D1Database): Promise<string> {
-	const [aliases, labels] = await db.batch([
-		db.prepare(`SELECT address, note, name, forward_mode, pinned, destination, ${RECIPIENTS_OF_ALIAS} AS recipients, created_at, last_used_at, deleted_at FROM aliases ORDER BY created_at, address`),
+	const [aliasesRes, recipientsRes, labelsRes] = await db.batch([
+		db.prepare("SELECT address, note, name, forward_mode, pinned, destination, created_at, last_used_at, deleted_at FROM aliases ORDER BY created_at, address"),
+		db.prepare("SELECT alias_address AS address, recipient_email AS email FROM alias_recipients ORDER BY alias_address, position ASC"),
 		db.prepare("SELECT al.alias_address AS address, l.name AS name FROM alias_labels al JOIN labels l ON l.id = al.label_id ORDER BY l.name"),
 	]);
+	const recipientsByAlias = new Map<string, string[]>();
+	for (const row of (recipientsRes?.results ?? []) as { address: string; email: string }[]) {
+		const list = recipientsByAlias.get(row.address);
+		if (list) list.push(row.email);
+		else recipientsByAlias.set(row.address, [row.email]);
+	}
 	const byAlias = new Map<string, string[]>();
-	for (const row of (labels?.results ?? []) as { address: string; name: string }[]) {
+	for (const row of (labelsRes?.results ?? []) as { address: string; name: string }[]) {
 		const list = byAlias.get(row.address);
 		if (list) list.push(row.name);
 		else byAlias.set(row.address, [row.name]);
 	}
-	return aliasesCsv((aliases?.results ?? []) as ExportRow[], byAlias);
+	const aliases = ((aliasesRes?.results ?? []) as ExportRow[]).map((row) => ({
+		...row,
+		recipients: recipientsByAlias.get(row.address)?.join(",") ?? null,
+	}));
+	return aliasesCsv(aliases, byAlias);
 }

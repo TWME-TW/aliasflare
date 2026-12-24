@@ -35,24 +35,36 @@ async function readEvents(stream: ReadableStream<Uint8Array>, signal: AbortSigna
 	const decoder = new TextDecoder();
 	let rest = "";
 	let total = 0;
+	const emitLine = (line: string) => {
+		// Both formats put an event's data on one line and repeat its name there.
+		if (!line.startsWith("data:")) return;
+		const data = line.slice(5).trim();
+		if (data === "[DONE]") onEvent(null);
+		else if (data) onEvent(JSON.parse(data));
+	};
 	try {
 		for (;;) {
 			// Aborting cancels the stream, which also ends a read that waits.
 			const { done, value } = await reader.read();
 			if (signal.aborted) throw new AiError(INCOMPLETE);
 			total += value?.byteLength ?? 0;
+			const scanFrom = rest.length;
 			rest += done ? decoder.decode() : decoder.decode(value, { stream: true });
 			if (total > MAX_STREAM_BYTES || rest.length > MAX_ANSWER_LENGTH) throw new AiError("The answer is too large.");
-			const lines = rest.split("\n");
-			rest = done ? "" : lines.pop()!;
-			for (const line of lines) {
-				// Both formats put an event's data on one line and repeat its name there.
-				if (!line.startsWith("data:")) continue;
-				const data = line.slice(5).trim();
-				if (data === "[DONE]") onEvent(null);
-				else if (data) onEvent(JSON.parse(data));
+			// Scan only newly appended bytes for newlines so large single-line events stay O(N).
+			let lineStart = 0;
+			let nl = rest.indexOf("\n", scanFrom);
+			while (nl >= 0) {
+				emitLine(rest.slice(lineStart, nl));
+				lineStart = nl + 1;
+				nl = rest.indexOf("\n", lineStart);
 			}
-			if (done) return;
+			if (lineStart > 0) rest = rest.slice(lineStart);
+			if (done) {
+				if (rest) emitLine(rest);
+				rest = "";
+				return;
+			}
 		}
 	} catch (error) {
 		cancel();
@@ -73,7 +85,7 @@ function meter(onPart: Listener) {
 	return {
 		charge,
 		exact(count: unknown) {
-			if (typeof count === "number" && count > tokens) tokens = count;
+			if (typeof count === "number" && Number.isFinite(count) && count > tokens) tokens = count;
 		},
 		/** `text` counts; it is passed on unless it is a tool's arguments. */
 		add(kind: LivePart["kind"], text: string, name?: string) {

@@ -2396,7 +2396,7 @@ ${checkbox("wkdHost", false, t("cf.wkdHost"), t("cf.wkdHostHelp"))}
 
 <div class="wizard-actions">
 <button class="primary" name="intent" value="cloudflare">${t("onb.saveAndSetup")}</button>
-<button name="intent" value="save" data-no-reauth>${t("onb.saveContinue")}</button>
+<button name="intent" value="save" data-reauth-fields="defaultDestination">${t("onb.saveContinue")}</button>
 <a class="btn-link" href="/onboarding?step=2">${t("onb.skipMigrate")}</a>
 </div>
 </form>

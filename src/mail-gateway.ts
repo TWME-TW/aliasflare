@@ -14,8 +14,9 @@ import { domainRowStatement, type DomainRow } from "./domain-settings";
 import { cleanAttachment, cleanDisplayName, cleanSubjectLine, domainOf, extractEmail, normalizeEmail, parseMessageIds } from "./format";
 import {
 	allFolderUidStates,
+	claimAndDeleteGrouped,
+	claimAndDeleteMailboxMessages,
 	deleteMailboxMessage,
-	deleteMailboxMessages,
 	folderStats,
 	folderUidState,
 	getMailboxMessage,
@@ -163,17 +164,25 @@ mailGateway.use("*", async (c, next) => {
 	}
 	const settings = c.get("settings") ?? (await loadSettings(c.env.DB));
 
-	const disabledError = protocol ? protocolDisabledError(protocol, settings) : null;
-	if (disabledError) {
-		return c.json({ error: disabledError }, 403);
-	}
-
+	// Authenticate credentials before checking global protocol toggles so unauthenticated callers
+	// cannot probe which protocols are enabled.
 	const country = ((c.req.raw as Request & { cf?: { country?: string } }).cf?.country ?? "").toUpperCase() || null;
-	const row = await verifyMailPassword(c.env.DB, creds, protocol ?? "status", country);
+	const row = await verifyMailPassword(c.env.DB, creds, "status", country);
 	if (!row) {
 		// Failures are limited per address and username, never by locking out the address: every
 		// mail app behind one bridge shares its IP, so one wrong password must not lock out the rest.
 		// (Mail App Passwords are long and random, so guessing one is not the threat this guards.)
+		if (c.env.LOGIN_RATE_LIMIT) {
+			const { success } = await c.env.LOGIN_RATE_LIMIT.limit({ key: `mailgw:${ip}:${creds.username ?? ""}` });
+			if (!success) return c.json({ error: "Too many failed attempts" }, 429);
+		}
+		return c.json({ error: "Invalid credentials or protocol not permitted" }, 401);
+	}
+	const disabledError = protocol ? protocolDisabledError(protocol, settings) : null;
+	if (disabledError) {
+		return c.json({ error: disabledError }, 403);
+	}
+	if (protocol && !protocolPermitted(protocol, row)) {
 		if (c.env.LOGIN_RATE_LIMIT) {
 			const { success } = await c.env.LOGIN_RATE_LIMIT.limit({ key: `mailgw:${ip}:${creds.username ?? ""}` });
 			if (!success) return c.json({ error: "Too many failed attempts" }, 429);
@@ -231,7 +240,12 @@ mailGateway.get("/imap/folders", async (c) => {
 	// STATUS is about one folder, and mail apps send it for each of them.
 	const asked = c.req.query("folder");
 	const only = isMailboxFolder(asked) ? asked : undefined;
-	const [stats, uidStates] = await Promise.all([counted ? folderStats(db, only) : null, allFolderUidStates(db)]);
+	const [stats, uidStates] = await Promise.all([
+		counted ? folderStats(db, only) : null,
+		only
+			? folderUidState(db, only).then((state) => ({ [only]: state }) as Record<MailboxFolder, { uidvalidity: number; uidnext: number }>)
+			: allFolderUidStates(db),
+	]);
 	const folders = (only ? [only] : MAILBOX_FOLDERS).map((name) => ({
 		name,
 		specialUse: SPECIAL_USE[name],
@@ -442,9 +456,20 @@ mailGateway.post("/imap/folders/:folder/expunge", async (c) => {
 	)
 		.bind(folder)
 		.all<{ id: string; uid: number; storage_kind: string; storage_key: string | null }>();
-	const { deletedIds } = await deleteMailboxMessages(c.env, c.get("config"), results);
-	const deletedSet = new Set(deletedIds);
-	const expunged = results.filter((row) => deletedSet.has(row.id)).map((row) => row.uid);
+	// Atomically verify folder and \Deleted flag in one grouped DELETE so concurrent MOVE or -FLAGS (\Deleted) cannot lose mail.
+	const { claimed } = await claimAndDeleteGrouped<
+		{ id: string; uid: number; storage_kind: string; storage_key: string | null },
+		{ id: string; uid: number; storage_kind: string; storage_key: string | null }
+	>(
+		c.env,
+		c.get("config"),
+		results,
+		(idsJson) =>
+			c.env.DB
+				.prepare("DELETE FROM mailbox_messages WHERE folder = ? AND flags LIKE '%\"\\\\Deleted\"%' AND id IN (SELECT value FROM json_each(?)) RETURNING id, uid, storage_kind, storage_key")
+				.bind(folder, idsJson),
+	);
+	const expunged = claimed.map((row) => row.uid);
 	// The next request goes on where this one stopped: more than fit in the list, or in the requests to S3.
 	return c.json({ folder, expunged, more: results.length === 500 || expunged.length < results.length });
 });
@@ -535,7 +560,15 @@ mailGateway.post("/pop3/messages/delete", async (c) => {
 	});
 	if (!visible.length) return c.json({ ok: true, deleted: [] });
 	if (settings.pop3DeleteAction === "expunge") {
-		const { deletedIds } = await deleteMailboxMessages(c.env, c.get("config"), visible);
+		const { deletedIds } = await claimAndDeleteMailboxMessages(
+			c.env,
+			c.get("config"),
+			visible,
+			(row) =>
+				c.env.DB
+					.prepare("DELETE FROM mailbox_messages WHERE id = ? AND folder = ? AND flags NOT LIKE '%\"\\\\Deleted\"%' AND flags NOT LIKE '%\"$Pop3Archived\"%' RETURNING id, storage_kind, storage_key")
+					.bind(row.id, row.folder),
+		);
 		return c.json({ ok: true, deleted: deletedIds, action: settings.pop3DeleteAction });
 	}
 	if (settings.pop3DeleteAction === "archive") {
@@ -753,6 +786,15 @@ mailGateway.post("/smtp/send", async (c) => {
 	const sentIds: string[] = [];
 	const notSent: string[] = [];
 	const failures: D1PreparedStatement[] = [];
+	// Pre-encode attachments once outside the recipient loop (up to MAX_SMTP_RECIPIENTS = 20).
+	const mailflareAttachments =
+		viaMailflare && attachments.length
+			? attachments.map((att) => ({
+					filename: att.filename,
+					type: att.type,
+					contentBase64: bytesToBase64(new Uint8Array(att.content as ArrayBuffer)),
+				}))
+			: undefined;
 	for (const [index, to] of recipients.entries()) {
 		const cleanTo = normalizeEmail(to);
 		try {
@@ -766,15 +808,7 @@ mailGateway.post("/smtp/send", async (c) => {
 					html: parsed.html || undefined,
 					...(inReplyTo ? { inReplyTo } : {}),
 					...(references.length ? { references } : {}),
-					...(attachments.length
-						? {
-								attachments: attachments.map((att) => ({
-									filename: att.filename,
-									type: att.type,
-									contentBase64: bytesToBase64(new Uint8Array(att.content as ArrayBuffer)),
-								})),
-							}
-						: {}),
+					...(mailflareAttachments ? { attachments: mailflareAttachments } : {}),
 				});
 				sentIds.push(newId("smtp"));
 			} else {

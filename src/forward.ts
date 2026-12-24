@@ -15,7 +15,7 @@ import { calendarOrganizers, carriesAddresses, hasOrganizer, rewriteAttachment, 
 import type { Replacement } from "./format";
 import { callWebhooks, runRules } from "./rules";
 import { anyPgpKeyFor, isPgpKeyAttachment, isPgpSignatureAttachment, sendEncrypted, sendInlineEncrypted, sendKept } from "./pgp";
-import { pgpKind, topEntity } from "./mime";
+import { pgpKind, topEntity, type Entity } from "./mime";
 import { domainRowStatement, matchesSafeRegex, type DomainRow } from "./domain-settings";
 import { attachedRecipientsStatement, effectiveAliasDestinations, recipientPolicies, type AttachedRecipient, type RecipientPolicy } from "./recipients";
 import { listLabels, toggleAliasLabels } from "./labels";
@@ -86,8 +86,19 @@ function isValidPgpMimeEncrypted(email: Email): boolean {
  * alias, so the parts must bear it out: a signed one has a signature, an encrypted one no text to read.
  * An invitation is never kept: its answer would go from the owner's real mailbox to the organizer.
  */
-function mustKeep(email: Email, kind: "encrypted" | "signed"): boolean {
-	if (kind === "encrypted") return !email.html?.trim() && !email.text?.trim() && (email.attachments.length === 0 || isValidPgpMimeEncrypted(email));
+function mustKeep(email: Email, kind: "encrypted" | "signed", entity: Entity | null): boolean {
+	if (kind === "encrypted") {
+		if (isValidPgpMimeEncrypted(email)) return true;
+		// When PostalMime parsed no parts (e.g. raw armor directly inside multipart/encrypted), only keep it
+		// if the raw entity body is strictly valid OpenPGP armor, never an empty or arbitrary preamble.
+		return (
+			!email.html?.trim() &&
+			!email.text?.trim() &&
+			email.attachments.length === 0 &&
+			!!entity &&
+			isInlinePgpArmor(new TextDecoder("utf-8", { fatal: false, ignoreBOM: true }).decode(entity.body))
+		);
+	}
 	const text = (content: ArrayBuffer | string) => (typeof content === "string" ? content : new TextDecoder("latin1").decode(content));
 	return (
 		email.attachments.some((part) => part.mimeType?.trim().toLowerCase() === "application/pgp-signature" && text(part.content as ArrayBuffer | string).includes("-----BEGIN PGP SIGNATURE-----")) &&
@@ -858,7 +869,7 @@ async function forwardMessage(env: Env, config: AppConfig, input: ForwardInput):
 			if (!settings.mailboxEnabled) cachedStored = null;
 		}
 		if (headerValue(email, LOOP_HEADER)) return await skip("already forwarded by this Worker", "other");
-		if (pgp && !mustKeep(email, pgp)) kept = null;
+		if (pgp && !mustKeep(email, pgp, kept)) kept = null;
 
 		// The parsed From address must itself be one plain address. One that is not (a quoted
 		// local part hiding another address, or multiple From addresses/headers) is not trusted:
@@ -1050,10 +1061,9 @@ async function forwardMessage(env: Env, config: AppConfig, input: ForwardInput):
 				const existingByEmail = new Map(((existingRes?.results ?? []) as ContactRow[]).map((row) => [row.email, row]));
 				for (const organizer of candidates) {
 					if (anyBlocked && (await matchBlocklist(db, organizer))) continue;
-					const organizerContact =
-						organizer === contact.email
-							? contact
-							: existingByEmail.get(organizer) ?? (await ensureContact(db, aliasAddress, organizer, null, settings.includeSenderInReverseAlias));
+					const existingContact = organizer === contact.email ? contact : existingByEmail.get(organizer);
+					if (existingContact?.blocked) continue;
+					const organizerContact = existingContact ?? (await ensureContact(db, aliasAddress, organizer, null, settings.includeSenderInReverseAlias));
 					calendarReplacements.push({ from: organizer, to: reverseAddressOf(organizerContact.reverse_local, reverseDomain) });
 				}
 			}
@@ -1103,6 +1113,7 @@ async function forwardMessage(env: Env, config: AppConfig, input: ForwardInput):
 
 		let firstResult: { messageId?: string } | undefined;
 		const partialFailures: string[] = [];
+		const rewrittenCalendars = new Map<Email["attachments"][number], ArrayBuffer>();
 		for (const { recipient, policy, pgpKey } of plans) {
 			const stripKeys = policy.removePgpKeys;
 			const stripSigs = policy.removePgpSignatures;
@@ -1120,10 +1131,17 @@ async function forwardMessage(env: Env, config: AppConfig, input: ForwardInput):
 				text: body.text ?? (body.html ? undefined : ""),
 				attachments: filteredAttachments.map((attachment, index) => {
 					const { filename, type, contentId } = cleanAttachment(attachment, index);
-					const content =
-						carriesAddresses(type, filename) === "calendar"
-							? rewriteOrganizers(rewriteAttachment(attachment.content as ArrayBuffer, "calendar", calendarReplacements), answerTo)
-							: (attachment.content as ArrayBuffer);
+					let content: ArrayBuffer;
+					if (carriesAddresses(type, filename) === "calendar") {
+						let rewritten = rewrittenCalendars.get(attachment);
+						if (!rewritten) {
+							rewritten = rewriteOrganizers(rewriteAttachment(attachment.content as ArrayBuffer, "calendar", calendarReplacements), answerTo);
+							rewrittenCalendars.set(attachment, rewritten);
+						}
+						content = rewritten;
+					} else {
+						content = attachment.content as ArrayBuffer;
+					}
 					return (attachment.disposition === "inline" || attachment.related) && contentId
 						? { disposition: "inline" as const, contentId, filename, type, content }
 						: { disposition: "attachment" as const, filename, type, content };

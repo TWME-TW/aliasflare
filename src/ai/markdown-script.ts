@@ -10,7 +10,7 @@
 export const MARKDOWN_SCRIPT = String.raw`
   const PAGES = /^\/(?:(?:activity|mailbox|settings|settings\/mailbox|settings\/ai|connection|blocklist|labels|rules|encryption|api-keys|passkeys|import)?|aliases\/[^\/?#\\\s\x00-\x1f\x7f]+)$/;
   const DOT_SEGMENT = /^\/aliases\/(?:\.|%2e){1,2}$/i;
-  const safePage = (target) => PAGES.test(target) && !DOT_SEGMENT.test(target);
+  const safePage = (target) => PAGES.test(target) && !DOT_SEGMENT.test(target) && !/%2f|%5c/i.test(target);
   const LIST = /^( *)([-*+]|\d{1,9}[.)])(?: (.*))?$/;
   const FENCE = /^ {0,3}(\x60{3,}|~{3,})/;
   const HEADING = /^ {0,3}(#{1,6}) (.*)$/;

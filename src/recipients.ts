@@ -246,7 +246,15 @@ export async function deleteRecipient(db: D1Database, settings: Settings, id: st
 	const ts = now();
 	await db.batch([
 		db.prepare("DELETE FROM alias_recipients WHERE lower(recipient_email) = ?").bind(match.email),
-		db.prepare("UPDATE aliases SET destination = NULL, updated_at = ? WHERE lower(destination) = ?").bind(ts, match.email),
+		// Promote the next remaining attached recipient (if any) into aliases.destination so it stays in sync.
+		db
+			.prepare(
+				`UPDATE aliases
+				 SET destination = (SELECT recipient_email FROM alias_recipients WHERE alias_address = aliases.address ORDER BY position ASC LIMIT 1),
+				     updated_at = ?
+				 WHERE lower(destination) = ?`,
+			)
+			.bind(ts, match.email),
 		db.prepare("UPDATE contacts SET destination = NULL WHERE lower(destination) = ?").bind(match.email),
 		db.prepare("UPDATE domains SET default_recipient = NULL, updated_at = ? WHERE lower(default_recipient) = ?").bind(ts, match.email),
 		db.prepare("DELETE FROM pgp_keys WHERE lower(email) = ?").bind(match.email),
@@ -464,15 +472,22 @@ export async function recipientPolicies(db: D1Database, emails: string[]): Promi
 	const unique = [...new Set(emails.map(normalizeEmail).filter(Boolean))];
 	const map = new Map<string, RecipientPolicy>();
 	if (!unique.length) return map;
-	const marks = unique.map(() => "?").join(", ");
-	const [recRes, pgpRes] = await db.batch([
-		db.prepare(`SELECT * FROM recipients WHERE email IN (${marks})`).bind(...unique),
-		db.prepare(`SELECT * FROM pgp_keys WHERE email IN (${marks})`).bind(...unique),
-	]);
 	const recByEmail = new Map<string, RecipientRow>();
-	for (const row of (recRes?.results ?? []) as RecipientRow[]) recByEmail.set(normalizeEmail(row.email), row);
 	const pgpByEmail = new Map<string, PgpKeyRow>();
-	for (const row of (pgpRes?.results ?? []) as PgpKeyRow[]) pgpByEmail.set(normalizeEmail(row.email), row);
+	const queries: D1PreparedStatement[] = [];
+	for (let i = 0; i < unique.length; i += 90) {
+		const chunk = unique.slice(i, i + 90);
+		const marks = chunk.map(() => "?").join(", ");
+		queries.push(
+			db.prepare(`SELECT * FROM recipients WHERE email IN (${marks})`).bind(...chunk),
+			db.prepare(`SELECT * FROM pgp_keys WHERE email IN (${marks})`).bind(...chunk),
+		);
+	}
+	const results = await db.batch(queries);
+	for (let i = 0; i < results.length; i += 2) {
+		for (const row of (results[i]?.results ?? []) as RecipientRow[]) recByEmail.set(normalizeEmail(row.email), row);
+		for (const row of (results[i + 1]?.results ?? []) as PgpKeyRow[]) pgpByEmail.set(normalizeEmail(row.email), row);
+	}
 	for (const email of unique) {
 		map.set(email, buildRecipientPolicy(recByEmail.get(email) ?? null, pgpByEmail.get(email) ?? null));
 	}

@@ -40,6 +40,12 @@ export function isOwnAddress(email: string, aliasDomains: string[]): boolean {
 
 /** A domain that cannot be an alias domain: the reverse-alias domain of another alias domain, or one whose own would be. */
 export function clashingDomain(domains: string[]): string | null {
-	const set = new Set(domains);
-	return domains.find((domain) => set.has(reverseDomainFor(domain)) || (aliasDomainOfReverse(domain) !== null && set.has(aliasDomainOfReverse(domain)!))) ?? null;
+	const set = new Set(domains.map((domain) => domain.toLowerCase()));
+	return (
+		domains.find((raw) => {
+			const domain = raw.toLowerCase();
+			const owner = aliasDomainOfReverse(domain);
+			return set.has(reverseDomainFor(domain)) || (owner !== null && set.has(owner));
+		}) ?? null
+	);
 }

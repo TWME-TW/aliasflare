@@ -199,7 +199,7 @@ export async function listDomainConfigs(db: D1Database, settings: Settings): Pro
 	if (!settings.aliasDomains.length) return [];
 	const [domainRows, aliasCounts] = await db.batch([
 		db.prepare("SELECT * FROM domains"),
-		db.prepare("SELECT lower(substr(address, instr(address, '@') + 1)) AS domain, COUNT(*) AS n FROM aliases WHERE deleted_at IS NULL GROUP BY domain"),
+		db.prepare("SELECT substr(address, instr(address, '@') + 1) AS domain, COUNT(*) AS n FROM aliases WHERE deleted_at IS NULL GROUP BY domain"),
 	]);
 	const byDomain = new Map<string, DomainRow>();
 	for (const row of (domainRows?.results ?? []) as DomainRow[]) byDomain.set(row.domain.toLowerCase(), row);
@@ -256,7 +256,7 @@ export async function findDomainById(db: D1Database, settings: Settings, id: str
 	if (!domain) return null;
 	const [rowRes, countRes] = await db.batch([
 		domainRowStatement(db, domain),
-		db.prepare("SELECT COUNT(*) AS n FROM aliases WHERE deleted_at IS NULL AND lower(substr(address, instr(address, '@') + 1)) = ?").bind(domain),
+		db.prepare("SELECT COUNT(*) AS n FROM aliases WHERE deleted_at IS NULL AND substr(address, instr(address, '@') + 1) = ?").bind(domain),
 	]);
 	const row = ((rowRes?.results?.[0] as DomainRow | undefined) ?? null);
 	const count = Number((countRes?.results?.[0] as { n?: number } | undefined)?.n ?? 0);
@@ -312,7 +312,7 @@ export async function updateDomainConfig(
 	}
 	stmts.push(
 		domainRowStatement(db, domain),
-		db.prepare("SELECT COUNT(*) AS n FROM aliases WHERE deleted_at IS NULL AND lower(substr(address, instr(address, '@') + 1)) = ?").bind(domain),
+		db.prepare("SELECT COUNT(*) AS n FROM aliases WHERE deleted_at IS NULL AND substr(address, instr(address, '@') + 1) = ?").bind(domain),
 	);
 	const results = await db.batch(stmts);
 	const row = (results[results.length - 2]?.results?.[0] as DomainRow | undefined) ?? null;
@@ -336,7 +336,7 @@ export async function setDomainFlag(
 			.bind(domain, ts, ts),
 		db.prepare(`UPDATE domains SET ${flag} = ?, updated_at = ? WHERE domain = ?`).bind(value ? 1 : 0, ts, domain),
 		domainRowStatement(db, domain),
-		db.prepare("SELECT COUNT(*) AS n FROM aliases WHERE deleted_at IS NULL AND lower(substr(address, instr(address, '@') + 1)) = ?").bind(domain),
+		db.prepare("SELECT COUNT(*) AS n FROM aliases WHERE deleted_at IS NULL AND substr(address, instr(address, '@') + 1) = ?").bind(domain),
 	]);
 	const row = (rowRes?.results?.[0] as DomainRow | undefined) ?? null;
 	const count = Number((countRes?.results?.[0] as { n?: number } | undefined)?.n ?? 0);
