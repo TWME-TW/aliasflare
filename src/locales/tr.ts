@@ -957,6 +957,7 @@ const dictionary: Dictionary = {
 	"ai.rulePlace": "Sıradaki konum",
 	"ai.restoreNote": "Bunlar yeniden e-posta iletir.",
 	"ai.blockNote": "Bunlardan takma adlarınızdan herhangi birine gelen e-postalar artık iletilmez. Onların engelini Engelleme listesi sayfasında kaldırabilirsiniz.",
+	"ai.blockContactsNote": "Bir kişiyi engellemek, o göndericinin e-postalarını yalnızca o takma ad için durdurur. Bir göndericiyi tüm takma adlarda engellemek için engelleme listesini kullanın.",
 	"ai.senderAddress": "Adres",
 	"ai.senderDomain": "Tüm alan adı",
 	"ai.overview": "Genel bakış",

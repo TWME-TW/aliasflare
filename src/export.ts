@@ -39,10 +39,10 @@ export function csvCell(value: string): string {
 export const csvValue = (cell: string): string => (GUARDED.test(cell) ? cell.slice(1) : cell);
 
 /**
- * A cell with text strangers wrote, such as a subject, for a file nobody reads back. It is one line, and a
- * formula after a semicolon is guarded too.
+ * A cell with text strangers wrote, such as a subject, for a file nobody reads back. It is one line
+ * without control characters, and a formula after a semicolon is guarded too.
  */
-export const csvText = (value: string): string => csvCell(value.replace(/\s+/g, " ").trim().replace(LATER_START, "$1'"));
+export const csvText = (value: string): string => csvCell(value.replace(/[\s\p{Cc}]+/gu, " ").trim().replace(LATER_START, "$1'"));
 
 export function aliasesCsv(aliases: ExportRow[], labels: Map<string, string[]>): string {
 	const lines = [EXPORT_COLUMNS.join(",")];

@@ -957,6 +957,7 @@ const dictionary: Dictionary = {
 	"ai.rulePlace": "Posisi dalam urutan",
 	"ai.restoreNote": "Alias tersebut meneruskan email lagi.",
 	"ai.blockNote": "Email dari mereka ke alias Anda mana pun tidak lagi diteruskan. Anda dapat membuka blokirnya di halaman Daftar blokir.",
+	"ai.blockContactsNote": "Memblokir kontak hanya menghentikan email pengirim itu ke satu alias tersebut. Untuk memblokir pengirim bagi semua alias, gunakan daftar blokir.",
 	"ai.senderAddress": "Alamat",
 	"ai.senderDomain": "Seluruh domain",
 	"ai.overview": "Ringkasan",

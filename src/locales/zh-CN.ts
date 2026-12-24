@@ -951,6 +951,7 @@ const dictionary: Dictionary = {
 	"ai.rulePlace": "在顺序中的位置",
 	"ai.restoreNote": "这些别名会重新开始转发。",
 	"ai.blockNote": "他们发到你任何别名的邮件都不再转发。你可以在屏蔽列表页面取消屏蔽。",
+	"ai.blockContactsNote": "屏蔽联系人只会拦下对方发到该别名的邮件；要对所有别名屏蔽某个发件人，请使用屏蔽列表。",
 	"ai.senderAddress": "地址",
 	"ai.senderDomain": "整个域名",
 	"ai.overview": "概览",

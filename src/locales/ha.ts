@@ -972,6 +972,7 @@ const dictionary: Dictionary = {
 	"ai.rulePlace": "Matsayi a jerin",
 	"ai.restoreNote": "Suna sake tura imel.",
 	"ai.blockNote": "Imel daga gare su zuwa kowane laƙabinka ba a ƙara tura shi ba. Za ka iya cire musu toshewa a shafin Jerin da aka toshe.",
+	"ai.blockContactsNote": "Toshe abokin hulɗa yana dakatar da saƙonnin wannan mai aikawa zuwa wannan laƙabi kaɗai. Don toshe mai aikawa ga duk laƙabi, yi amfani da jerin da aka toshe.",
 	"ai.senderAddress": "Adireshi",
 	"ai.senderDomain": "Dukkan domain",
 	"ai.overview": "Taƙaitaccen bayani",

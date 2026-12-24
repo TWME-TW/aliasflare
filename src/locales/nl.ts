@@ -957,6 +957,7 @@ const dictionary: Dictionary = {
 	"ai.rulePlace": "Positie in de volgorde",
 	"ai.restoreNote": "Ze sturen weer e-mail door.",
 	"ai.blockNote": "E-mail van hen naar een van je aliassen wordt niet meer doorgestuurd. Je kunt ze deblokkeren op de pagina Blokkeerlijst.",
+	"ai.blockContactsNote": "Een contact blokkeren stopt de mail van die afzender alleen naar dat ene alias. Gebruik de blokkeerlijst om een afzender voor alle aliassen te blokkeren.",
 	"ai.senderAddress": "Adres",
 	"ai.senderDomain": "Heel domein",
 	"ai.overview": "Overzicht",

@@ -957,6 +957,7 @@ const dictionary: Dictionary = {
 	"ai.rulePlace": "Kedudukan dalam susunan",
 	"ai.restoreNote": "Alias ini akan memajukan mel semula.",
 	"ai.blockNote": "Mel daripada mereka ke mana-mana alias anda tidak lagi dimajukan. Anda boleh menyahsekat mereka pada halaman Senarai sekatan.",
+	"ai.blockContactsNote": "Menyekat kenalan hanya menghentikan mel penghantar itu ke satu alias tersebut. Untuk menyekat penghantar bagi semua alias, gunakan senarai sekatan.",
 	"ai.senderAddress": "Alamat",
 	"ai.senderDomain": "Seluruh domain",
 	"ai.overview": "Ringkasan",

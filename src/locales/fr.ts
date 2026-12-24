@@ -972,6 +972,7 @@ const dictionary: Dictionary = {
 	"ai.rulePlace": "Position dans l'ordre",
 	"ai.restoreNote": "Ils transfèrent à nouveau les courriels.",
 	"ai.blockNote": "Les courriels qu'ils envoient à l'un de vos alias ne sont plus transférés. Vous pouvez les débloquer sur la page Liste de blocage.",
+	"ai.blockContactsNote": "Bloquer un contact arrête les e-mails de cet expéditeur vers cet alias uniquement. Pour bloquer un expéditeur pour tous les alias, utilisez la liste de blocage.",
 	"ai.senderAddress": "Adresse",
 	"ai.senderDomain": "Tout le domaine",
 	"ai.overview": "Aperçu",

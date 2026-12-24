@@ -106,6 +106,8 @@ describe("statistics for the assistant", () => {
 	it("say what is wrong with a period instead of guessing", async () => {
 		for (const args of [{ from: "yesterday" }, { to: "2026-02-30" }, { from: 5 }, { from: null }]) expect((await look("get_statistics", args)).error).toContain("days written like");
 		expect((await look("get_statistics", { from: day(1), to: day(2) })).error).toBe("from must not be after to.");
+		for (const args of [{ from: day(800), to: day(500) }, { to: day(500) }, { from: day(-2) }]) expect((await look("get_statistics", args)).error).toBe(`There are numbers only for the days from ${day(365)} to ${day(0)}.`);
+		expect(await look("get_statistics", { from: day(800), to: day(300) })).toMatchObject({ from: day(365), to: day(300) });
 		for (const days of [0, -1, 367, 1.5, "7"]) expect((await look("get_statistics", { days })).error).toContain("from 1 to 366");
 	});
 
@@ -167,7 +169,8 @@ describe("contacts for the assistant", () => {
 		const both = await proposal("block_contacts", { ids: ["c1", "c3", "c1"] });
 		expect(proposalFields(translator("en"), both)).toEqual([{ key: "c1", label: "Alias · shop@a.test", to: "bob@store.test" }, { key: "c3", label: "Alias · news@a.test", to: "eve@else.test" }]);
 		expect([needsPasskey(both), isFinal(both), await blocked()]).toEqual([false, false, ["c2"]]);
-		expect(proposalNote(translator("en"), both)).toContain("to that one alias");
+		// Not the help of the contacts page, which begins with everyone there is.
+		expect(proposalNote(translator("en"), both)).toMatch(/^Blocking a contact stops that sender's mail to that one alias\./);
 		const one = selectChanges(both, ["c1"])!;
 		expect(await approve(one)).toMatchObject({ ok: true, content: '{"blocked":[{"alias":"shop@a.test","email":"bob@store.test"}]}' });
 		expect(await blocked()).toEqual(["c1", "c2"]);

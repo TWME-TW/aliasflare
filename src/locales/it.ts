@@ -957,6 +957,7 @@ const dictionary: Dictionary = {
 	"ai.rulePlace": "Posizione nell'ordine",
 	"ai.restoreNote": "Tornano a inoltrare la posta.",
 	"ai.blockNote": "I messaggi che arrivano da loro a uno dei tuoi alias non vengono più inoltrati. Puoi sbloccarli nella pagina Lista di blocco.",
+	"ai.blockContactsNote": "Bloccare un contatto ferma la posta di quel mittente solo verso quell'alias. Per bloccare un mittente per tutti gli alias, usa la lista di blocco.",
 	"ai.senderAddress": "Indirizzo",
 	"ai.senderDomain": "Intero dominio",
 	"ai.overview": "Panoramica",

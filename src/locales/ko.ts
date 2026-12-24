@@ -972,6 +972,7 @@ const dictionary: Dictionary = {
 	"ai.rulePlace": "순서",
 	"ai.restoreNote": "이 별칭들은 다시 메일을 전달합니다.",
 	"ai.blockNote": "이 발신자들이 보낸 메일은 별칭 중 어느 곳으로도 더 이상 전달되지 않습니다. 차단 목록 페이지에서 차단을 해제할 수 있습니다.",
+	"ai.blockContactsNote": "연락처를 차단하면 그 발신자가 해당 별칭으로 보내는 메일만 중단됩니다. 모든 별칭에서 발신자를 차단하려면 차단 목록을 사용하세요.",
 	"ai.senderAddress": "주소",
 	"ai.senderDomain": "도메인 전체",
 	"ai.overview": "개요",

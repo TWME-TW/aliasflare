@@ -972,6 +972,7 @@ const dictionary: Dictionary = {
 	"ai.rulePlace": "Nafasi katika mpangilio",
 	"ai.restoreNote": "Lakabu hizo zinasambaza barua pepe tena.",
 	"ai.blockNote": "Barua pepe kutoka kwao kwenda kwa lakabu zako zozote hazisambazwi tena. Unaweza kuwaondoa kwenye orodha kwenye ukurasa wa Orodha ya waliozuiwa.",
+	"ai.blockContactsNote": "Kuzuia anwani husimamisha barua za mtumaji huyo kwa lakabu hiyo moja tu. Ili kumzuia mtumaji kwa lakabu zote, tumia orodha ya waliozuiwa.",
 	"ai.senderAddress": "Anwani",
 	"ai.senderDomain": "Kikoa kizima",
 	"ai.overview": "Muhtasari",

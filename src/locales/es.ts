@@ -972,6 +972,7 @@ const dictionary: Dictionary = {
 	"ai.rulePlace": "Posición en el orden",
 	"ai.restoreNote": "Vuelven a reenviar correos.",
 	"ai.blockNote": "Los correos que te envíen a cualquiera de tus alias ya no se reenvían. Puedes desbloquearlos en la página Lista de bloqueo.",
+	"ai.blockContactsNote": "Bloquear un contacto detiene el correo de ese remitente solo a ese alias. Para bloquear a un remitente en todos los alias, usa la lista de bloqueo.",
 	"ai.senderAddress": "Dirección",
 	"ai.senderDomain": "Dominio completo",
 	"ai.overview": "Resumen",

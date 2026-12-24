@@ -529,7 +529,7 @@ export const isFinal = (proposal: Proposal) => proposal.tool === "delete_mail" |
 export const needsPasskey = (proposal: Proposal) => isFinal(proposal) || (proposal.tool === "set_alias_note" && !!proposal.decides) || (isRuleProposal(proposal) && ruleNeedsPasskey(proposal)) || (proposal.tool === "change_settings" && proposal.changes.some((change) => SETTING_SPECS[change.key].sensitive));
 
 /** What approving means beyond the values on the card, if they do not say it. */
-const NOTES: { [tool in ChangeTool]?: MessageKey } = { delete_aliases: "bulk.confirmDelete", restore_aliases: "ai.restoreNote", block_senders: "ai.blockNote", block_contacts: "contacts.help", forget_aliases: "bulk.confirmForget", read_mail: "ai.mail.readNote", trash_mail: "ai.mail.trashNote", delete_mail: "ai.mail.deleteNote" };
+const NOTES: { [tool in ChangeTool]?: MessageKey } = { delete_aliases: "bulk.confirmDelete", restore_aliases: "ai.restoreNote", block_senders: "ai.blockNote", block_contacts: "ai.blockContactsNote", forget_aliases: "bulk.confirmForget", read_mail: "ai.mail.readNote", trash_mail: "ai.mail.trashNote", delete_mail: "ai.mail.deleteNote" };
 export const proposalNote = (t: Translate, proposal: Proposal): string | undefined => {
 	const key = NOTES[proposal.tool];
 	return key && t(key);

@@ -951,6 +951,7 @@ const dictionary: Dictionary = {
 	"ai.rulePlace": "順番の位置",
 	"ai.restoreNote": "これらのエイリアスは、再びメールを転送します。",
 	"ai.blockNote": "これらの差出人からエイリアス宛てに届いたメールは、転送されなくなります。ブロックリストのページでブロックを解除できます。",
+	"ai.blockContactsNote": "連絡先をブロックすると、その相手からそのエイリアスに届くメールだけが止まります。すべてのエイリアスで送信者をブロックするには、ブロックリストを使ってください。",
 	"ai.senderAddress": "アドレス",
 	"ai.senderDomain": "ドメイン全体",
 	"ai.overview": "概要",

@@ -97,6 +97,8 @@ export async function statistics(db: D1Database, args: Json, zone: unknown): Pro
 	}
 	const timeZone = knownTimeZone(zone);
 	const kept = keptDays(timeZone);
+	// The nearest day there is would answer a question about another year with numbers nobody asked for.
+	if ((asked.from ?? kept.first) > kept.last || (asked.to ?? kept.last) < kept.first) return { error: `There are numbers only for the days from ${isoDate(kept.first)} to ${isoDate(kept.last)}.` };
 	const period = asked.from === null && asked.to === null ? lastDays(count as number, kept) : daysBetween(asked.from, asked.to, kept);
 	const { days, totals, busiest } = await mailStats(db, period, timeZone, alias);
 	const counts = ({ forwarded, skipped, failed, replied, sent, trackers }: MailCounts) => ({ forwarded, skipped, failed, replied, sent, trackers_removed: trackers });

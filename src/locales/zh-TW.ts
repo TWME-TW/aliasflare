@@ -951,6 +951,7 @@ const dictionary: Dictionary = {
 	"ai.rulePlace": "在順序中的位置",
 	"ai.restoreNote": "這些別名會重新開始轉寄。",
 	"ai.blockNote": "他們寄到你任何別名的信件都不再轉寄。你可以在封鎖名單頁面解除封鎖。",
+	"ai.blockContactsNote": "封鎖聯絡人，只會擋下對方寄到那個別名的信；要對所有別名封鎖某個寄件者，請用封鎖名單。",
 	"ai.senderAddress": "地址",
 	"ai.senderDomain": "整個網域",
 	"ai.overview": "總覽",

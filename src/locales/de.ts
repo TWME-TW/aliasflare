@@ -957,6 +957,7 @@ const dictionary: Dictionary = {
 	"ai.rulePlace": "Position in der Reihenfolge",
 	"ai.restoreNote": "Sie leiten wieder Mails weiter.",
 	"ai.blockNote": "Mails von ihnen an einen deiner Aliasse werden nicht mehr weitergeleitet. Auf der Seite Sperrliste kannst du sie wieder entsperren.",
+	"ai.blockContactsNote": "Einen Kontakt zu blockieren stoppt die E-Mails dieses Absenders nur an diesen einen Alias. Um einen Absender für alle Aliasse zu blockieren, nutze die Sperrliste.",
 	"ai.senderAddress": "Adresse",
 	"ai.senderDomain": "Ganze Domain",
 	"ai.overview": "Übersicht",

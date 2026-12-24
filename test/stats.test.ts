@@ -367,6 +367,8 @@ describe("the activity list", () => {
 			["\uff1d1+1", "'\uff1d1+1"],
 			["\n=1+1", "'=1+1"],
 			["Hi\r\n=1+1", "Hi =1+1"],
+			["\u0000=1+1", "'=1+1"],
+			["Hi;\u0001=1+1", "Hi; '=1+1"],
 			["Order 5; ready = yes", "Order 5; ready = yes"],
 		];
 		for (const [index, [subject]] of subjects.entries()) await addForward("shop@a.test", "sent", 9000 - index, { subject });

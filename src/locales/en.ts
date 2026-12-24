@@ -1007,6 +1007,7 @@ export const en = {
 	"ai.rulePlace": "Position in the order",
 	"ai.restoreNote": "They forward mail again.",
 	"ai.blockNote": "Mail from them to any of your aliases is no longer forwarded. You can unblock them on the Blocklist page.",
+	"ai.blockContactsNote": "Blocking a contact stops that sender's mail to that one alias. To block a sender for all aliases, use the blocklist.",
 	"ai.senderAddress": "Address",
 	"ai.senderDomain": "Whole domain",
 	"ai.overview": "Overview",

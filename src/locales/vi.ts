@@ -957,6 +957,7 @@ const dictionary: Dictionary = {
 	"ai.rulePlace": "Vị trí trong thứ tự",
 	"ai.restoreNote": "Chúng sẽ chuyển tiếp thư trở lại.",
 	"ai.blockNote": "Thư từ họ gửi đến bất kỳ bí danh nào của bạn sẽ không còn được chuyển tiếp. Bạn có thể bỏ chặn họ ở trang Danh sách chặn.",
+	"ai.blockContactsNote": "Chặn một liên hệ chỉ dừng thư của người gửi đó đến đúng bí danh ấy. Để chặn một người gửi cho mọi bí danh, hãy dùng danh sách chặn.",
 	"ai.senderAddress": "Địa chỉ",
 	"ai.senderDomain": "Toàn bộ tên miền",
 	"ai.overview": "Tổng quan",
