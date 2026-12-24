@@ -1015,6 +1015,20 @@ const dictionary: Dictionary = {
 	"ai.foundNone": "কোনো মডেল পাওয়া যায়নি। মডেলের নাম টাইপ করুন।",
 	"ai.found": "{count}টি মডেল পাওয়া গেছে। তালিকা থেকে একটি বেছে নিন বা নাম টাইপ করুন।",
 	"ai.find": "মডেল খুঁজুন",
+	"nav.stats": "পরিসংখ্যান",
+	"stats.period": "সময়কাল",
+	"stats.lastDays": "গত {count} দিন",
+	"stats.perDay": "প্রতিদিনের মেল",
+	"stats.day": "দিন",
+	"stats.table": "সংখ্যাগুলো টেবিল আকারে দেখান",
+	"stats.trackers": "সরানো ট্র্যাকার",
+	"stats.busiest": "সবচেয়ে ব্যস্ত অ্যালিয়াস",
+	"stats.none": "এই সময়কালে কোনো মেল নেই।",
+	"stats.timeZone": "প্রতিটি দিন {zone} টাইম জোনের মধ্যরাতে শুরু হয়।",
+	"kind.send": "পাঠানো",
+	"activity.allKinds": "সব ধরন",
+	"activity.allStatuses": "সব অবস্থা",
+	"activity.exportLimit": "সবচেয়ে নতুন {count}টি এন্ট্রি",
 };
 
 export default dictionary;

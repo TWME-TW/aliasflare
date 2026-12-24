@@ -1030,6 +1030,20 @@ const dictionary: Dictionary = {
 	"ai.foundNone": "모델을 찾을 수 없습니다. 모델 이름을 입력하세요.",
 	"ai.found": "모델 {count}개를 찾았습니다. 목록에서 선택하거나 이름을 입력하세요.",
 	"ai.find": "모델 찾기",
+	"nav.stats": "통계",
+	"stats.period": "기간",
+	"stats.lastDays": "최근 {count}일",
+	"stats.perDay": "일별 메일",
+	"stats.day": "날짜",
+	"stats.table": "숫자를 표로 보기",
+	"stats.trackers": "제거된 추적기",
+	"stats.busiest": "메일이 가장 많은 별칭",
+	"stats.none": "이 기간에는 메일이 없습니다.",
+	"stats.timeZone": "하루는 {zone} 시간대의 자정에 시작됩니다.",
+	"kind.send": "발송",
+	"activity.allKinds": "모든 유형",
+	"activity.allStatuses": "모든 상태",
+	"activity.exportLimit": "최근 {count}개 항목",
 };
 
 export default dictionary;

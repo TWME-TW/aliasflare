@@ -1030,6 +1030,20 @@ const dictionary: Dictionary = {
 	"ai.foundNone": "Hakuna miundo iliyopatikana. Andika jina la modeli.",
 	"ai.found": "Miundo {count} imepatikana. Chagua moja kutoka orodhani au andika jina.",
 	"ai.find": "Tafuta miundo",
+	"nav.stats": "Takwimu",
+	"stats.period": "Kipindi",
+	"stats.lastDays": "Siku {count} zilizopita",
+	"stats.perDay": "Barua pepe kwa siku",
+	"stats.day": "Siku",
+	"stats.table": "Onyesha nambari kwenye jedwali",
+	"stats.trackers": "Vifuatiliaji vilivyoondolewa",
+	"stats.busiest": "Lakabu zenye shughuli nyingi zaidi",
+	"stats.none": "Hakuna barua pepe katika kipindi hiki.",
+	"stats.timeZone": "Kila siku huanza saa sita usiku kwa saa za eneo {zone}.",
+	"kind.send": "Tuma nje",
+	"activity.allKinds": "Aina zote",
+	"activity.allStatuses": "Hali zote",
+	"activity.exportLimit": "rekodi {count} za hivi karibuni zaidi",
 };
 
 export default dictionary;

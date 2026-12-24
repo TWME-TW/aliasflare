@@ -1033,6 +1033,20 @@ export const en = {
 	"notice.aiNoTools": "{model} answered but did not use a tool, so it may not work well here. Try another model.",
 	"notice.aiForgotten": "The assistant no longer remembers that.",
 	"notice.badAi": "Enter a model and, if you use another service, its public https base URL.",
+	"nav.stats": "Statistics",
+	"stats.period": "Period",
+	"stats.lastDays": "Last {count} days",
+	"stats.perDay": "Mail per day",
+	"stats.day": "Day",
+	"stats.table": "Show the numbers as a table",
+	"stats.trackers": "Trackers removed",
+	"stats.busiest": "Busiest aliases",
+	"stats.none": "No mail in this period.",
+	"stats.timeZone": "Each day begins at midnight in the time zone {zone}.",
+	"kind.send": "Send",
+	"activity.allKinds": "All types",
+	"activity.allStatuses": "All statuses",
+	"activity.exportLimit": "the newest {count} entries",
 };
 
 export type MessageKey = keyof typeof en;

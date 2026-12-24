@@ -1015,6 +1015,20 @@ const dictionary: Dictionary = {
 	"ai.foundNone": "Model bulunamadı. Modelin adını yazın.",
 	"ai.found": "{count} model bulundu. Listeden birini seçin ya da bir ad yazın.",
 	"ai.find": "Modelleri bul",
+	"nav.stats": "İstatistikler",
+	"stats.period": "Dönem",
+	"stats.lastDays": "Son {count} gün",
+	"stats.perDay": "Günlük e-postalar",
+	"stats.day": "Gün",
+	"stats.table": "Sayıları tabloda göster",
+	"stats.trackers": "Kaldırılan izleyiciler",
+	"stats.busiest": "En yoğun takma adlar",
+	"stats.none": "Bu dönemde e-posta yok.",
+	"stats.timeZone": "Her gün {zone} saat diliminde gece yarısı başlar.",
+	"kind.send": "Gönderme",
+	"activity.allKinds": "Tüm türler",
+	"activity.allStatuses": "Tüm durumlar",
+	"activity.exportLimit": "en yeni {count} kayıt",
 };
 
 export default dictionary;

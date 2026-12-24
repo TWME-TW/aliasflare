@@ -1015,6 +1015,20 @@ const dictionary: Dictionary = {
 	"ai.foundNone": "ไม่พบโมเดล พิมพ์ชื่อโมเดล",
 	"ai.found": "พบ {count} โมเดล เลือกจากรายการหรือพิมพ์ชื่อได้",
 	"ai.find": "ค้นหาโมเดล",
+	"nav.stats": "สถิติ",
+	"stats.period": "ช่วงเวลา",
+	"stats.lastDays": "{count} วันที่ผ่านมา",
+	"stats.perDay": "อีเมลต่อวัน",
+	"stats.day": "วันที่",
+	"stats.table": "แสดงตัวเลขเป็นตาราง",
+	"stats.trackers": "ตัวติดตามที่ลบ",
+	"stats.busiest": "นามแฝงที่มีอีเมลมากที่สุด",
+	"stats.none": "ไม่มีอีเมลในช่วงเวลานี้",
+	"stats.timeZone": "แต่ละวันเริ่มตอนเที่ยงคืนตามเขตเวลา {zone}",
+	"kind.send": "ส่ง",
+	"activity.allKinds": "ทุกประเภท",
+	"activity.allStatuses": "ทุกสถานะ",
+	"activity.exportLimit": "{count} รายการล่าสุด",
 };
 
 export default dictionary;

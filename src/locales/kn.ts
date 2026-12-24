@@ -1024,6 +1024,20 @@ const dictionary: Dictionary = {
 	"ai.foundNone": "ಯಾವ ಮಾದರಿಯೂ ಸಿಕ್ಕಿಲ್ಲ. ಮಾದರಿಯ ಹೆಸರನ್ನು ಟೈಪ್ ಮಾಡಿ.",
 	"ai.found": "{count} ಮಾದರಿಗಳು ಸಿಕ್ಕಿವೆ. ಪಟ್ಟಿಯಿಂದ ಒಂದನ್ನು ಆರಿಸಿ ಅಥವಾ ಹೆಸರನ್ನು ಟೈಪ್ ಮಾಡಿ.",
 	"ai.find": "ಮಾದರಿಗಳನ್ನು ಹುಡುಕಿ",
+	"nav.stats": "ಅಂಕಿಅಂಶಗಳು",
+	"stats.period": "ಅವಧಿ",
+	"stats.lastDays": "ಕಳೆದ {count} ದಿನಗಳು",
+	"stats.perDay": "ದಿನವಾರು ಮೇಲ್",
+	"stats.day": "ದಿನ",
+	"stats.table": "ಸಂಖ್ಯೆಗಳನ್ನು ಕೋಷ್ಟಕದಲ್ಲಿ ತೋರಿಸಿ",
+	"stats.trackers": "ತೆಗೆದ ಟ್ರ್ಯಾಕರ್‌ಗಳು",
+	"stats.busiest": "ಹೆಚ್ಚು ಮೇಲ್ ಬರುವ ಅಲಿಯಾಸ್‌ಗಳು",
+	"stats.none": "ಈ ಅವಧಿಯಲ್ಲಿ ಯಾವುದೇ ಮೇಲ್ ಇಲ್ಲ.",
+	"stats.timeZone": "ಪ್ರತಿ ದಿನವು {zone} ಸಮಯ ವಲಯದ ಮಧ್ಯರಾತ್ರಿಯಲ್ಲಿ ಪ್ರಾರಂಭವಾಗುತ್ತದೆ.",
+	"kind.send": "ಕಳುಹಿಸುವಿಕೆ",
+	"activity.allKinds": "ಎಲ್ಲಾ ಪ್ರಕಾರಗಳು",
+	"activity.allStatuses": "ಎಲ್ಲಾ ಸ್ಥಿತಿಗಳು",
+	"activity.exportLimit": "ಇತ್ತೀಚಿನ {count} ನಮೂದುಗಳು",
 };
 
 export default dictionary;

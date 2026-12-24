@@ -1030,6 +1030,20 @@ const dictionary: Dictionary = {
 	"ai.foundNone": "لم يُعثر على نماذج. اكتب اسم النموذج.",
 	"ai.found": "تم العثور على {count} نموذجاً. اختر واحداً من القائمة أو اكتب اسماً.",
 	"ai.find": "البحث عن النماذج",
+	"nav.stats": "الإحصاءات",
+	"stats.period": "الفترة",
+	"stats.lastDays": "الأيام الـ{count} الأخيرة",
+	"stats.perDay": "الرسائل يوميًا",
+	"stats.day": "اليوم",
+	"stats.table": "عرض الأرقام في جدول",
+	"stats.trackers": "المتتبعات المُزالة",
+	"stats.busiest": "الأسماء المستعارة الأكثر نشاطًا",
+	"stats.none": "لا توجد رسائل في هذه الفترة.",
+	"stats.timeZone": "يبدأ كل يوم عند منتصف الليل حسب المنطقة الزمنية {zone}.",
+	"kind.send": "إرسال",
+	"activity.allKinds": "كل الأنواع",
+	"activity.allStatuses": "كل الحالات",
+	"activity.exportLimit": "أحدث {count} سجل",
 };
 
 export default dictionary;

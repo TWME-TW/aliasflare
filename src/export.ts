@@ -15,7 +15,8 @@ export const splitLabels = (cell: string): string[] => (cell.match(/(?:\\[\\;]|[
 
 type ExportRow = Pick<AliasRow, "address" | "note" | "name" | "forward_mode" | "pinned" | "destination" | "attached_recipients_only" | "created_at" | "last_used_at" | "deleted_at"> & { recipients?: string | null };
 
-const date = (seconds: number | null | undefined) => (seconds ? new Date(seconds * 1000).toISOString().slice(0, 19).replace("T", " ") : "");
+/** A time in UTC as 2026-12-24 09:30:00, which spreadsheets read as a date. */
+export const csvDate = (seconds: number | null | undefined) => (seconds ? new Date(seconds * 1000).toISOString().slice(0, 19).replace("T", " ") : "");
 
 /**
  * One CSV cell. A cell a spreadsheet would read as a formula (=, +, -, @, tab, return) gets a
@@ -41,9 +42,9 @@ export function aliasesCsv(aliases: ExportRow[], labels: Map<string, string[]>):
 				alias.recipients || (alias.destination ?? ""),
 				alias.attached_recipients_only ? "true" : "false",
 				joinLabels(labels.get(alias.address) ?? []),
-				date(alias.created_at),
-				date(alias.last_used_at),
-				date(alias.deleted_at),
+				csvDate(alias.created_at),
+				csvDate(alias.last_used_at),
+				csvDate(alias.deleted_at),
 			]
 				.map(csvCell)
 				.join(","),

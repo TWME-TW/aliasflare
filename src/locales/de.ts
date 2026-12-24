@@ -1015,6 +1015,20 @@ const dictionary: Dictionary = {
 	"ai.foundNone": "Keine Modelle gefunden. Gib den Namen des Modells ein.",
 	"ai.found": "{count} Modelle gefunden. Wähle eines aus der Liste oder gib einen Namen ein.",
 	"ai.find": "Modelle suchen",
+	"nav.stats": "Statistik",
+	"stats.period": "Zeitraum",
+	"stats.lastDays": "Letzte {count} Tage",
+	"stats.perDay": "Mails pro Tag",
+	"stats.day": "Tag",
+	"stats.table": "Zahlen als Tabelle anzeigen",
+	"stats.trackers": "Entfernte Tracker",
+	"stats.busiest": "Aliasse mit den meisten Mails",
+	"stats.none": "Keine Mails in diesem Zeitraum.",
+	"stats.timeZone": "Jeder Tag beginnt um Mitternacht in der Zeitzone {zone}.",
+	"kind.send": "Versand",
+	"activity.allKinds": "Alle Arten",
+	"activity.allStatuses": "Alle Status",
+	"activity.exportLimit": "die neuesten {count} Einträge",
 };
 
 export default dictionary;

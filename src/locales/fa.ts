@@ -1030,6 +1030,20 @@ const dictionary: Dictionary = {
 	"ai.foundNone": "هیچ مدلی پیدا نشد. نام مدل را تایپ کنید.",
 	"ai.found": "{count} مدل پیدا شد. یکی را از فهرست انتخاب کنید یا نام را تایپ کنید.",
 	"ai.find": "یافتن مدل‌ها",
+	"nav.stats": "آمار",
+	"stats.period": "بازه زمانی",
+	"stats.lastDays": "{count} روز گذشته",
+	"stats.perDay": "ایمیل‌های هر روز",
+	"stats.day": "روز",
+	"stats.table": "نمایش اعداد در جدول",
+	"stats.trackers": "ردیاب‌های حذف‌شده",
+	"stats.busiest": "پرکارترین نام‌های مستعار",
+	"stats.none": "در این بازه ایمیلی نیست.",
+	"stats.timeZone": "هر روز از نیمه‌شب در منطقه زمانی {zone} آغاز می‌شود.",
+	"kind.send": "فرستادن",
+	"activity.allKinds": "همه انواع",
+	"activity.allStatuses": "همه وضعیت‌ها",
+	"activity.exportLimit": "جدیدترین {count} مورد",
 };
 
 export default dictionary;

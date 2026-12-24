@@ -1015,6 +1015,20 @@ const dictionary: Dictionary = {
 	"ai.foundNone": "మోడళ్లేవీ దొరకలేదు. మోడల్ పేరు టైప్ చేయండి.",
 	"ai.found": "{count} మోడళ్లు దొరికాయి. జాబితా నుండి ఒకదాన్ని ఎంచుకోండి లేదా పేరు టైప్ చేయండి.",
 	"ai.find": "మోడళ్లను కనుగొనండి",
+	"nav.stats": "గణాంకాలు",
+	"stats.period": "వ్యవధి",
+	"stats.lastDays": "గత {count} రోజులు",
+	"stats.perDay": "రోజువారీ మెయిల్",
+	"stats.day": "రోజు",
+	"stats.table": "సంఖ్యలను పట్టికలో చూపించు",
+	"stats.trackers": "తీసివేసిన ట్రాకర్‌లు",
+	"stats.busiest": "ఎక్కువ మెయిల్ వచ్చే మారుపేర్లు",
+	"stats.none": "ఈ వ్యవధిలో మెయిల్ ఏదీ లేదు.",
+	"stats.timeZone": "ప్రతి రోజు {zone} టైమ్ జోన్‌లో అర్ధరాత్రి మొదలవుతుంది.",
+	"kind.send": "పంపడం",
+	"activity.allKinds": "అన్ని రకాలు",
+	"activity.allStatuses": "అన్ని స్థితులు",
+	"activity.exportLimit": "తాజా {count} ఎంట్రీలు",
 };
 
 export default dictionary;

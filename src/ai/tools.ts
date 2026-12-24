@@ -246,7 +246,7 @@ export async function runLookup(db: D1Database, settings: Settings, name: string
 	else if (name === "list_activity") {
 		const limit = Number.isInteger(args.limit) ? Math.min(ACTIVITY_LIMIT, Math.max(1, args.limit as number)) : 20;
 		const search = typeof args.search === "string" ? args.search.trim() : "";
-		const { results } = await activityPageStmt(db, limit, 0, search).all<{ kind: string; status: string; alias: string | null; detail: string | null; at: number }>();
+		const { results } = await activityPageStmt(db, limit, 0, { query: search }).all<{ kind: string; status: string; alias: string | null; detail: string | null; at: number }>();
 		data = { activity: results.map((item) => ({ ...item, detail: item.detail ? plainLine(item.detail).slice(0, 300) : null, at: new Date(item.at * 1000).toISOString() })) };
 	} else if (name === "list_deleted_aliases") {
 		const page = Number.isInteger(args.page) ? Math.min(10_000, Math.max(1, args.page as number)) : 1;

@@ -23,7 +23,7 @@ function pageOf(link: string): string | null {
 	const url = new URL(link, DEMO_ORIGIN);
 	if (url.origin !== DEMO_ORIGIN || LEFT_OUT.test(url.pathname)) return null;
 	if (url.pathname === "/mailbox/compose") return url.pathname;
-	const kept = url.pathname === "/mailbox" ? "folder" : url.pathname === "/" ? "label" : "";
+	const kept = { "/mailbox": "folder", "/": "label", "/stats": "days" }[url.pathname];
 	for (const name of url.searchParams.keys()) if (name !== kept) return null;
 	return url.pathname + url.search;
 }

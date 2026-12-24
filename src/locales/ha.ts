@@ -1030,6 +1030,20 @@ const dictionary: Dictionary = {
 	"ai.foundNone": "Ba a sami ƙira ba. Rubuta sunan ƙirar.",
 	"ai.found": "An sami ƙira {count}. Zaɓi ɗaya daga jerin ko rubuta suna.",
 	"ai.find": "Nemo ƙira",
+	"nav.stats": "Ƙididdiga",
+	"stats.period": "Lokaci",
+	"stats.lastDays": "Kwanaki {count} na ƙarshe",
+	"stats.perDay": "Imel a kowace rana",
+	"stats.day": "Rana",
+	"stats.table": "Nuna lambobin a tebur",
+	"stats.trackers": "Masu bin diddigi da aka cire",
+	"stats.busiest": "Laƙabin da suka fi aiki",
+	"stats.none": "Babu imel a wannan lokacin.",
+	"stats.timeZone": "Kowace rana tana farawa da tsakar dare a yankin lokaci na {zone}.",
+	"kind.send": "Aika",
+	"activity.allKinds": "Duk nau'o'i",
+	"activity.allStatuses": "Duk matsayi",
+	"activity.exportLimit": "bayanai {count} mafi sababbi",
 };
 
 export default dictionary;

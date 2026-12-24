@@ -1024,6 +1024,20 @@ const dictionary: Dictionary = {
 	"ai.foundNone": "മോഡലുകളൊന്നും കണ്ടെത്തിയില്ല. മോഡലിന്റെ പേര് ടൈപ്പ് ചെയ്യുക.",
 	"ai.found": "{count} മോഡലുകൾ കണ്ടെത്തി. പട്ടികയിൽ നിന്ന് ഒന്ന് തിരഞ്ഞെടുക്കുക അല്ലെങ്കിൽ പേര് ടൈപ്പ് ചെയ്യുക.",
 	"ai.find": "മോഡലുകൾ കണ്ടെത്തുക",
+	"nav.stats": "സ്ഥിതിവിവരക്കണക്കുകൾ",
+	"stats.period": "കാലയളവ്",
+	"stats.lastDays": "കഴിഞ്ഞ {count} ദിവസം",
+	"stats.perDay": "ദിവസേനയുള്ള മെയിൽ",
+	"stats.day": "ദിവസം",
+	"stats.table": "സംഖ്യകൾ പട്ടികയായി കാണിക്കുക",
+	"stats.trackers": "നീക്കിയ ട്രാക്കറുകൾ",
+	"stats.busiest": "ഏറ്റവും കൂടുതൽ മെയിലുള്ള അപരനാമങ്ങൾ",
+	"stats.none": "ഈ കാലയളവിൽ മെയിലൊന്നുമില്ല.",
+	"stats.timeZone": "ഓരോ ദിവസവും {zone} സമയമേഖലയിലെ അർദ്ധരാത്രിയിൽ തുടങ്ങുന്നു.",
+	"kind.send": "അയയ്ക്കൽ",
+	"activity.allKinds": "എല്ലാ തരങ്ങളും",
+	"activity.allStatuses": "എല്ലാ നിലകളും",
+	"activity.exportLimit": "ഏറ്റവും പുതിയ {count} എൻട്രികൾ",
 };
 
 export default dictionary;

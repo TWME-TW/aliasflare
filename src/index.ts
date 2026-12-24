@@ -18,7 +18,7 @@ import {
 	takeChallengeCookie,
 	type AppEnv,
 } from "./auth";
-import { activityPageStmt, activityTotalStmt } from "./activity";
+import { ACTIVITY_KINDS, ACTIVITY_STATUSES, activityExportLimit, activityPageStmt, activityTotalStmt, exportActivity, type ActivityFilter, type ActivityItem } from "./activity";
 import { chatState, decide, deleteChat, forkChat, listChats, MAX_CHAT_SEARCH_LENGTH, MAX_MESSAGE_LENGTH, runTurn, searchChats, stopChat, stopRequested, type TurnEvent } from "./ai/agent";
 import { readMail } from "./ai/mail";
 import { contents, encryptionDependsOnOrder, freesOthers, releasesKept, weakensEncryption } from "./ai/rules";
@@ -39,7 +39,7 @@ import { ConfigError, DOMAIN_PATTERN, envOverrides, isWorkersPlan, loadConfig, m
 import { customValues, fillTemplate, isOutboundProvider, normalizeOutboundOptions, parseHeaderLines, SES_REGION, type OutboundOptions } from "./outbound";
 import { aliasDomainOfReverse, clashingDomain, contactReverseAddress, isOwnAddress } from "./domains";
 import { verifyWebhookSignature } from "./crypto";
-import { deleteAliasStatement, restoreAliasStatement, ensureAlias, ensureContact, getAlias, isForwardMode, newId, now, recordEvent, setForwardMode, type AliasRow, type BlocklistRow, type ContactRow } from "./db";
+import { deleteAliasStatement, restoreAliasStatement, ensureAlias, ensureContact, eventStatement, getAlias, isForwardMode, newId, now, recordEvent, setForwardMode, type AliasRow, type BlocklistRow, type ContactRow } from "./db";
 import { domainRowStatement, getDomainRow, type DomainRow } from "./domain-settings";
 import { parseBareEmail, parseInlineSend, cleanAttachment, cleanDisplayName, cleanSubjectLine, domainOf, extractEmail, hostnameOf, isPublicHost, likePattern, MAX_NOTE_LENGTH, normalizeEmail, pageParam } from "./format";
 import { dmarcVerifiedSender, GAVE_UP, handleDirectInbound, handleInbound, resendMailboxMessage, type InboundEvent } from "./forward";
@@ -134,9 +134,10 @@ import {
 	activityListPage,
 	DEFAULT_ACTIVITY_PAGE_SIZE,
 	DEFAULT_ALIAS_PAGE_SIZE,
-	type ActivityItem,
 	type Notice,
 } from "./ui";
+import { aliasTotals, DEFAULT_STATS_DAYS, mailStats, STATS_DAYS, timeZoneOf } from "./stats";
+import { statsPage } from "./stats-ui";
 import { rawMessage, readLimited, readTextLimited } from "./streams";
 import { clientKey } from "./ratelimit";
 import { cleanUp } from "./cleanup";
@@ -1081,10 +1082,16 @@ app.post("/mailbox/compose", async (c) => {
 			await sendOutbound(c.env, config, { from: fromHeader, to: toAddr, subject, text });
 		}
 	} catch (error) {
-		console.error("Mailbox compose failed:", error instanceof Error ? error.message : error);
+		const why = error instanceof Error ? error.message : String(error);
+		console.error("Mailbox compose failed:", why);
+		await recordEvent(c.env.DB, { kind: "send", aliasAddress: alias.address, status: "failed", detail: `Not sent to ${toAddr}: ${why}` }).catch(() => undefined);
 		return redirectWithNotice(c, "/mailbox/compose", "notice.mbSendFailed");
 	}
-	// The message is out: a copy that cannot be kept must not read as a failure, or it is sent twice.
+	// The message is out: a record or a copy that cannot be kept must not read as a failure, or it is sent twice.
+	await c.env.DB.batch([
+		eventStatement(c.env.DB, { kind: "send", aliasAddress: alias.address, status: "sent", detail: `Sent to ${toAddr} from the dashboard` }),
+		c.env.DB.prepare("UPDATE aliases SET last_used_at = ? WHERE address = ?").bind(now(), alias.address),
+	]).catch((error) => console.error("Sent, but recording it failed:", error instanceof Error ? error.message : error));
 	if (settings.mailboxEnabled && settings.storeSentCopy) {
 		try {
 			const rawMime = buildMime({ from: fromHeader, to: toAddr, subject, text }, newMessageId(fromHeader));
@@ -1209,17 +1216,34 @@ app.post("/mailbox/:id/delete", async (c) => {
 	return redirectWithNotice(c, "/mailbox?folder=Trash", "notice.mbDeleted");
 });
 
+/** What the address asks the activity list to show. A kind or status there is not is no filter. */
+function activityFilter(c: C): ActivityFilter {
+	const oneOf = <T extends string>(name: string, values: readonly T[]) => values.find((value) => value === c.req.query(name)) ?? "";
+	return {
+		query: (c.req.query("q") ?? "").trim().slice(0, 100),
+		kind: oneOf("kind", ACTIVITY_KINDS),
+		status: oneOf("status", ACTIVITY_STATUSES),
+		alias: normalizeEmail((c.req.query("alias") ?? "").slice(0, 320)),
+	};
+}
+
 app.get("/activity", async (c) => {
 	const db = c.env.DB;
-	const query = (c.req.query("q") ?? "").trim().slice(0, 100);
+	const filter = activityFilter(c);
 	const page = pageParam(c.req.query("page"), 1);
 	const requestedSize = Number(c.req.query("per"));
 	const perPage = (ALIAS_PAGE_SIZES as readonly number[]).includes(requestedSize) ? requestedSize : DEFAULT_ACTIVITY_PAGE_SIZE;
-	const [itemsRes, totalRes] = await db.batch([activityPageStmt(db, perPage, (page - 1) * perPage, query), activityTotalStmt(db, query)]);
+	const [itemsRes, totalRes] = await db.batch([activityPageStmt(db, perPage, (page - 1) * perPage, filter), activityTotalStmt(db, filter)]);
 	const items = (itemsRes?.results ?? []) as ActivityItem[];
 	const total = Number((totalRes?.results?.[0] as { total?: number } | undefined)?.total ?? 0);
 	const lastPage = Math.max(1, Math.ceil(total / perPage));
-	return c.html(activityListPage(c.get("t"), { items, page, lastPage, query, perPage, total }));
+	return c.html(activityListPage(c.get("t"), { items, page, lastPage, filter, perPage, total, exportLimit: activityExportLimit(c.get("config").workersPlan) }));
+});
+
+app.get("/stats", async (c) => {
+	const days = STATS_DAYS.find((count) => String(count) === c.req.query("days")) ?? DEFAULT_STATS_DAYS;
+	const timeZone = timeZoneOf(c.req.raw);
+	return c.html(statsPage(c.get("t"), { stats: await mailStats(c.env.DB, days, timeZone), days, timeZone }));
 });
 
 const ALIAS_FILTERS = ["all", "active", "disabled", "pinned", "deleted"] as const;
@@ -2186,15 +2210,18 @@ const IMPORT_SOURCES = {
 	csv: { label: "CSV", server: "", fetch: null },
 } as const;
 
-// Every alias as CSV, for a backup or to move elsewhere; the import below reads it back.
-app.get("/export/aliases.csv", async (c) => {
-	const day = new Date().toISOString().slice(0, 10);
-	return c.body(await exportAliases(c.env.DB), 200, {
+const csvFile = (c: C, name: string, csv: string) =>
+	c.body(csv, 200, {
 		"Content-Type": "text/csv; charset=utf-8",
-		"Content-Disposition": `attachment; filename="aliasflare-aliases-${day}.csv"`,
+		"Content-Disposition": `attachment; filename="aliasflare-${name}-${new Date().toISOString().slice(0, 10)}.csv"`,
 		"Cache-Control": "no-store",
 	});
-});
+
+// Every alias as CSV, for a backup or to move elsewhere; the import below reads it back.
+app.get("/export/aliases.csv", async (c) => csvFile(c, "aliases", await exportAliases(c.env.DB)));
+
+// The activity list as it is filtered on its page, up to a number of entries.
+app.get("/export/activity.csv", async (c) => csvFile(c, "activity", await exportActivity(c.env.DB, activityFilter(c), activityExportLimit(c.get("config").workersPlan))));
 
 app.get("/import", async (c) => {
 	const settings = await pageSettings(c);
@@ -2892,17 +2919,18 @@ app.get("/aliases/:address", async (c) => {
 	const db = c.env.DB;
 	const address = normalizeEmail(c.req.param("address"));
 	// Everything on the page at once: the alias, its contacts and labels, and all labels.
-	const [alias, { results: contacts }, labels, chosen, { defaultDestination }, wkd] = await Promise.all([
+	const [alias, { results: contacts }, labels, chosen, { defaultDestination }, wkd, totals] = await Promise.all([
 		db.prepare(`SELECT aliases.*, ${RECIPIENTS_OF_ALIAS} AS recipients FROM aliases WHERE address = ?`).bind(address).first<AliasRow & { recipients: string | null }>(),
 		db.prepare("SELECT * FROM contacts WHERE alias_address = ? ORDER BY COALESCE(last_forward_at, created_at) DESC LIMIT 1000").bind(address).all<ContactRow>(),
 		listLabels(db),
 		labelsOf(db, [address]),
 		pageSettings(c),
 		wkdKeyOf(db, address),
+		aliasTotals(db, address),
 	]);
-	if (!alias) return c.notFound();
+	if (!alias || !totals) return c.notFound();
 	const aliasLabels = (chosen.get(address) ?? []).map((label) => label.id);
-	return c.html(aliasPage(c.get("t"), { alias, contacts, defaultDestination, labels, aliasLabels, wkd, notice: noticeFrom(c) }));
+	return c.html(aliasPage(c.get("t"), { alias, totals, contacts, defaultDestination, labels, aliasLabels, wkd, notice: noticeFrom(c) }));
 });
 
 const WKD_NOTICES: Record<PgpError["reason"] | WkdError["reason"], MessageKey> = {

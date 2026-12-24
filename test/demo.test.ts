@@ -18,7 +18,7 @@ describe("the demo site", () => {
 
 	it("has every page of the menu, and every link in it leads to a file that is there", () => {
 		const files = new Set(readdirSync(join(out, "en")));
-		for (const page of ["index", "login", "mailbox", "activity", "rules", "labels", "blocklist", "settings", "settings-ai", "connection", "api-keys", "encryption", "passkeys", "import"]) expect(files, page).toContain(`${page}.html`);
+		for (const page of ["index", "login", "mailbox", "activity", "stats", "stats-days-7", "stats-days-90", "rules", "labels", "blocklist", "settings", "settings-ai", "connection", "api-keys", "encryption", "passkeys", "import"]) expect(files, page).toContain(`${page}.html`);
 		for (const file of files) {
 			if (!file.endsWith(".html")) continue;
 			for (const [, link] of read(`en/${file}`).matchAll(/ (?:href|src|data-demo-go)="([^"]*)"/g)) {

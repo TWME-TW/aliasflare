@@ -1030,6 +1030,20 @@ const dictionary: Dictionary = {
 	"ai.foundNone": "ආදර්ශ හමු නොවීය. ආදර්ශයේ නම ටයිප් කරන්න.",
 	"ai.found": "ආදර්ශ {count} ක් හමු විය. ලැයිස්තුවෙන් එකක් තෝරන්න හෝ නමක් ටයිප් කරන්න.",
 	"ai.find": "ආදර්ශ සොයන්න",
+	"nav.stats": "සංඛ්‍යාලේඛන",
+	"stats.period": "කාල සීමාව",
+	"stats.lastDays": "පසුගිය දින {count}",
+	"stats.perDay": "දිනකට තැපෑල",
+	"stats.day": "දිනය",
+	"stats.table": "සංඛ්‍යා වගුවක පෙන්වන්න",
+	"stats.trackers": "ඉවත් කළ ට්‍රැකර්",
+	"stats.busiest": "වැඩිම තැපෑල ලැබෙන අන්වර්ථ",
+	"stats.none": "මෙම කාල සීමාව තුළ තැපෑලක් නැත.",
+	"stats.timeZone": "සෑම දිනක්ම {zone} වේලා කලාපයේ මධ්‍යම රාත්‍රියේ ආරම්භ වේ.",
+	"kind.send": "යැවීම",
+	"activity.allKinds": "සියලු වර්ග",
+	"activity.allStatuses": "සියලු තත්ත්ව",
+	"activity.exportLimit": "නවතම සටහන් {count}",
 };
 
 export default dictionary;

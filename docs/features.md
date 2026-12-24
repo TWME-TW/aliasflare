@@ -49,6 +49,7 @@ With ideas from addy.io, Firefox Relay, DuckDuckGo Email Protection and SimpleLo
 
 - **Passkey sign-in**, with no password, and an optional recovery code (off by default).
 - **AI assistant** (off by default): a chat panel that looks up your aliases, mail, activity, rules, blocklist and settings and proposes changes, shown as old value → new value. Nothing changes, and no message is opened, until you approve it. Uses Cloudflare AI Gateway, or any service with an OpenAI- or Anthropic-format API. See [AI assistant](assistant.md).
+- **Statistics and activity.** How many messages were forwarded, skipped or failed on each of the last 7, 30 or 90 days, replies and sent mail, trackers removed and the busiest aliases; each alias page has its own totals. The activity list can be narrowed by type, status and alias, and downloaded as CSV.
 - **Cloudflare set up from the dashboard.** With an API token, one button sets up every alias domain: catch-all, reverse-alias domain, routing rule and Email Sending.
 - **35 languages**, right to left where needed, in light and dark mode, on phones and desktops.
 - **Installs as an app** from the browser (Chrome, Edge, Safari's Add to Home Screen or Dock), with its own window and icon.

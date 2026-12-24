@@ -1015,6 +1015,20 @@ const dictionary: Dictionary = {
 	"ai.foundNone": "कोई मॉडल नहीं मिला। मॉडल का नाम लिखें।",
 	"ai.found": "{count} मॉडल मिले। सूची से एक चुनें या नाम लिखें।",
 	"ai.find": "मॉडल खोजें",
+	"nav.stats": "आँकड़े",
+	"stats.period": "अवधि",
+	"stats.lastDays": "पिछले {count} दिन",
+	"stats.perDay": "प्रतिदिन मेल",
+	"stats.day": "दिन",
+	"stats.table": "संख्याएँ तालिका में दिखाएँ",
+	"stats.trackers": "हटाए गए ट्रैकर",
+	"stats.busiest": "सबसे व्यस्त उपनाम",
+	"stats.none": "इस अवधि में कोई मेल नहीं है।",
+	"stats.timeZone": "हर दिन {zone} टाइम ज़ोन में आधी रात से शुरू होता है।",
+	"kind.send": "भेजें",
+	"activity.allKinds": "सभी प्रकार",
+	"activity.allStatuses": "सभी स्थितियाँ",
+	"activity.exportLimit": "सबसे नई {count} प्रविष्टियाँ",
 };
 
 export default dictionary;

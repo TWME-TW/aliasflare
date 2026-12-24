@@ -1015,6 +1015,20 @@ const dictionary: Dictionary = {
 	"ai.foundNone": "Модели не найдены. Введите название модели.",
 	"ai.found": "Найдено моделей: {count}. Выберите одну из списка или введите название.",
 	"ai.find": "Найти модели",
+	"nav.stats": "Статистика",
+	"stats.period": "Период",
+	"stats.lastDays": "Последние {count} дней",
+	"stats.perDay": "Письма по дням",
+	"stats.day": "День",
+	"stats.table": "Показать числа в таблице",
+	"stats.trackers": "Удалено трекеров",
+	"stats.busiest": "Самые активные алиасы",
+	"stats.none": "За этот период писем нет.",
+	"stats.timeZone": "Каждый день начинается в полночь по часовому поясу {zone}.",
+	"kind.send": "Отправка",
+	"activity.allKinds": "Все типы",
+	"activity.allStatuses": "Все статусы",
+	"activity.exportLimit": "последние записи: {count}",
 };
 
 export default dictionary;

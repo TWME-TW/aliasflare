@@ -1009,6 +1009,20 @@ const dictionary: Dictionary = {
 	"ai.foundNone": "找不到模型。請輸入模型名稱。",
 	"ai.found": "找到 {count} 個模型。請從清單中選取，或輸入名稱。",
 	"ai.find": "尋找模型",
+	"nav.stats": "統計",
+	"stats.period": "期間",
+	"stats.lastDays": "最近 {count} 天",
+	"stats.perDay": "每日郵件",
+	"stats.day": "日期",
+	"stats.table": "以表格顯示數字",
+	"stats.trackers": "已移除的追蹤器",
+	"stats.busiest": "郵件最多的別名",
+	"stats.none": "這段期間沒有郵件。",
+	"stats.timeZone": "每天從 {zone} 時區的午夜開始。",
+	"kind.send": "寄信",
+	"activity.allKinds": "所有類型",
+	"activity.allStatuses": "所有狀態",
+	"activity.exportLimit": "最新的 {count} 筆",
 };
 
 export default dictionary;

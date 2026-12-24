@@ -1015,6 +1015,20 @@ const dictionary: Dictionary = {
 	"ai.foundNone": "Không tìm thấy mô hình nào. Hãy nhập tên mô hình.",
 	"ai.found": "Đã tìm thấy {count} mô hình. Chọn một mô hình trong danh sách hoặc nhập tên.",
 	"ai.find": "Tìm mô hình",
+	"nav.stats": "Thống kê",
+	"stats.period": "Khoảng thời gian",
+	"stats.lastDays": "{count} ngày qua",
+	"stats.perDay": "Thư mỗi ngày",
+	"stats.day": "Ngày",
+	"stats.table": "Hiển thị số liệu dạng bảng",
+	"stats.trackers": "Trình theo dõi đã xóa",
+	"stats.busiest": "Bí danh có nhiều thư nhất",
+	"stats.none": "Không có thư nào trong khoảng thời gian này.",
+	"stats.timeZone": "Mỗi ngày bắt đầu lúc nửa đêm theo múi giờ {zone}.",
+	"kind.send": "Gửi",
+	"activity.allKinds": "Tất cả các loại",
+	"activity.allStatuses": "Tất cả trạng thái",
+	"activity.exportLimit": "{count} mục mới nhất",
 };
 
 export default dictionary;

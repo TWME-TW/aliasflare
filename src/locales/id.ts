@@ -1015,6 +1015,20 @@ const dictionary: Dictionary = {
 	"ai.foundNone": "Tidak ada model ditemukan. Ketik nama model.",
 	"ai.found": "{count} model ditemukan. Pilih satu dari daftar atau ketik nama.",
 	"ai.find": "Cari model",
+	"nav.stats": "Statistik",
+	"stats.period": "Periode",
+	"stats.lastDays": "{count} hari terakhir",
+	"stats.perDay": "Email per hari",
+	"stats.day": "Hari",
+	"stats.table": "Tampilkan angka dalam tabel",
+	"stats.trackers": "Pelacak yang dihapus",
+	"stats.busiest": "Alias tersibuk",
+	"stats.none": "Tidak ada email dalam periode ini.",
+	"stats.timeZone": "Setiap hari dimulai pada tengah malam di zona waktu {zone}.",
+	"kind.send": "Pengiriman",
+	"activity.allKinds": "Semua jenis",
+	"activity.allStatuses": "Semua status",
+	"activity.exportLimit": "{count} entri terbaru",
 };
 
 export default dictionary;

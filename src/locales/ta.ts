@@ -1024,6 +1024,20 @@ const dictionary: Dictionary = {
 	"ai.foundNone": "மாதிரிகள் எதுவும் கிடைக்கவில்லை. மாதிரியின் பெயரை உள்ளிடவும்.",
 	"ai.found": "{count} மாதிரிகள் கிடைத்தன. பட்டியலிலிருந்து ஒன்றைத் தேர்ந்தெடுக்கவும் அல்லது பெயரை உள்ளிடவும்.",
 	"ai.find": "மாதிரிகளைக் கண்டறி",
+	"nav.stats": "புள்ளிவிவரங்கள்",
+	"stats.period": "காலம்",
+	"stats.lastDays": "கடந்த {count} நாட்கள்",
+	"stats.perDay": "நாள்வாரி மின்னஞ்சல்கள்",
+	"stats.day": "நாள்",
+	"stats.table": "எண்களை அட்டவணையில் காட்டு",
+	"stats.trackers": "நீக்கப்பட்ட டிராக்கர்கள்",
+	"stats.busiest": "அதிக மின்னஞ்சல் பெறும் மாற்றுப்பெயர்கள்",
+	"stats.none": "இந்தக் காலத்தில் மின்னஞ்சல் எதுவும் இல்லை.",
+	"stats.timeZone": "ஒவ்வொரு நாளும் {zone} நேர மண்டலத்தின் நள்ளிரவில் தொடங்குகிறது.",
+	"kind.send": "அனுப்பு",
+	"activity.allKinds": "அனைத்து வகைகள்",
+	"activity.allStatuses": "அனைத்து நிலைகள்",
+	"activity.exportLimit": "சமீபத்திய {count} பதிவுகள்",
 };
 
 export default dictionary;

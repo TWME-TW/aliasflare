@@ -1009,6 +1009,20 @@ const dictionary: Dictionary = {
 	"ai.foundNone": "モデルが見つかりません。モデル名を入力してください。",
 	"ai.found": "{count} 件のモデルが見つかりました。一覧から選ぶか、名前を入力してください。",
 	"ai.find": "モデルを検索",
+	"nav.stats": "統計",
+	"stats.period": "期間",
+	"stats.lastDays": "過去 {count} 日間",
+	"stats.perDay": "日ごとのメール",
+	"stats.day": "日付",
+	"stats.table": "数値を表で表示",
+	"stats.trackers": "削除したトラッカー",
+	"stats.busiest": "メールの多いエイリアス",
+	"stats.none": "この期間のメールはありません。",
+	"stats.timeZone": "1 日はタイムゾーン {zone} の午前 0 時に始まります。",
+	"kind.send": "送信",
+	"activity.allKinds": "すべての種類",
+	"activity.allStatuses": "すべての状態",
+	"activity.exportLimit": "新しいものから {count} 件",
 };
 
 export default dictionary;

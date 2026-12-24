@@ -1015,6 +1015,20 @@ const dictionary: Dictionary = {
 	"ai.foundNone": "Geen modellen gevonden. Typ de naam van het model.",
 	"ai.found": "{count} modellen gevonden. Kies er een uit de lijst of typ een naam.",
 	"ai.find": "Modellen zoeken",
+	"nav.stats": "Statistieken",
+	"stats.period": "Periode",
+	"stats.lastDays": "Afgelopen {count} dagen",
+	"stats.perDay": "E-mail per dag",
+	"stats.day": "Dag",
+	"stats.table": "De cijfers als tabel tonen",
+	"stats.trackers": "Verwijderde trackers",
+	"stats.busiest": "Drukste aliassen",
+	"stats.none": "Geen e-mail in deze periode.",
+	"stats.timeZone": "Elke dag begint om middernacht in de tijdzone {zone}.",
+	"kind.send": "Verzenden",
+	"activity.allKinds": "Alle soorten",
+	"activity.allStatuses": "Alle statussen",
+	"activity.exportLimit": "de nieuwste {count} vermeldingen",
 };
 
 export default dictionary;

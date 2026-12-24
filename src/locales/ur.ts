@@ -1030,6 +1030,20 @@ const dictionary: Dictionary = {
 	"ai.foundNone": "کوئی ماڈل نہیں ملا۔ ماڈل کا نام لکھیں۔",
 	"ai.found": "{count} ماڈلز ملے۔ فہرست سے ایک منتخب کریں یا نام لکھیں۔",
 	"ai.find": "ماڈلز تلاش کریں",
+	"nav.stats": "اعداد و شمار",
+	"stats.period": "مدت",
+	"stats.lastDays": "گزشتہ {count} دن",
+	"stats.perDay": "روزانہ میل",
+	"stats.day": "دن",
+	"stats.table": "اعداد جدول میں دکھائیں",
+	"stats.trackers": "ہٹائے گئے ٹریکر",
+	"stats.busiest": "سب سے مصروف عرف",
+	"stats.none": "اس مدت میں کوئی میل نہیں ہے۔",
+	"stats.timeZone": "ہر دن {zone} ٹائم زون میں آدھی رات کو شروع ہوتا ہے۔",
+	"kind.send": "ارسال",
+	"activity.allKinds": "تمام اقسام",
+	"activity.allStatuses": "تمام حالتیں",
+	"activity.exportLimit": "تازہ ترین {count} اندراجات",
 };
 
 export default dictionary;
