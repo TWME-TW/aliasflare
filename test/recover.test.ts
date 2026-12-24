@@ -3,6 +3,7 @@ import { createApiKey } from "../src/apikeys";
 import { APP_SCRIPT } from "../src/client";
 import worker, { app } from "../src/index";
 import { LOCAL_MAILBOX_ADDRESS } from "../src/mailbox";
+import { forwardToStatements } from "../src/recipients";
 import { createRule, type RuleInput } from "../src/rules";
 import { loadSettings, saveSettings, type Settings } from "../src/settings";
 import { testDb } from "./helpers/d1";
@@ -180,6 +181,22 @@ describe("mail in the inbox, forwarded from there", () => {
 		expect(await resend(second.id)).toBe("Message resent.");
 		expect((await stored()).map(({ folder, subject }) => `${folder}: ${subject}`).sort()).toEqual(["INBOX: Hello", "INBOX: Second", "Skipped: Second"]);
 		expect(sent).toEqual([]);
+	});
+
+	it("is not called sent because it is kept there too, when the other address did not get it", async () => {
+		await addAlias("shop@a.test");
+		await db.batch(forwardToStatements(db, ["shop@a.test"], "me@home.test", ["me@home.test", LOCAL_MAILBOX_ADDRESS], 1));
+		await deliver("shop@a.test");
+		expect(sent).toHaveLength(1);
+		const { id, folder } = await only();
+		expect(folder).toBe("INBOX");
+		sendFails = "mailbox full";
+		expect(await resend(id)).toBe("Could not resend this message: mailbox full");
+		expect(await only()).toMatchObject({ id, flags: "[]" });
+		sendFails = null;
+		expect(await resend(id)).toBe("Message resent.");
+		expect(sent).toHaveLength(2);
+		expect(await only()).toMatchObject({ id, flags: JSON.stringify(["$Forwarded"]) });
 	});
 });
 

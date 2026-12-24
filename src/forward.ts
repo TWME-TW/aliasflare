@@ -999,7 +999,8 @@ async function forwardMessage(env: Env, config: AppConfig, input: ForwardInput):
 			return { status: 200, result: "stored in mailbox" };
 		}
 		const externalTargets = targetList.filter((addr) => addr !== LOCAL_MAILBOX_ADDRESS);
-		const alsoStoreLocal = targetList.includes(LOCAL_MAILBOX_ADDRESS);
+		// Sent on from the inbox it is there already, which does not make up for an address that did not get it.
+		const alsoStoreLocal = targetList.includes(LOCAL_MAILBOX_ADDRESS) && resend?.folder !== "INBOX";
 		const policyMap = await recipientPolicies(db, externalTargets);
 		const policies = externalTargets.map((addr) => ({ email: addr, policy: policyMap.get(normalizeEmail(addr))! }));
 		const activeTargets = policies.filter((item) => item.policy.active);
