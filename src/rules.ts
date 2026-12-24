@@ -417,6 +417,31 @@ export async function unusableRules(db: D1Database): Promise<Rule[]> {
 	return results.map(parse).filter(hasUnusableRegex);
 }
 
+/** What a rule does to keep mail from going out, or from going out readable. */
+const PROTECTS: readonly ActionType[] = ["encryption", "block", "quarantine", "store"];
+
+/** Whether another note on an alias changes if a rule that protects its mail, and looks at the note, matches. */
+function noteDecides(rules: Rule[], before: string | null, after: string | null): boolean {
+	const [old, next] = [before, after].map((aliasDescription) => normalizeMessage({ sender: "", subject: "", alias: "", aliasDescription, recipient: "" })) as [NormalizedMessage, NormalizedMessage];
+	return rules.some(
+		(rule) =>
+			!!rule.active &&
+			!hasUnusableRegex(rule) &&
+			rule.actions.some((action) => PROTECTS.includes(action.type)) &&
+			rule.conditions.some((condition) => condition.type === "alias_description" && meets(condition, old) !== meets(condition, next)),
+	);
+}
+
+/** The first of these aliases for which this note, or the one worked out from the note it has, would decide so, or null. */
+export async function decidingNote(db: D1Database, addresses: string[], note: string | null | ((address: string, current: string | null) => string | null)): Promise<string | null> {
+	const [rules, { results }] = await Promise.all([
+		listRules(db),
+		db.prepare("SELECT address, note FROM aliases WHERE deleted_at IS NULL AND address IN (SELECT value FROM json_each(?))").bind(JSON.stringify(addresses)).all<{ address: string; note: string | null }>(),
+	]);
+	const after = (alias: { address: string; note: string | null }) => (typeof note === "function" ? note(alias.address, alias.note) : note)?.trim().slice(0, MAX_NOTE_LENGTH) || null;
+	return results.find((alias) => noteDecides(rules, alias.note, after(alias)))?.address ?? null;
+}
+
 function ruleMatchesNormalized(rule: Rule, message: NormalizedMessage): boolean {
 	if (!rule.conditions.length || hasUnusableRegex(rule)) return false;
 	return rule.operator === "OR" ? rule.conditions.some((c) => meets(c, message)) : rule.conditions.every((c) => meets(c, message));

@@ -8,6 +8,7 @@ import type { AppConfig } from "../config";
 import { ownHosts } from "../config";
 import { eventStatement, newId, now } from "../db";
 import { LOCALE_NAMES, type Locale, type MessageKey, type Translate } from "../i18n";
+import { decidingNote } from "../rules";
 import { loadSettings, type Settings } from "../settings";
 import { isMemoryTool, listMemories, memoryPrompt, type Memory } from "./memory";
 import { AiError, AiRefusal, complete, DEFAULT_AI_TIMEOUT, estimateTokens, setupFingerprint, type ChatMessage, type Completion, type LivePart, type ToolCall, type ToolOutput, type TurnStats } from "./provider";
@@ -612,7 +613,9 @@ export async function decide(context: AiContext, t: Translate, id: string, answe
 	const proposed = JSON.parse(row.input) as Proposal;
 	const proposal = selectChanges(proposed, answer.keys);
 	if (!proposal) return { gone: true };
-	if (needsPasskey(proposal) && !(await verified())) return { reauth: true };
+	// The rules may have changed since the card was made, so what a note decides is looked up again.
+	const asks = needsPasskey(proposal) || (proposal.tool === "set_alias_note" && (await decidingNote(db, [proposal.address], proposal.after)) !== null);
+	if (asks && !(await verified())) return { reauth: true };
 	const input = JSON.stringify(proposal);
 	if (!(await take("running", input, null))) return { gone: true };
 	// Re-read settings after claiming the row so concurrent edits cannot slip past the stale check.

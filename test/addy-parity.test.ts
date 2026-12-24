@@ -137,9 +137,9 @@ describe("exporting aliases", () => {
 		expect(response.headers.get("Cache-Control")).toBe("no-store");
 		const csv = await response.text();
 		expect(csv.split("\r\n")).toEqual([
-			"email,description,from_name,active,forward_mode,pinned,recipients,labels,created_at,last_used_at,deleted_at",
-			'shop@a.test,"Shop, ""big""",Me,true,no_promotions,true,x@home.test,Money;Shopping,2023-11-14 22:13:20,,',
-			"old@a.test,,,false,none,false,,,2023-11-14 22:14:10,,2023-11-14 22:15:00",
+			"email,description,from_name,active,forward_mode,pinned,recipients,attached_recipients_only,labels,created_at,last_used_at,deleted_at",
+			'shop@a.test,"Shop, ""big""",Me,true,no_promotions,true,x@home.test,false,Money;Shopping,2023-11-14 22:13:20,,',
+			"old@a.test,,,false,none,false,,false,,2023-11-14 22:14:10,,2023-11-14 22:15:00",
 			"",
 		]);
 	});

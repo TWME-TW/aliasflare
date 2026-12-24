@@ -1,7 +1,7 @@
 import PostalMime from "postal-mime";
 import { base64ToBytes } from "./crypto";
 import { isReverseDomainOf } from "./domains";
-import { cleanAttachment, cleanSubjectLine, domainOf, extractEmail, parseBareEmail, parseMessageIds, replaceAddresses, sanitizeDisplayName, type Replacement } from "./format";
+import { addressSpellings, cleanAttachment, cleanSubjectLine, domainOf, extractEmail, parseBareEmail, parseMessageIds, replaceAddresses, sanitizeDisplayName, type Replacement } from "./format";
 import { buildMime } from "./mime";
 import { siteOf } from "./unsubscribe";
 
@@ -74,7 +74,7 @@ export function namesOwner(attachment: { content: ArrayBuffer | Uint8Array | str
 	const bytes = typeof attachment.content === "string" ? new TextEncoder().encode(attachment.content) : new Uint8Array(attachment.content);
 	if (bytes.byteLength > MAX_KEY_BYTES) return false;
 	const keys = publicKeys(bytesToBinary(bytes)).map((key) => key.toLowerCase());
-	return owners.some((owner) => keys.some((key) => key.includes(owner.toLowerCase())));
+	return owners.flatMap(addressSpellings).some((owner) => keys.some((key) => key.includes(owner.toLowerCase())));
 }
 
 /** Bytes as a string of one character per byte, so any charset survives the round trip unchanged. */

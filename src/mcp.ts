@@ -19,6 +19,7 @@ import { recordApiLockout } from "./compat/api";
 import { FORWARD_MODES, setForwardMode, type ForwardMode } from "./db";
 import { normalizeEmail } from "./format";
 import { clientKey } from "./ratelimit";
+import { decidingNote } from "./rules";
 import { loadSettings, type Settings } from "./settings";
 import { readTextLimited } from "./streams";
 
@@ -293,6 +294,10 @@ mcp.post("/", async (c) => {
 				const input = (args.arguments ?? {}) as Json;
 				let outcome: ToolResult;
 				try {
+					// A rule can go by the note: what an app's key alone may not do, a key for this may not either.
+					if (name === "set_alias_note" && !settings.appSensitive && typeof input.address === "string" && typeof input.note === "string" && (await decidingNote(c.env.DB, [normalizeEmail(input.address)], input.note)) !== null) {
+						throw new ClientError(403, "A rule that protects this alias's mail goes by its note, so the owner has to change it in the aliasflare dashboard.");
+					}
 					outcome = await callAliasTool(c.env.DB, settings, name, input);
 				} catch (error) {
 					if (!(error instanceof ClientError)) throw error;

@@ -94,13 +94,17 @@ describe("1. mail passed on unchanged goes to every recipient of the alias", () 
 		expect((await lastForward())?.error).toMatch(/not sent to secret@home\.test: .*encrypt/);
 	});
 
-	it("keeps going when a later address is refused, and is tried again when the first is", async () => {
+	it("keeps going when one address is refused, whichever it is, and is tried again when all are", async () => {
 		await setAliasRecipients(db, ["shop@a.test"], ["one@home.test", "two@home.test", "three@home.test"], "me@home.test");
 		expect(await deliver(mail(), { refuse: ["two@home.test"] })).toEqual({});
 		expect(forwarded).toEqual(["one@home.test", "three@home.test"]);
 		expect((await lastForward())?.error).toContain("not sent to two@home.test");
 		forwarded = [];
-		expect((await deliver(mail(), { refuse: ["one@home.test"] })).thrown).toContain("Forwarding failed");
+		expect(await deliver(mail(), { refuse: ["one@home.test"] })).toEqual({});
+		expect(forwarded).toEqual(["two@home.test", "three@home.test"]);
+		expect(await lastForward()).toMatchObject({ status: "sent", recipient_email: "two@home.test", error: expect.stringContaining("not sent to one@home.test") });
+		forwarded = [];
+		expect((await deliver(mail(), { refuse: ["one@home.test", "two@home.test", "three@home.test"] })).thrown).toContain("Forwarding failed");
 		expect(forwarded).toEqual([]);
 	});
 
