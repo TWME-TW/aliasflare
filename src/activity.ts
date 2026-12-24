@@ -2,6 +2,9 @@
 import { csvDate, csvText } from "./export";
 import { likePattern } from "./format";
 
+/** Forwards and other events are kept for a year (see cleanup.ts). */
+export const ACTIVITY_RETENTION_SECONDS = 365 * 86400;
+
 /** What the list can be narrowed to, in menu order. */
 export const ACTIVITY_KINDS = ["forward", "reply", "send", "unsubscribe", "action", "ai", "security"] as const;
 export const ACTIVITY_STATUSES = ["sent", "skipped", "failed", "rejected", "done", "processing"] as const;
@@ -13,6 +16,11 @@ export type ActivityFilter = {
 	status?: (typeof ACTIVITY_STATUSES)[number] | "";
 	/** One alias's address, in full. */
 	alias?: string;
+	/** The first and the last day, as 2026-12-24, and when the one begins and the other is over. */
+	from?: string;
+	to?: string;
+	since?: number;
+	before?: number;
 };
 
 export type ActivityItem = { kind: string; status: string; alias: string | null; detail: string | null; at: number };
@@ -24,6 +32,7 @@ const FORWARDS = {
 			ELSE subject END AS detail,
 		updated_at AS at FROM forwards`,
 	from: "forwards",
+	time: "updated_at",
 	fields: ["'forward'", "status", "alias_address", "COALESCE(subject, '')", "COALESCE(error, '')"],
 };
 // Mail sent from a mail app has a kind and a status of its own, which count toward its hourly limit
@@ -32,15 +41,16 @@ const EVENTS = {
 	select: `SELECT CASE kind WHEN 'smtp_send' THEN 'send' ELSE kind END AS kind, CASE status WHEN 'ok' THEN 'sent' ELSE status END AS status,
 		alias_address AS alias, detail, created_at AS at FROM events`,
 	from: "events",
+	time: "created_at",
 	fields: ["kind", "status", "COALESCE(alias_address, '')", "COALESCE(detail, '')"],
 };
 
 type Half = { select: string; from: string; where: string; params: unknown[] };
 
 /** The tables a filter reads, each with its conditions. Every forward is of one kind, which no event is. */
-function halves({ query = "", kind = "", status = "", alias = "" }: ActivityFilter): Half[] {
+function halves({ query = "", kind = "", status = "", alias = "", since, before }: ActivityFilter): Half[] {
 	const tables = kind === "forward" ? [FORWARDS] : kind ? [EVENTS] : [FORWARDS, EVENTS];
-	return tables.map(({ select, from, fields }) => {
+	return tables.map(({ select, from, time, fields }) => {
 		const conditions: string[] = [];
 		const params: unknown[] = [];
 		const add = (sql: string, ...values: unknown[]) => {
@@ -52,6 +62,9 @@ function halves({ query = "", kind = "", status = "", alias = "" }: ActivityFilt
 		if (from === "events" && status === "sent") add("status IN ('sent', 'ok')");
 		else if (status) add("status = ?", status);
 		if (alias) add("alias_address = ?", alias);
+		// By the time the list shows, which for a forward is that of its last change.
+		if (since !== undefined) add(`${time} >= ?`, since);
+		if (before !== undefined) add(`${time} < ?`, before);
 		if (query) add(`(${fields.map((field) => `${field} LIKE ? ESCAPE '!'`).join(" OR ")})`, ...fields.map(() => likePattern(query)));
 		return { select, from, where: conditions.length ? ` WHERE ${conditions.join(" AND ")}` : "", params };
 	});

@@ -2,8 +2,8 @@
 import { html } from "hono/html";
 import type { HtmlEscapedString } from "hono/utils/html";
 import type { Translate } from "./i18n";
-import { DEFAULT_STATS_DAYS, STATS_DAYS, type DayCounts, type MailCounts, type MailStats } from "./stats";
-import { activitySubnav, formatNumber, page, tiles } from "./ui";
+import { DEFAULT_STATS_DAYS, isoDate, STATS_DAYS, type DayCounts, type MailCounts, type MailStats, type Period } from "./stats";
+import { activitySubnav, activityUrl, dateRange, formatNumber, page, tiles } from "./ui";
 
 type Html = HtmlEscapedString | Promise<HtmlEscapedString>;
 
@@ -23,7 +23,7 @@ export function axisStep(max: number): number {
 	return size * [1, 2, 5, 10].find((step) => step * size >= least)!;
 }
 
-/** One day's column. Each part is drawn from its top down to below the chart, over the part above it, so only the top one shows its round corners. */
+/** One day's or week's column. Each part is drawn from its top down to below the chart, over the part above it, so only the top one shows its round corners. */
 function column(day: DayCounts, top: number): Html | string {
 	const parts = ENDS.filter((end) => day[end] > 0).map((end) => ({ end, share: Math.max(day[end] / top, VISIBLE) }));
 	if (!parts.length) return "";
@@ -41,13 +41,14 @@ function column(day: DayCounts, top: number): Html | string {
 	})}</svg>`;
 }
 
+/** A chart with a column for each day or week. A week is named after its first day; the table has both. */
 function chart(t: Translate, days: DayCounts[], names: Record<keyof MailCounts, string>, title: string): Html {
 	const most = Math.max(...days.map(received));
 	const step = axisStep(most);
 	const lines = Math.ceil(most / step);
 	const number = new Intl.NumberFormat(t.locale, most >= 10_000 ? { notation: "compact" } : {});
 	const short = new Intl.DateTimeFormat(t.locale, { month: "numeric", day: "numeric", timeZone: "UTC" });
-	// Every date has a label while there is room for that; then every fifth or fifteenth, counted back from today.
+	// Every date has a label while there is room for that; then every fifth or fifteenth, counted back from the last.
 	const every = days.length <= 14 ? 1 : days.length <= 60 ? 5 : 15;
 	return html`<ul class="legend">${ENDS.map((end) => html`<li><span class="key s-${end}"></span>${names[end]}</li>`)}</ul>
 <div class="chart" data-chart="stats-days">
@@ -61,7 +62,8 @@ ${days.map((day, index) => html`<svg class="day" x="${percent(index / days.lengt
 </div>`;
 }
 
-export function statsPage(t: Translate, input: { stats: MailStats; days: number; timeZone: string }): Html {
+/** `days` is set for one of the periods the page offers, and missing for one the owner chose. */
+export function statsPage(t: Translate, input: { stats: MailStats; period: Period; kept: Period; days?: number; timeZone: string }): Html {
 	const { days, totals, busiest } = input.stats;
 	const names: Record<keyof MailCounts, string> = {
 		forwarded: t("hist.forwarded"),
@@ -71,10 +73,21 @@ export function statsPage(t: Translate, input: { stats: MailStats; days: number;
 		sent: t("hist.sent"),
 		trackers: t("stats.trackers"),
 	};
-	const entries: Partial<Record<keyof MailCounts, string>> = { forwarded: "forward&status=sent", skipped: "forward&status=skipped", failed: "forward&status=failed", replied: "reply&status=sent", sent: "send&status=sent" };
+	const [from, to] = [isoDate(input.period.first), isoDate(input.period.last)];
+	const entries = {
+		forwarded: { kind: "forward", status: "sent" },
+		skipped: { kind: "forward", status: "skipped" },
+		failed: { kind: "forward", status: "failed" },
+		replied: { kind: "reply", status: "sent" },
+		sent: { kind: "send", status: "sent" },
+		trackers: null,
+	} as const;
 	const counts = Object.keys(names) as (keyof MailCounts)[];
 	const date = new Intl.DateTimeFormat(t.locale, { dateStyle: "medium", timeZone: "UTC" });
-	const period = t("stats.lastDays", { count: String(input.days) });
+	const nameOf = ({ date: first, until }: { date: number; until: number }) => (first === until ? date.format(first * 1000) : date.formatRange(first * 1000, until * 1000));
+	const period = input.days ? t("stats.lastDays", { count: String(input.days) }) : nameOf({ date: input.period.first, until: input.period.last });
+	const weekly = days.some((day) => day.date !== day.until);
+	const perPart = t(weekly ? "stats.perWeek" : "stats.perDay");
 	return page(
 		t("nav.stats"),
 		html`<main>
@@ -84,15 +97,19 @@ ${activitySubnav(t, "/stats")}
 <nav class="subnav-secondary" aria-label="${t("stats.period")}">
 ${STATS_DAYS.map((count) => html`<a href="${pathOf(count)}" ${count === input.days ? html`aria-current="true"` : ""}>${t("stats.lastDays", { count: String(count) })}</a>`)}
 </nav>
-${tiles(t, counts.map((name) => ({ label: names[name], value: totals[name], ...(entries[name] ? { href: `/activity?kind=${entries[name]}` } : {}) })))}
+<form class="toolbar" method="get" action="/stats" role="search" novalidate aria-label="${t("stats.period")}">
+${dateRange(t, { from, to }, input.kept)}
+<button>${t("bulk.apply")}</button>
+</form>
+${tiles(t, counts.map((name) => ({ label: names[name], value: totals[name], ...(entries[name] ? { href: activityUrl("/activity", { ...entries[name], from, to }) } : {}) })))}
 </section>
 <section>
-<h2>${t("stats.perDay")}</h2>
-${days.some(received) ? chart(t, days, names, `${t("stats.perDay")}, ${period}`) : html`<p class="muted">${t("stats.none")}</p>`}
+<h2>${perPart}</h2>
+${days.some(received) ? chart(t, days, names, `${perPart}, ${period}`) : html`<p class="muted">${t("stats.none")}</p>`}
 <p class="help">${t("stats.timeZone", { zone: input.timeZone })}</p>
 <details><summary>${t("stats.table")}</summary>
-<div class="table-wrap"><table class="numbers mt12" id="stats-days"><thead><tr><th>${t("stats.day")}</th>${counts.map((name) => html`<th>${names[name]}</th>`)}</tr></thead><tbody>
-${[...days].reverse().map((day) => html`<tr><th scope="row">${date.format(day.date * 1000)}</th>${counts.map((name) => html`<td>${formatNumber(day[name], t.locale)}</td>`)}</tr>`)}
+<div class="table-wrap"><table class="numbers mt12" id="stats-days"><thead><tr><th>${t(weekly ? "stats.period" : "stats.day")}</th>${counts.map((name) => html`<th>${names[name]}</th>`)}</tr></thead><tbody>
+${[...days].reverse().map((day) => html`<tr><th scope="row">${nameOf(day)}</th>${counts.map((name) => html`<td>${formatNumber(day[name], t.locale)}</td>`)}</tr>`)}
 </tbody></table></div>
 </details>
 </section>
@@ -105,6 +122,6 @@ ${busiest.map((row) => html`<tr><td data-label="${t("dash.colAlias")}"><a href="
 	: html`<p class="muted">${t("stats.none")}</p>`}
 </section>
 </main>`,
-		{ t, nav: true, current: "/stats", path: pathOf(input.days) },
+		{ t, nav: true, current: "/stats", path: input.days ? pathOf(input.days) : `/stats?from=${from}&to=${to}` },
 	);
 }

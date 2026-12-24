@@ -138,7 +138,7 @@ import {
 	DEFAULT_ALIAS_PAGE_SIZE,
 	type Notice,
 } from "./ui";
-import { aliasTotals, DEFAULT_STATS_DAYS, mailStats, STATS_DAYS, timeZoneOf } from "./stats";
+import { aliasTotals, calendarOf, daysBetween, DEFAULT_STATS_DAYS, isoDate, keptDays, lastDays, mailStats, readDate, STATS_DAYS, timeZoneOf } from "./stats";
 import { statsPage } from "./stats-ui";
 import { rawMessage, readLimited, readTextLimited } from "./streams";
 import { clientKey } from "./ratelimit";
@@ -1241,14 +1241,19 @@ app.post("/mailbox/:id/delete", async (c) => {
 	return redirectWithNotice(c, "/mailbox?folder=Trash", "notice.mbDeleted");
 });
 
-/** What the address asks the activity list to show. A kind or status there is not is no filter. */
+/** What the address asks the activity list to show. A kind, a status or a day there is not is no filter. */
 function activityFilter(c: C): ActivityFilter {
+	const [from, to] = [readDate(c.req.query("from")), readDate(c.req.query("to"))];
+	const days = from === null || to === null || from <= to ? { from, to } : { from: to, to: from };
+	const { startOf } = calendarOf(timeZoneOf(c.req.raw));
 	const oneOf = <T extends string>(name: string, values: readonly T[]) => values.find((value) => value === c.req.query(name)) ?? "";
 	return {
 		query: (c.req.query("q") ?? "").trim().slice(0, 100),
 		kind: oneOf("kind", ACTIVITY_KINDS),
 		status: oneOf("status", ACTIVITY_STATUSES),
 		alias: normalizeEmail((c.req.query("alias") ?? "").slice(0, 320)),
+		...(days.from === null ? {} : { from: isoDate(days.from), since: startOf(days.from) }),
+		...(days.to === null ? {} : { to: isoDate(days.to), before: startOf(days.to + 86_400) }),
 	};
 }
 
@@ -1262,13 +1267,17 @@ app.get("/activity", async (c) => {
 	const items = (itemsRes?.results ?? []) as ActivityItem[];
 	const total = Number((totalRes?.results?.[0] as { total?: number } | undefined)?.total ?? 0);
 	const lastPage = Math.max(1, Math.ceil(total / perPage));
-	return c.html(activityListPage(c.get("t"), { items, page, lastPage, filter, perPage, total, exportLimit: activityExportLimit(c.get("config").workersPlan) }));
+	return c.html(activityListPage(c.get("t"), { items, page, lastPage, filter, kept: keptDays(timeZoneOf(c.req.raw)), perPage, total, exportLimit: activityExportLimit(c.get("config").workersPlan) }));
 });
 
 app.get("/stats", async (c) => {
-	const days = STATS_DAYS.find((count) => String(count) === c.req.query("days")) ?? DEFAULT_STATS_DAYS;
 	const timeZone = timeZoneOf(c.req.raw);
-	return c.html(statsPage(c.get("t"), { stats: await mailStats(c.env.DB, days, timeZone), days, timeZone }));
+	const kept = keptDays(timeZone);
+	const [from, to] = [readDate(c.req.query("from")), readDate(c.req.query("to"))];
+	const chosen = from !== null || to !== null;
+	const days = chosen ? undefined : (STATS_DAYS.find((count) => String(count) === c.req.query("days")) ?? DEFAULT_STATS_DAYS);
+	const period = days ? lastDays(days, kept) : daysBetween(from, to, kept);
+	return c.html(statsPage(c.get("t"), { stats: await mailStats(c.env.DB, period, timeZone), period, kept, days, timeZone }));
 });
 
 const ALIAS_FILTERS = ["all", "active", "disabled", "pinned", "deleted"] as const;
