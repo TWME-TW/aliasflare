@@ -2,20 +2,22 @@
  * What the assistant can do. Lookups run right away. A change never does: it becomes a proposal,
  * and only the owner's approval of that stored proposal runs it (see agent.ts).
  */
-import { activityPageStmt } from "../activity";
+import { ACTIVITY_KINDS, ACTIVITY_STATUSES } from "../activity";
 import { blockStatement, parseBlockEntries, type BlockEntry } from "../blocklist";
 import { cleanPrefix, ClientError, forgetStatements, getAliasView, listAliasViews, LOCAL_PART } from "../compat/aliases";
-import type { AppConfig } from "../config";
+import type { AppConfig, WorkersPlan } from "../config";
+import { changeContacts, findContacts, type ContactRef } from "../contacts";
 import { deleteAliasStatement, isForwardMode, now, restoreAliasStatement, type ForwardMode } from "../db";
 import { MAX_NOTE_LENGTH, normalizeEmail } from "../format";
+import { resendMailboxMessage } from "../forward";
 import { translator, type MessageKey, type Translate } from "../i18n";
 import { cleanLabelName, createLabel, LabelError, labelsOf, MAX_LABEL_NAME, MAX_LABELS, toggleAliasLabel } from "../labels";
 import { deleteAliasMailboxMessages, MAILBOX_FOLDERS } from "../mailbox";
 import { ALIAS_TOOLS, callAliasTool } from "../mcp";
 import { decidingNote } from "../rules";
 import { saveSettingKeys, type Settings } from "../settings";
-import { deleteMail, listMail, mailRefs, MAX_MAIL_MOVE, MAX_MAIL_READ, plainLine, readMail, restoreMail, trashMail, type MailRef } from "./mail";
-import { blockedSenders, overview } from "./overview";
+import { deleteMail, listMail, mailRefs, MAX_MAIL_MOVE, MAX_MAIL_READ, MAX_MAIL_RESEND, plainLine, readMail, restoreMail, trashMail, type MailRef } from "./mail";
+import { activity, ACTIVITY_LIMIT, blockedSenders, contacts, CONTACTS_LIMIT, MAX_STATS_DAYS, overview, statistics } from "./overview";
 import { isMemoryProposal, isMemoryTool, MEMORY_TOOLS, proposeMemory, runMemory, type MemoryProposal } from "./memory";
 import { isRuleProposal, proposeRule, RULE_TOOLS, ruleFields, ruleName, ruleNeedsPasskey, rulesForModel, runRule, type RuleProposal } from "./rules";
 import type { ToolSpec } from "./provider";
@@ -31,12 +33,14 @@ const LOOKUPS = new Map<string, MessageKey[]>([
 	["list_deleted_aliases", ["nav.aliases", "dash.filter.deleted"]],
 	["list_mail", ["nav.mailbox"]],
 	["list_activity", ["nav.activity"]],
+	["get_statistics", ["nav.stats"]],
+	["list_contacts", ["alias.contacts"]],
 	["list_rules", ["nav.rules"]],
 	["list_blocklist", ["nav.blocklist"]],
 	["get_settings", ["nav.settings"]],
 ]);
 /** What waits for the owner. Reading mail changes nothing, but its text leaves for the AI provider. */
-const CHANGES = ["create_alias", "set_alias_mode", "set_alias_note", "label_aliases", "delete_aliases", "restore_aliases", "forget_aliases", "read_mail", "trash_mail", "restore_mail", "delete_mail", "block_senders", "unblock_senders", "create_rule", "change_rule", "delete_rule", "remember", "forget_memories", "change_settings"] as const;
+const CHANGES = ["create_alias", "set_alias_mode", "set_alias_note", "label_aliases", "delete_aliases", "restore_aliases", "forget_aliases", "read_mail", "resend_mail", "trash_mail", "restore_mail", "delete_mail", "block_senders", "unblock_senders", "block_contacts", "unblock_contacts", "create_rule", "change_rule", "delete_rule", "remember", "forget_memories", "change_settings"] as const;
 export type ChangeTool = (typeof CHANGES)[number];
 export const isChangeTool = (name: string): name is ChangeTool => (CHANGES as readonly string[]).includes(name);
 
@@ -44,13 +48,18 @@ export const isChangeTool = (name: string): name is ChangeTool => (CHANGES as re
 export const ASK_TOOL = "ask_owner";
 const OPTIONS = { min: 2, max: 8 } as const;
 
-const ACTIVITY_LIMIT = 50;
 const DELETED_LIMIT = 50;
-/** Aliases or senders in one proposal. */
+/** Aliases, senders or contacts in one proposal. */
 const MAX_DELETE = 50;
 const MAX_SEARCH_BYTES = 48;
 /** What one lookup may add to the conversation. */
 const MAX_RESULT_LENGTH = 24_000;
+
+/** A period in a lookup. The days are the owner's, as on the dashboard. */
+const FROM_TO = {
+	from: { type: "string", description: "First day, as 2026-12-24, where the owner lives." },
+	to: { type: "string", description: "Last day, which is included." },
+};
 
 export const AI_TOOLS: ToolSpec[] = [
 	...ALIAS_TOOLS.map((tool) => ({
@@ -126,6 +135,11 @@ export const AI_TOOLS: ToolSpec[] = [
 		parameters: { type: "object", properties: { ids: { type: "array", items: { type: "string" }, minItems: 1, maxItems: MAX_MAIL_READ, description: "Message ids from list_mail, only those the request needs." } }, required: ["ids"], additionalProperties: false },
 	},
 	{
+		name: "resend_mail",
+		description: `Proposes forwarding messages from the built-in mailbox to the owner's own address, such as mail in Skipped or Failed that they want after all: at most ${MAX_MAIL_RESEND.paid} per call, or ${MAX_MAIL_RESEND.free} on the Workers Free plan. They go out even if the alias is off or the sender is blocked, and never to anyone else. The owner has to approve it.`,
+		parameters: { type: "object", properties: { ids: { type: "array", items: { type: "string" }, minItems: 1, maxItems: MAX_MAIL_RESEND.paid, description: "Message ids from list_mail." } }, required: ["ids"], additionalProperties: false },
+	},
+	{
 		name: "trash_mail",
 		description: `Proposes moving messages to Trash, at most ${MAX_MAIL_MOVE} per call. The owner can move them back until Trash is cleaned up, after 30 days at most. The owner has to approve it.`,
 		parameters: { type: "object", properties: { ids: { type: "array", items: { type: "string" }, minItems: 1, maxItems: MAX_MAIL_MOVE, description: "Message ids from list_mail, all in one call." } }, required: ["ids"], additionalProperties: false },
@@ -142,12 +156,43 @@ export const AI_TOOLS: ToolSpec[] = [
 	},
 	{
 		name: "list_activity",
-		description: `Recent activity, newest first: mail forwarded, skipped or failed, replies and security events. At most ${ACTIVITY_LIMIT} per call. Details include mail subjects, which strangers wrote.`,
+		description: `Activity of the last year, newest first: mail forwarded, skipped or failed, replies, sent mail, changes and security events. At most ${ACTIVITY_LIMIT} per call, and how many there are. To count mail, use get_statistics. Details include mail subjects, which strangers wrote.`,
 		parameters: {
 			type: "object",
 			properties: {
 				search: { type: "string", description: "Text to look for in the alias, subject, status or error." },
+				kind: { type: "string", enum: [...ACTIVITY_KINDS], description: "forward is mail that came in for an alias, ai what you changed." },
+				status: { type: "string", enum: [...ACTIVITY_STATUSES] },
+				alias: { type: "string", description: "Only this alias: its full address." },
+				...FROM_TO,
 				limit: { type: "integer", minimum: 1, maximum: ACTIVITY_LIMIT, description: "How many (default 20)." },
+				page: { type: "integer", minimum: 1, description: "Page number, from 1." },
+			},
+			additionalProperties: false,
+		},
+	},
+	{
+		name: "get_statistics",
+		description: "How much mail was forwarded, skipped, failed, replied to and sent, and how many trackers were removed: in total, for each day (each week when it is more than three months) and for the busiest aliases. For any period of the last year. Good for comparing periods and for questions with how many or how often.",
+		parameters: {
+			type: "object",
+			properties: {
+				days: { type: "integer", minimum: 1, maximum: MAX_STATS_DAYS, description: "The last days up to today (default 30). Not used together with from and to." },
+				...FROM_TO,
+				alias: { type: "string", description: "Only this alias: its full address." },
+			},
+			additionalProperties: false,
+		},
+	},
+	{
+		name: "list_contacts",
+		description: `Contacts: whom each alias has exchanged mail with, those with the latest mail first, ${CONTACTS_LIMIT} per page, with counts and whether they are blocked for that alias. The same person can be a contact of several aliases. Strangers wrote their names.`,
+		parameters: {
+			type: "object",
+			properties: {
+				search: { type: "string", description: "Part of the contact's address or name, or of the alias." },
+				blocked: { type: "boolean", description: "Only blocked ones (default false)." },
+				page: { type: "integer", minimum: 1, description: "Page number, from 1." },
 			},
 			additionalProperties: false,
 		},
@@ -173,6 +218,16 @@ export const AI_TOOLS: ToolSpec[] = [
 		name: "unblock_senders",
 		description: `Proposes taking senders off the blocklist, at most ${MAX_DELETE} per call. The owner has to approve it.`,
 		parameters: { type: "object", properties: { senders: { type: "array", items: { type: "string" }, minItems: 1, maxItems: MAX_DELETE, description: "Values exactly as list_blocklist shows them." } }, required: ["senders"], additionalProperties: false },
+	},
+	{
+		name: "block_contacts",
+		description: `Proposes blocking contacts, at most ${MAX_DELETE} per call: their mail to that one alias is no longer forwarded. To stop a sender for every alias, use block_senders. The owner has to approve it.`,
+		parameters: { type: "object", properties: { ids: { type: "array", items: { type: "string" }, minItems: 1, maxItems: MAX_DELETE, description: "Contact ids from list_contacts, all in one call." } }, required: ["ids"], additionalProperties: false },
+	},
+	{
+		name: "unblock_contacts",
+		description: `Proposes unblocking contacts, at most ${MAX_DELETE} per call. The owner has to approve it.`,
+		parameters: { type: "object", properties: { ids: { type: "array", items: { type: "string" }, minItems: 1, maxItems: MAX_DELETE, description: "Contact ids from list_contacts, all in one call." } }, required: ["ids"], additionalProperties: false },
 	},
 	{
 		name: "get_settings",
@@ -226,12 +281,13 @@ export function lookupLabel(t: Translate, name: string, args: Json): string | nu
 	const keys = LOOKUPS.get(name);
 	if (!keys) return null;
 	const what = keys.map((key) => t(key)).join(" · ");
-	const search = typeof args.search === "string" ? visible(args.search.trim()).slice(0, 60) : "";
-	return search ? `${what} “${search}”` : what;
+	const said = (value: unknown) => (typeof value === "string" ? visible(value.trim()).slice(0, 60) : "");
+	const days = said(args.from) || said(args.to) ? `${said(args.from)} – ${said(args.to)}`.trim() : "";
+	return [`${what}${said(args.search) && ` “${said(args.search)}”`}`, said(args.alias), days].filter(Boolean).join(" · ");
 }
 
-/** Runs a lookup. Its text goes to the model only. */
-export async function runLookup(db: D1Database, settings: Settings, name: string, args: Json): Promise<{ content: string; error?: boolean }> {
+/** Runs a lookup. Its text goes to the model only. `zone` is the owner's time zone, as their browser says. */
+export async function runLookup(db: D1Database, settings: Settings, name: string, args: Json, zone?: unknown): Promise<{ content: string; error?: boolean }> {
 	let data: unknown;
 	if (!LOOKUPS.has(name)) return { content: `Unknown tool: ${name.slice(0, 60)}`, error: true };
 	// D1 refuses longer LIKE patterns; % on both ends, lowercasing (e.g. İ -> i̇) and escapes count too.
@@ -243,17 +299,17 @@ export async function runLookup(db: D1Database, settings: Settings, name: string
 	else if (name === "list_rules") data = await rulesForModel(db, args.page, MAX_RESULT_LENGTH - 200);
 	else if (name === "list_blocklist") data = await blockedSenders(db, args);
 	else if (name === "get_settings") data = { settings: describeSettings(translator("en"), settings) };
-	else if (name === "list_activity") {
-		const limit = Number.isInteger(args.limit) ? Math.min(ACTIVITY_LIMIT, Math.max(1, args.limit as number)) : 20;
-		const search = typeof args.search === "string" ? args.search.trim() : "";
-		const { results } = await activityPageStmt(db, limit, 0, { query: search }).all<{ kind: string; status: string; alias: string | null; detail: string | null; at: number }>();
-		data = { activity: results.map((item) => ({ ...item, detail: item.detail ? plainLine(item.detail).slice(0, 300) : null, at: new Date(item.at * 1000).toISOString() })) };
-	} else if (name === "list_deleted_aliases") {
+	else if (name === "list_deleted_aliases") {
 		const page = Number.isInteger(args.page) ? Math.min(10_000, Math.max(1, args.page as number)) : 1;
 		const { aliases, total } = await listAliasViews(db, { deleted: "only", search: typeof args.search === "string" ? args.search : undefined, limit: DELETED_LIMIT, offset: (page - 1) * DELETED_LIMIT });
 		data = { deleted_aliases: aliases.map((alias) => ({ address: alias.address, note: alias.note, deleted_at: new Date(alias.deleted_at! * 1000).toISOString() })), total, page, pages: Math.max(1, Math.ceil(total / DELETED_LIMIT)) };
 	} else {
-		const outcome = name === "list_mail" ? await listMail(db, args) : await callAliasTool(db, settings, name, args).catch(failure);
+		const outcome =
+			name === "list_mail" ? await listMail(db, args)
+			: name === "list_activity" ? await activity(db, args, zone)
+			: name === "get_statistics" ? await statistics(db, args, zone)
+			: name === "list_contacts" ? await contacts(db, args)
+			: await callAliasTool(db, settings, name, args).catch(failure);
 		if ("error" in outcome) return { content: outcome.error, error: true };
 		data = outcome.data;
 	}
@@ -294,14 +350,15 @@ export type Proposal =
 	| { tool: "set_alias_note"; address: string; before: string; after: string; decides?: true }
 	| { tool: "delete_aliases" | "restore_aliases" | "forget_aliases"; aliases: { address: string; note: string }[] }
 	| { tool: "label_aliases"; label: string; add: boolean; aliases: { address: string; note: string }[] }
-	| { tool: "read_mail" | "trash_mail" | "restore_mail" | "delete_mail"; messages: MailRef[] }
+	| { tool: "read_mail" | "resend_mail" | "trash_mail" | "restore_mail" | "delete_mail"; messages: MailRef[] }
 	| { tool: "block_senders" | "unblock_senders"; senders: BlockEntry[] }
+	| { tool: "block_contacts" | "unblock_contacts"; contacts: ContactRef[] }
 	| RuleProposal
 	| MemoryProposal
 	| { tool: "change_settings"; changes: SettingChange[] };
 
 /** Checks a change the model asks for and turns it into a proposal, or says what is wrong with it. `hosts` are this deployment's own. */
-export async function propose(db: D1Database, settings: Settings, tool: ChangeTool, args: Json, hosts: string[] = []): Promise<{ proposal: Proposal } | { error: string }> {
+export async function propose(db: D1Database, settings: Settings, tool: ChangeTool, args: Json, hosts: string[] = [], plan: WorkersPlan = "free"): Promise<{ proposal: Proposal } | { error: string }> {
 	if (tool === "change_settings") {
 		const values = args.changes;
 		if (!values || typeof values !== "object" || Array.isArray(values)) return { error: "changes must be an object of setting keys and values." };
@@ -311,8 +368,12 @@ export async function propose(db: D1Database, settings: Settings, tool: ChangeTo
 	if (isMemoryTool(tool)) return proposeMemory(db, settings.aiMemory, tool, args);
 	if (tool === "create_rule" || tool === "change_rule" || tool === "delete_rule") return proposeRule(db, settings, tool, args, hosts);
 	if (tool === "block_senders" || tool === "unblock_senders") return proposeSenders(db, tool, args.senders);
-	if (tool === "read_mail" || tool === "trash_mail" || tool === "restore_mail" || tool === "delete_mail") {
-		const outcome = await mailRefs(db, args.ids, tool === "read_mail" ? MAX_MAIL_READ : MAX_MAIL_MOVE, tool === "read_mail");
+	if (tool === "block_contacts" || tool === "unblock_contacts") return proposeContacts(db, tool, args.ids);
+	if (tool === "read_mail" || tool === "resend_mail" || tool === "trash_mail" || tool === "restore_mail" || tool === "delete_mail") {
+		const outcome =
+			tool === "read_mail" ? await mailRefs(db, args.ids, MAX_MAIL_READ, "read")
+			: tool === "resend_mail" ? await mailRefs(db, args.ids, MAX_MAIL_RESEND[plan], "forward")
+			: await mailRefs(db, args.ids, MAX_MAIL_MOVE);
 		if ("error" in outcome) return outcome;
 		const inTrash = tool === "trash_mail" ? outcome.messages.filter((message) => message.folder === "Trash") : [];
 		if (inTrash.length) return { error: `Already in Trash: ${inTrash.map((message) => message.id).join(", ")}` };
@@ -385,6 +446,18 @@ async function proposeSenders(db: D1Database, tool: "block_senders" | "unblock_s
 	return { proposal: { tool, senders: [...entries.values()] } };
 }
 
+async function proposeContacts(db: D1Database, tool: "block_contacts" | "unblock_contacts", given: unknown): Promise<{ proposal: Proposal } | { error: string }> {
+	if (!Array.isArray(given) || !given.length || given.length > MAX_DELETE || !given.every((id) => typeof id === "string" && id.length <= 100)) return { error: `ids must be a list of 1 to ${MAX_DELETE} contact ids from list_contacts.` };
+	const ids = [...new Set(given as string[])];
+	const found = new Map((await findContacts(db, ids)).map((contact) => [contact.id, contact]));
+	const missing = ids.filter((id) => !found.has(id));
+	if (missing.length) return { error: `There is no such contact: ${missing.join(", ").slice(0, 1000)}` };
+	const block = tool === "block_contacts";
+	const wrong = ids.filter((id) => !!found.get(id)!.blocked === block);
+	if (wrong.length) return { error: `${block ? "Already" : "Not"} blocked: ${wrong.join(", ").slice(0, 1000)}` };
+	return { proposal: { tool, contacts: ids.map((id) => { const { alias, email } = found.get(id)!; return { id, alias, email }; }) } };
+}
+
 /** `mail` is a message whose text the owner can look at, `at` when it came. */
 export type ProposalField = { label: string; from?: string; to: string; key?: string; sensitive?: true; mail?: string; at?: number };
 
@@ -417,6 +490,7 @@ function rawFields(t: Translate, proposal: Proposal): ProposalField[] {
 		case "set_alias_note":
 			return [{ label: t("dash.colAlias"), to: proposal.address }, { label: t("dash.colNote"), from: proposal.before || "—", to: proposal.after || "—" }];
 		case "read_mail":
+		case "resend_mail":
 		case "trash_mail":
 		case "restore_mail":
 		case "delete_mail":
@@ -432,6 +506,9 @@ function rawFields(t: Translate, proposal: Proposal): ProposalField[] {
 		case "block_senders":
 		case "unblock_senders":
 			return proposal.senders.map(({ value, kind }) => ({ key: value, label: t(kind === "domain" ? "ai.senderDomain" : "ai.senderAddress"), to: value }));
+		case "block_contacts":
+		case "unblock_contacts":
+			return proposal.contacts.map(({ id, alias, email }) => ({ key: id, label: `${t("dash.colAlias")} · ${alias}`, to: email }));
 		case "delete_aliases":
 		case "restore_aliases":
 		case "forget_aliases":
@@ -452,15 +529,15 @@ export const isFinal = (proposal: Proposal) => proposal.tool === "delete_mail" |
 export const needsPasskey = (proposal: Proposal) => isFinal(proposal) || (proposal.tool === "set_alias_note" && !!proposal.decides) || (isRuleProposal(proposal) && ruleNeedsPasskey(proposal)) || (proposal.tool === "change_settings" && proposal.changes.some((change) => SETTING_SPECS[change.key].sensitive));
 
 /** What approving means beyond the values on the card, if they do not say it. */
-const NOTES: { [tool in ChangeTool]?: MessageKey } = { delete_aliases: "bulk.confirmDelete", restore_aliases: "ai.restoreNote", block_senders: "ai.blockNote", forget_aliases: "bulk.confirmForget", read_mail: "ai.mail.readNote", trash_mail: "ai.mail.trashNote", delete_mail: "ai.mail.deleteNote" };
+const NOTES: { [tool in ChangeTool]?: MessageKey } = { delete_aliases: "bulk.confirmDelete", restore_aliases: "ai.restoreNote", block_senders: "ai.blockNote", block_contacts: "ai.blockContactsNote", forget_aliases: "bulk.confirmForget", read_mail: "ai.mail.readNote", trash_mail: "ai.mail.trashNote", delete_mail: "ai.mail.deleteNote" };
 export const proposalNote = (t: Translate, proposal: Proposal): string | undefined => {
 	const key = NOTES[proposal.tool];
 	return key && t(key);
 };
 
-/** The parts of a proposal that the owner can leave out: settings, aliases, messages or senders. */
+/** The parts of a proposal that the owner can leave out: settings, aliases, messages, senders, contacts or memories. */
 export const proposalKeys = (proposal: Proposal): string[] =>
-	"changes" in proposal ? proposal.changes.map((change) => change.key) : "aliases" in proposal ? proposal.aliases.map((alias) => alias.address) : "messages" in proposal ? proposal.messages.map((message) => message.id) : "senders" in proposal ? proposal.senders.map((sender) => sender.value) : "memories" in proposal ? proposal.memories.map((memory) => String(memory.id)) : [];
+	"changes" in proposal ? proposal.changes.map((change) => change.key) : "aliases" in proposal ? proposal.aliases.map((alias) => alias.address) : "messages" in proposal ? proposal.messages.map((message) => message.id) : "senders" in proposal ? proposal.senders.map((sender) => sender.value) : "contacts" in proposal ? proposal.contacts.map((contact) => contact.id) : "memories" in proposal ? proposal.memories.map((memory) => String(memory.id)) : [];
 
 /** Keeps only the parts the owner ticked. Other proposals are approved as a whole. */
 export function selectChanges(proposal: Proposal, keys: unknown): Proposal | null {
@@ -471,6 +548,7 @@ export function selectChanges(proposal: Proposal, keys: unknown): Proposal | nul
 	if ("aliases" in proposal) return { ...proposal, aliases: proposal.aliases.filter((alias) => keys.includes(alias.address)) };
 	if ("messages" in proposal) return { ...proposal, messages: proposal.messages.filter((message) => keys.includes(message.id)) };
 	if ("senders" in proposal) return { ...proposal, senders: proposal.senders.filter((sender) => keys.includes(sender.value)) };
+	if ("contacts" in proposal) return { ...proposal, contacts: proposal.contacts.filter((contact) => keys.includes(contact.id)) };
 	if ("memories" in proposal) return { ...proposal, memories: proposal.memories.filter((memory) => keys.includes(String(memory.id))) };
 	return "changes" in proposal ? { ...proposal, changes: proposal.changes.filter((change) => keys.includes(change.key)) } : proposal;
 }
@@ -569,6 +647,27 @@ export async function runProposal({ env, config, settings }: { env: Env; config:
 		const did = proposal.senders.filter((_, index) => results[index]!.meta.changes > 0);
 		return { ok: true, content: JSON.stringify({ [block ? "blocked" : "unblocked"]: proposal.senders.map((sender) => sender.value) }), did: { ...proposal, senders: did } };
 	}
+	if ("contacts" in proposal) {
+		const block = proposal.tool === "block_contacts";
+		const there = await changeContacts(db, proposalKeys(proposal), block ? "block" : "unblock");
+		const did = proposal.contacts.filter((contact) => there.includes(contact.id));
+		if (!did.length) return stale;
+		const left = proposal.contacts.filter((contact) => !did.includes(contact)).map((contact) => contact.id);
+		return { ok: true, content: JSON.stringify({ [block ? "blocked" : "unblocked"]: did.map(({ alias, email }) => ({ alias, email })), ...(left.length ? { not_done: left } : {}) }), did: { ...proposal, contacts: did }, ...partly(did.length, proposal.contacts.length) };
+	}
+	if ("messages" in proposal && proposal.tool === "resend_mail") {
+		const did: MailRef[] = [];
+		const failed: { id: string; why: string }[] = [];
+		// One after the other, as on the dashboard: each is read and put together again.
+		for (const message of proposal.messages) {
+			const { ok, detail } = await resendMailboxMessage(env, config, message.id);
+			if (ok) did.push(message);
+			else failed.push({ id: message.id, why: plainLine(detail).slice(0, 200) });
+		}
+		const left = failed.length ? { not_done: failed } : {};
+		if (!did.length) return { ok: false, content: `Not forwarded: ${JSON.stringify(left)}`, message: { key: "notice.mbResendFailed", params: { reason: failed[0]?.why ?? "" } } };
+		return { ok: true, content: JSON.stringify({ forwarded: did.map((message) => message.id), ...left }), did: { ...proposal, messages: did }, ...partly(did.length, proposal.messages.length) };
+	}
 	if ("messages" in proposal && proposal.tool === "read_mail") {
 		const messages: Json[] = [];
 		const read: MailRef[] = [];
@@ -611,6 +710,7 @@ export function describeProposal(proposal: Proposal): { alias: string | null; de
 	if (isRuleProposal(proposal)) return [{ alias: null, detail: visible(`${t(`ai.act.${proposal.tool}`)}: ${ruleName(proposal)}`) }];
 	if ("aliases" in proposal) return proposal.aliases.map(({ address }) => ({ alias: address, detail: `${t(`ai.act.${proposal.tool}`)}${proposal.tool === "label_aliases" ? `. ${proposal.add ? "+" : "−"} ${visible(proposal.label)}` : ""}` }));
 	if ("senders" in proposal) return proposal.senders.map(({ value }) => ({ alias: null, detail: `${t(`ai.act.${proposal.tool}`)}: ${value}` }));
+	if ("contacts" in proposal) return proposal.contacts.map(({ alias, email }) => ({ alias, detail: visible(`${t(`ai.act.${proposal.tool}`)}: ${email}`) }));
 	const fields = proposalFields(t, proposal).map((field) => `${field.label}: ${field.from === undefined ? "" : `${field.from} → `}${field.to}`);
 	return [{ alias: "address" in proposal ? proposal.address : null, detail: `${t(`ai.act.${proposal.tool}`)}. ${fields.join("; ")}` }];
 }

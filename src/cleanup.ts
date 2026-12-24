@@ -1,3 +1,4 @@
+import { ACTIVITY_RETENTION_SECONDS } from "./activity";
 import { expiredChatStatements } from "./ai/agent";
 import type { AppConfig } from "./config";
 import { now } from "./db";
@@ -5,8 +6,6 @@ import { cleanupMailbox } from "./mailbox";
 import { loadSettings, type Settings } from "./settings";
 import { LINK_TTL_SECONDS } from "./unsubscribe";
 
-/** Forwards and other activity are kept for a year. */
-export const ACTIVITY_RETENTION_SECONDS = 365 * 86400;
 /** Rows removed per table and run, so one run stays well inside D1's limits. */
 const PER_RUN = 5000;
 

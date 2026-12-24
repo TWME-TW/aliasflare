@@ -84,7 +84,7 @@ export function isOwnMail(msg: Pick<MailboxMessageRow, "folder" | "reason" | "al
 }
 
 /** Whether a message can be forwarded from here: mail that came in for an alias, of which more than the headers is kept. */
-export function canResend(msg: MailboxMessage): boolean {
+export function canResend(msg: Pick<MailboxMessageRow, "folder" | "reason" | "alias_address" | "from_address" | "to_address" | "storage_kind">): boolean {
 	return !!msg.alias_address && msg.storage_kind !== "headers_only" && !isOwnMail(msg);
 }
 

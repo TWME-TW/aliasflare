@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { activityExportLimit, activityPageStmt, activityTotalStmt, exportActivity, type ActivityFilter } from "../src/activity";
 import { app } from "../src/index";
 import { saveSettings, loadSettings } from "../src/settings";
-import { aliasTotals, lastDays, mailStats, timeZoneOf } from "../src/stats";
+import { aliasTotals, calendarOf, daysBetween, isoDate, keptDays, lastDays, mailStats, readDate, timeZoneOf, type Period } from "../src/stats";
 import { axisStep } from "../src/stats-ui";
 import { testDb } from "./helpers/d1";
 import { noticeOf, signIn, TEST_SECRET } from "./helpers/session";
@@ -56,7 +56,12 @@ const addEvent = (kind: string, status: string, alias: string, at: number, detai
 
 describe("the days statistics are counted by", () => {
 	it("begin at midnight where the reader is, also when the clocks change", () => {
-		const days = (zone: string, at: string, count = 3) => lastDays(count, zone, utc(at)).map(({ date, start }) => `${iso(date).slice(0, 10)} from ${iso(start)}`);
+		const days = (zone: string, at: string, count = 3) => {
+			const { startOf } = calendarOf(zone);
+			const { first, last } = lastDays(count, keptDays(zone, utc(at)));
+			expect((last - first) / 86400).toBe(count - 1);
+			return Array.from({ length: count }, (_, index) => first + index * 86400).map((date) => `${isoDate(date)} from ${iso(startOf(date))}`);
+		};
 		expect(days("UTC", "2026-12-24T09:00", 2)).toEqual(["2026-12-23 from 2026-12-23T00:00", "2026-12-24 from 2026-12-24T00:00"]);
 		// Already the 24th in Taipei, while it is still the 23rd in UTC.
 		expect(days("Asia/Taipei", "2026-12-23T17:00", 2)).toEqual(["2026-12-23 from 2026-12-22T16:00", "2026-12-24 from 2026-12-23T16:00"]);
@@ -66,6 +71,22 @@ describe("the days statistics are counted by", () => {
 		expect(days("America/Havana", "2026-03-09T12:00")).toEqual(["2026-03-07 from 2026-03-07T05:00", "2026-03-08 from 2026-03-08T05:00", "2026-03-09 from 2026-03-09T04:00"]);
 		expect(days("Pacific/Kiritimati", "2026-12-23T11:00", 1)).toEqual(["2026-12-24 from 2026-12-23T10:00"]);
 		expect(days("Asia/Kolkata", "2026-12-24T00:00", 1)).toEqual(["2026-12-24 from 2026-12-23T18:30"]);
+	});
+
+	it("are read strictly, and a period stays within the year activity is kept", () => {
+		for (const text of ["", "2026-2-3", "2026-02-30", "2026-13-01", "24.12.2026", "2026-12-24T00:00", " 2026-12-24", undefined, null, 20261224, ["2026-12-24"]]) expect(readDate(text), String(text)).toBeNull();
+		expect(readDate("2028-02-29")).toBe(utc("2028-02-29T00:00"));
+		const kept = keptDays("Asia/Taipei", utc("2026-12-23T17:00"));
+		const between = (from: string | null, to: string | null) => {
+			const { first, last } = daysBetween(readDate(from), readDate(to), kept);
+			return `${isoDate(first)} to ${isoDate(last)}`;
+		};
+		expect(between("2026-11-01", "2026-11-30")).toBe("2026-11-01 to 2026-11-30");
+		expect(between("2026-11-30", "2026-11-01")).toBe("2026-11-01 to 2026-11-30");
+		expect(between("2026-11-05", null)).toBe("2026-11-05 to 2026-12-24");
+		expect(between(null, "2026-11-05")).toBe("2025-12-24 to 2026-11-05");
+		expect(between("0001-01-01", "9999-12-31")).toBe("2025-12-24 to 2026-12-24");
+		expect(between("2030-01-01", "2031-01-01")).toBe("2026-12-24 to 2026-12-24");
 	});
 
 	it("take the time zone Cloudflare gives, and UTC when there is none or an unknown one", () => {
@@ -78,6 +99,8 @@ describe("the days statistics are counted by", () => {
 describe("mail statistics", () => {
 	const at = utc("2026-12-24T03:00");
 	const midnight = utc("2026-12-23T16:00");
+	const last = (count: number, zone: string) => lastDays(count, keptDays(zone, at));
+	const period = (first: string, until: string): Period => ({ first: readDate(first)!, last: readDate(until)! });
 
 	it("count each message on the day it arrived or was sent", async () => {
 		await addAlias("shop@a.test");
@@ -93,10 +116,10 @@ describe("mail statistics", () => {
 		await addEvent("smtp_send", "ok", "shop@a.test", midnight - 1);
 		await addEvent("smtp_send", "failed", "shop@a.test", at);
 		await addEvent("unsubscribe", "done", "shop@a.test", at);
-		const { days, totals } = await mailStats(db, 7, "Asia/Taipei", at);
+		const { days, totals } = await mailStats(db, last(7, "Asia/Taipei"), "Asia/Taipei");
 		expect(days).toHaveLength(7);
-		expect(days.at(-1)).toEqual({ date: utc("2026-12-24T00:00"), forwarded: 1, skipped: 1, failed: 1, replied: 1, sent: 1, trackers: 3 });
-		expect(days.at(-2)).toEqual({ date: utc("2026-12-23T00:00"), forwarded: 1, skipped: 0, failed: 0, replied: 0, sent: 1, trackers: 1 });
+		expect(days.at(-1)).toEqual({ date: utc("2026-12-24T00:00"), until: utc("2026-12-24T00:00"), forwarded: 1, skipped: 1, failed: 1, replied: 1, sent: 1, trackers: 3 });
+		expect(days.at(-2)).toEqual({ date: utc("2026-12-23T00:00"), until: utc("2026-12-23T00:00"), forwarded: 1, skipped: 0, failed: 0, replied: 0, sent: 1, trackers: 1 });
 		// The one of the 17th arrived a minute before the period began.
 		expect(totals).toEqual({ forwarded: 2, skipped: 1, failed: 1, replied: 1, sent: 2, trackers: 4 });
 	});
@@ -106,10 +129,40 @@ describe("mail statistics", () => {
 			await addAlias(alias, deleted);
 			for (let n = 0; n < messages; n += 1) await addForward(alias, n ? "skipped" : "sent", at - n);
 		}
-		expect((await mailStats(db, 7, "UTC", at)).busiest).toEqual([
+		expect((await mailStats(db, last(7, "UTC"), "UTC")).busiest).toEqual([
 			{ alias: "b@a.test", forwarded: 1, skipped: 2, failed: 0 },
 			{ alias: "a@a.test", forwarded: 1, skipped: 1, failed: 0 },
 		]);
+	});
+
+	it("cover a period in the past from its first midnight to its last one, for all aliases or one", async () => {
+		await addAlias("shop@a.test");
+		await addAlias("news@a.test");
+		// From the 1st to the 3rd in Taipei: 16:00 UTC on the day before is midnight there.
+		for (const [alias, time] of [["shop@a.test", "2026-10-31T15:59"], ["shop@a.test", "2026-10-31T16:00"], ["news@a.test", "2026-11-02T01:00"], ["shop@a.test", "2026-11-03T15:59"], ["shop@a.test", "2026-11-03T16:00"]] as const) {
+			await addForward(alias, "sent", utc(time));
+			await addEvent("reply", "sent", alias, utc(time));
+		}
+		const chosen = period("2026-11-01", "2026-11-03");
+		const all = await mailStats(db, chosen, "Asia/Taipei");
+		expect(all.days.map((day) => [isoDate(day.date), day.forwarded, day.replied])).toEqual([["2026-11-01", 1, 1], ["2026-11-02", 1, 1], ["2026-11-03", 1, 1]]);
+		expect(all.busiest).toEqual([{ alias: "shop@a.test", forwarded: 2, skipped: 0, failed: 0 }, { alias: "news@a.test", forwarded: 1, skipped: 0, failed: 0 }]);
+		const one = await mailStats(db, chosen, "Asia/Taipei", "shop@a.test");
+		expect(one.totals).toMatchObject({ forwarded: 2, replied: 2 });
+		expect(one.busiest).toEqual([]);
+	});
+
+	it("are counted by the week when the period is long, with every day in one of them", async () => {
+		expect((await mailStats(db, period("2026-09-24", "2026-12-24"), "UTC")).days).toHaveLength(92);
+		await addForward("shop@a.test", "sent", utc("2026-09-23T00:00"));
+		await addForward("shop@a.test", "sent", utc("2026-09-24T23:59"));
+		await addForward("shop@a.test", "failed", utc("2026-12-18T00:00"));
+		const { days, totals } = await mailStats(db, period("2026-09-23", "2026-12-24"), "UTC");
+		expect(days).toHaveLength(14);
+		expect([days[0]!, days.at(-1)!].map((week) => `${isoDate(week.date)} to ${isoDate(week.until)}`)).toEqual(["2026-09-23 to 2026-09-24", "2026-12-18 to 2026-12-24"]);
+		for (const [index, week] of days.slice(1).entries()) expect(week.date).toBe(days[index]!.until + 86400);
+		expect([days[0]!.forwarded, days.at(-1)!.failed]).toEqual([2, 1]);
+		expect(totals).toMatchObject({ forwarded: 2, failed: 1 });
 	});
 
 	it("read no more of the history than the period, whatever is asked", async () => {
@@ -122,11 +175,13 @@ describe("mail statistics", () => {
 				return [];
 			},
 		} as unknown as D1Database;
-		await mailStats(asking, 30, "UTC", at);
-		expect(plans).toHaveLength(3);
-		for (const plan of plans) expect(plan).not.toMatch(/SCAN (?!day\b)/);
-		expect(plans[0]).toContain("forwards_created_idx");
-		expect(plans[1]).toContain("events_kind_created_idx");
+		await mailStats(asking, last(30, "UTC"), "UTC");
+		await mailStats(asking, last(30, "UTC"), "UTC", "shop@a.test");
+		expect(plans).toHaveLength(5);
+		for (const plan of plans) expect(plan).not.toMatch(/SCAN (?!part\b)/);
+		for (const index of [0, 2]) expect(plans[index]).toMatch(/forwards_created_idx \(created_at>\? AND created_at<\?\)/);
+		for (const index of [1, 4]) expect(plans[index]).toMatch(/events_kind_created_idx|events_alias_idx/);
+		expect(plans[3]).toContain("forwards_alias_status_created_idx (alias_address=? AND status=? AND created_at>? AND created_at<?)");
 
 		const plan = async (filter: ActivityFilter) => (await (activityPageStmt(asking, 50, 0, filter) as D1PreparedStatement).all<{ detail: string }>()).results.map((row) => row.detail).join(" | ");
 		expect(await plan({})).toMatch(/forwards_updated_idx.*events_created_idx/);
@@ -134,6 +189,7 @@ describe("mail statistics", () => {
 		expect(await plan({ kind: "forward", status: "failed" })).toMatch(/forwards_updated_idx/);
 		expect(await plan({ kind: "reply" })).toMatch(/events_kind_created_idx/);
 		expect(await plan({ alias: "shop@a.test" })).not.toContain("SCAN");
+		expect(await plan({ since: 5, before: 9 })).toMatch(/forwards_updated_idx \(updated_at>\? AND updated_at<\?\).*events_created_idx \(created_at>\? AND created_at<\?\)/);
 	});
 
 	it("have an axis of whole messages with a handful of lines", () => {
@@ -156,13 +212,47 @@ describe("the statistics page", () => {
 		expect(names).toEqual(["Forwarded", "Skipped", "Failed"]);
 		expect([...table.matchAll(/<th>([^<]+)<\/th>/g)].map((match) => match[1]).slice(1, 4)).toEqual(names);
 		expect(body).toContain("<dd>2,400</dd>");
-		expect(body).toContain('<a href="/activity?kind=forward&amp;status=skipped">Skipped</a>');
+		// The list shows the same days.
+		expect(body).toMatch(/<a href="\/activity\?kind=forward&amp;status=skipped&amp;from=\d{4}-\d\d-\d\d&amp;to=\d{4}-\d\d-\d\d">Skipped<\/a>/);
 		expect(body).toContain('<a href="/aliases/shop%40a.test"><code>shop@a.test</code></a>');
 		expect(body).toContain("Each day begins at midnight in the time zone Asia/Taipei.");
 		expect(body).toContain('<a href="/stats?days=7" aria-current="true">Last 7 days</a>');
 		// The page's policy allows no inline style, so nothing may depend on one.
 		expect(body).not.toMatch(/ style="/);
 		expect(body).toMatch(/<a href="\/activity" aria-current="page">/);
+	});
+
+	it("shows the days the owner chooses, and offers no others than those that are kept", async () => {
+		const today = Math.floor(Date.now() / 86_400_000) * 86400;
+		const day = (ago: number) => isoDate(today - ago * 86400);
+		await addForward("shop@a.test", "sent", today - 40 * 86400);
+		const { status, body } = await get(`/stats?from=${day(41)}&to=${day(39)}`);
+		expect(status).toBe(200);
+		expect(body.match(/<svg class="day"/g)).toHaveLength(3);
+		expect(body).toContain(`<input type="date" name="from" value="${day(41)}" min="${day(365)}" max="${day(0)}" />`);
+		expect(body).toContain(`<input type="date" name="to" value="${day(39)}" min="${day(365)}" max="${day(0)}" />`);
+		expect(body).toContain(`href="/activity?kind=forward&amp;status=sent&amp;from=${day(41)}&amp;to=${day(39)}"`);
+		// None of the offered periods is the one shown. After a change of language or colours the page is the same.
+		expect(body).not.toContain('aria-current="true">Last');
+		expect(body).toContain(`value="/stats?from=${day(41)}&amp;to=${day(39)}"`);
+		expect(body).toContain("Mail per day");
+		// Days that make no sense are no error, and nothing from the address gets into the page.
+		const odd = await get(`/stats?from=%22%3E%3Cb%3E&to=9999-12-31`);
+		expect(odd.status).toBe(200);
+		expect(odd.body).toContain(`name="to" value="${day(0)}"`);
+		expect(odd.body).not.toContain('"><b>');
+		expect((await get("/stats?from=nonsense")).body).toContain('<a href="/stats" aria-current="true">Last 30 days</a>');
+	});
+
+	it("shows a long period by the week, each named by its first and last day", async () => {
+		const today = Math.floor(Date.now() / 86_400_000) * 86400;
+		await addForward("shop@a.test", "sent", today);
+		const { body } = await get(`/stats?from=${isoDate(today - 364 * 86400)}`);
+		expect(body).toContain("<h2>Mail per week</h2>");
+		expect(body.match(/<svg class="day"/g)).toHaveLength(53);
+		const name = new Intl.DateTimeFormat("en", { dateStyle: "medium", timeZone: "UTC" }).formatRange((today - 6 * 86400) * 1000, today * 1000);
+		expect(body).toContain(`<tr><th scope="row">${name}</th><td>1</td>`);
+		expect(body).toContain("<th>Period</th>");
 	});
 
 	it("says so when there was no mail, and falls back to 30 days", async () => {
@@ -214,6 +304,10 @@ describe("the activity list", () => {
 			[{ alias: "shop" }, []],
 			[{ query: "order", kind: "forward" }, ["First order"]],
 			[{ query: "order", kind: "reply" }, []],
+			[{ since: 102, before: 104 }, ["answered", "mailbox full"]],
+			[{ since: 105 }, ["Signed in", "[cred1] SMTP sent to bob@store.test"]],
+			[{ before: 101, kind: "forward" }, ["First order"]],
+			[{ since: 0, before: 0 }, []],
 		];
 		for (const [filter, expected] of cases) {
 			expect(await details(filter), JSON.stringify(filter)).toEqual(expected);
@@ -241,6 +335,45 @@ describe("the activity list", () => {
 		const { body } = await get("/activity?kind=nonsense&status=ok");
 		expect(body).toContain("7 entries");
 		expect(body).not.toContain("Clear search");
+	});
+
+	it("can be narrowed to days, in the list, from page to page and in the file", async () => {
+		const midnight = utc("2026-12-01T16:00");
+		await addForward("shop@a.test", "sent", midnight - 1, { subject: "The day before" });
+		await addForward("shop@a.test", "sent", midnight, { subject: "At midnight" });
+		await addEvent("reply", "sent", "shop@a.test", midnight + 86399, "At the end");
+		await addForward("shop@a.test", "sent", midnight + 86400, { subject: "The day after" });
+		const zone = { timezone: "Asia/Taipei" };
+		const { body } = await get("/activity?from=2026-12-02&to=2026-12-02", zone);
+		expect(body).toContain("2 entries");
+		for (const text of ["At midnight", "At the end"]) expect(body).toContain(text);
+		expect(body).not.toContain("The day");
+		expect(body).toContain('href="/export/activity.csv?from=2026-12-02&amp;to=2026-12-02"');
+		expect(body).toContain('name="from" value="2026-12-02"');
+		expect(body).toContain("Clear search");
+		expect((await get("/export/activity.csv?from=2026-12-02&to=2026-12-02", zone)).body.trim().split("\r\n")).toHaveLength(3);
+		// Either side can be open, the order does not matter, and what is not a day is left out.
+		expect((await get("/activity?from=2026-12-02", zone)).body).toContain("3 entries");
+		expect((await get("/activity?to=2026-12-01", zone)).body).toContain("8 entries");
+		expect((await get("/activity?from=2026-12-03&to=2026-12-02", zone)).body).toContain("3 entries");
+		expect((await get("/activity?from=2026-02-31", zone)).body).toContain("11 entries");
+	});
+
+	it("runs nothing in a spreadsheet that splits cells at semicolons or reads full-width signs", async () => {
+		const subjects: [string, string][] = [
+			['Hi;=HYPERLINK("https://evil.test")', `"Hi;'=HYPERLINK(""https://evil.test"")"`],
+			["Hi; \"@SUM(1)", `"Hi; ""'@SUM(1)"`],
+			["Hi;;+1;-2", "Hi;;'+1;'-2"],
+			["\uff1d1+1", "'\uff1d1+1"],
+			["\n=1+1", "'=1+1"],
+			["Hi\r\n=1+1", "Hi =1+1"],
+			["\u0000=1+1", "'=1+1"],
+			["Hi;\u0001=1+1", "Hi; '=1+1"],
+			["Order 5; ready = yes", "Order 5; ready = yes"],
+		];
+		for (const [index, [subject]] of subjects.entries()) await addForward("shop@a.test", "sent", 9000 - index, { subject });
+		const lines = (await get("/export/activity.csv?kind=forward&status=sent")).body.split("\r\n").slice(1, subjects.length + 1);
+		expect(lines.map((line) => line.split(",sent,shop@a.test,")[1])).toEqual(subjects.map(([, cell]) => cell));
 	});
 
 	it("can be downloaded as it is filtered, without running anything in a spreadsheet", async () => {

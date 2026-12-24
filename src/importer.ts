@@ -11,7 +11,7 @@
  * domain works here once that domain's mail reaches Mailflare.
  */
 import { isForwardMode, newId, now, type ForwardMode } from "./db";
-import { splitLabels } from "./export";
+import { csvValue, splitLabels } from "./export";
 import { cleanDisplayName, domainOf, extractEmail, makeReverseLocal, normalizeEmail } from "./format";
 import { aliasDomainOfReverse, isOwnAddress } from "./domains";
 import { listKnownDestinationEmails } from "./compat/aliases";
@@ -581,7 +581,7 @@ const COLUMNS = {
 };
 
 /** A cell aliasflare's export guarded against spreadsheet formulas, without the guard. */
-const unguard = (value: string | undefined) => (value && /^''*[=+\-@\t\r]/.test(value) ? value.slice(1) : value);
+const unguard = (value: string | undefined) => value && csvValue(value);
 
 const truthy = (value: string | undefined) => !value || !/^(false|0|no|off|disabled|inactive)$/i.test(value.trim());
 

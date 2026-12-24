@@ -141,8 +141,8 @@ describe("several at once", () => {
 	});
 
 	it("leaves the contacts of a deleted alias for when it is restored", async () => {
-		expect(await changeContacts(db, ["c5"], "delete")).toBe(0);
-		expect(await changeContacts(db, ["c5"], "block")).toBe(0);
+		expect(await changeContacts(db, ["c5"], "delete")).toEqual([]);
+		expect(await changeContacts(db, ["c5"], "block")).toEqual([]);
 		expect(await all()).toContain("c5");
 		await run("UPDATE aliases SET deleted_at = NULL");
 		expect((await listContacts(db, { query: "", blocked: false }, 1, 0)).contacts).toMatchObject([{ id: "c5", last_at: 9000 }]);

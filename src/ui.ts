@@ -35,6 +35,7 @@ import {
 	MAX_WEBHOOKS_PER_MINUTE_SETTING,
 	type Settings,
 } from "./settings";
+import { isoDate, type Period } from "./stats";
 import { STORAGE_BACKENDS, type S3Options } from "./storage";
 import { ASSISTANT_SCRIPT } from "./ai/client-script";
 import { MAX_CHAT_SEARCH_LENGTH, MAX_MESSAGE_LENGTH } from "./ai/agent";
@@ -65,7 +66,7 @@ const NARROW_PAGE = `	.topbar { padding:8px 14px; min-height:56px; }
 	.mobile-only { display:flex !important; }
 	section { padding:18px; border-radius:20px; }
 	main.single, main.center { margin-top:3vh; }
-	input[type=text], input[type=email], input[type=password], input[type=url], input[type=search], input[type=number], textarea, select { max-width:none; font-size:16px; }
+	input[type=text], input[type=email], input[type=password], input[type=url], input[type=search], input[type=number], input[type=date], textarea, select { max-width:none; font-size:16px; }
 	table.rt thead { display:none; }
 	table.rt, table.rt tbody, table.rt tr, table.rt td { display:block; width:100%; }
 	table.rt tr { border:1px solid var(--line); border-radius:16px; margin:10px 0; padding:4px 14px; }
@@ -176,7 +177,7 @@ th { color:var(--muted); font-weight:500; font-size:13px; }
 
 /* Forms */
 label { display:block; font-weight:500; margin:18px 0 6px; }
-input[type=text], input[type=email], input[type=password], input[type=url], input[type=search], input[type=number], textarea, select {
+input[type=text], input[type=email], input[type=password], input[type=url], input[type=search], input[type=number], input[type=date], textarea, select {
 	width:100%; max-width:480px; min-height:44px; padding:10px 14px; border:1px solid var(--line); border-radius:12px;
 	background:var(--card); color:inherit; font:inherit; transition:border-color .15s, box-shadow .15s, opacity .15s; }
 textarea { resize:vertical; line-height:1.45; }
@@ -374,6 +375,9 @@ ${NARROW_PAGE}
 .toolbar input[type=search], .toolbar input[type=text] { flex:1 1 240px; width:auto; max-width:none; min-height:44px; }
 .toolbar select { width:auto; min-height:44px; }
 .toolbar button { min-height:44px; }
+.dates { display:flex; flex-wrap:wrap; gap:8px 12px; }
+.dates label { display:flex; align-items:center; gap:8px; margin:0; font-weight:400; }
+.dates input { width:auto; }
 .bulk { padding:10px 12px; border-radius:16px; background:var(--bg); }
 .bulk[data-empty] button.primary { opacity:.6; }
 .create { margin:12px 0; padding:14px 16px; border-radius:16px; background:var(--bg); }
@@ -1123,29 +1127,38 @@ ${items.map(
 }
 
 /** The activity list, or its download, narrowed as given. */
-function activityUrl(path: string, filter: ActivityFilter, extra: Record<string, number | false> = {}): string {
+export function activityUrl(path: string, filter: ActivityFilter, extra: Record<string, number | false> = {}): string {
 	const params = new URLSearchParams();
-	const { query, kind, status, alias } = filter;
-	for (const [name, value] of Object.entries({ q: query, kind, status, alias, ...extra })) if (value) params.set(name, String(value));
+	const { query, kind, status, alias, from, to } = filter;
+	for (const [name, value] of Object.entries({ q: query, kind, status, alias, from, to, ...extra })) if (value) params.set(name, String(value));
 	const search = params.toString();
 	return search ? `${path}?${search}` : path;
 }
 
+/**
+ * The first and the last day of a period. The browser offers those there can be something on; the form goes out with
+ * any (novalidate), so a day that is too old by now, from a bookmark say, does not hold it up.
+ */
+export const dateRange = (t: Translate, { from = "", to = "" }: { from?: string; to?: string }, kept: Period): Html =>
+	html`<span class="dates">${([["from", from], ["to", to]] as const).map(
+		([name, value]) => html`<label>${t(`stats.${name}`)} <input type="date" name="${name}" value="${value}" min="${isoDate(kept.first)}" max="${isoDate(kept.last)}" /></label>`,
+	)}</span>`;
+
 /** Every forward and event, newest first, searchable and paged. */
 export function activityListPage(
 	t: Translate,
-	input: { items: ActivityItem[]; page: number; lastPage: number; filter: ActivityFilter; perPage: number; total: number; /** Entries one download may have. */ exportLimit: number },
+	input: { items: ActivityItem[]; page: number; lastPage: number; filter: ActivityFilter; kept: Period; perPage: number; total: number; /** Entries one download may have. */ exportLimit: number },
 ): Html {
 	const { items, page: current, lastPage, filter, perPage, total, exportLimit } = input;
 	const at = (page: number, narrowed = filter) => activityUrl("/activity", narrowed, { per: perPage !== DEFAULT_ACTIVITY_PAGE_SIZE && perPage, page: page > 1 && page });
-	const filtered = !!(filter.query || filter.kind || filter.status || filter.alias);
+	const filtered = !!(filter.query || filter.kind || filter.status || filter.alias || filter.from || filter.to);
 	return page(
 		t("nav.activity"),
 		html`<main>
 ${activitySubnav(t, "/activity")}
 <section>
 <h2>${t("nav.activity")}</h2>
-<form class="toolbar" method="get" action="/activity" role="search">
+<form class="toolbar" method="get" action="/activity" role="search" novalidate>
 ${filter.alias ? html`<input type="hidden" name="alias" value="${filter.alias}" />` : ""}
 <input type="search" name="q" value="${filter.query ?? ""}" placeholder="${t("activity.searchPlaceholder")}" aria-label="${t("dash.search")}" />
 <select name="kind" aria-label="${t("dash.colWhat")}" data-autosubmit>
@@ -1156,6 +1169,7 @@ ${ACTIVITY_KINDS.map((kind) => html`<option value="${kind}" ${filter.kind === ki
 <option value="">${t("activity.allStatuses")}</option>
 ${ACTIVITY_STATUSES.map((status) => html`<option value="${status}" ${filter.status === status ? "selected" : ""}>${t(`status.${status}`)}</option>`)}
 </select>
+${dateRange(t, filter, input.kept)}
 <select name="per" aria-label="${t("dash.perPageLabel")}" data-autosubmit>
 ${ALIAS_PAGE_SIZES.map((size) => html`<option value="${size}" ${perPage === size ? "selected" : ""}>${t("dash.perPage", { count: String(size) })}</option>`)}
 </select>

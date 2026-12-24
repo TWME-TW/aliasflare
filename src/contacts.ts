@@ -41,12 +41,23 @@ export async function listContacts(db: D1Database, { query, blocked }: ContactFi
 	return { contacts: (page?.results ?? []) as ListedContact[], total: Number(counted?.results[0]?.total ?? 0) };
 }
 
-/** Does this to the contacts with these ids, and says how many of them there were. */
-export async function changeContacts(db: D1Database, ids: string[], action: ContactAction): Promise<number> {
+export type ContactRef = { id: string; alias: string; email: string };
+
+/** The contacts with these ids, as far as they are there. */
+export async function findContacts(db: D1Database, ids: string[]): Promise<(ContactRef & { blocked: number })[]> {
+	const { results } = await db
+		.prepare(`SELECT id, alias_address AS alias, email, blocked FROM contacts WHERE id IN (SELECT value FROM json_each(?)) AND ${LISTED}`)
+		.bind(JSON.stringify(ids))
+		.all<ContactRef & { blocked: number }>();
+	return results;
+}
+
+/** Does this to the contacts with these ids, and returns the ids of those that were there. */
+export async function changeContacts(db: D1Database, ids: string[], action: ContactAction): Promise<string[]> {
 	const change = action === "delete" ? "DELETE FROM contacts" : `UPDATE contacts SET blocked = ${action === "block" ? 1 : 0}`;
 	const { results } = await db
 		.prepare(`${change} WHERE id IN (SELECT value FROM json_each(?)) AND ${LISTED} RETURNING id`)
 		.bind(JSON.stringify(ids))
-		.all();
-	return results.length;
+		.all<{ id: string }>();
+	return results.map((row) => row.id);
 }
