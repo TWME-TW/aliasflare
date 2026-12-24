@@ -1,5 +1,5 @@
 /** The activity list: what happened to mail, and other events. */
-import { csvCell, csvDate } from "./export";
+import { csvDate, csvText } from "./export";
 import { likePattern } from "./format";
 
 /** What the list can be narrowed to, in menu order. */
@@ -79,6 +79,6 @@ export const activityExportLimit = (plan: string): number => (plan === "free" ? 
 /** The newest entries a filter lets through as CSV, with the columns of the list. */
 export async function exportActivity(db: D1Database, filter: ActivityFilter, limit: number): Promise<string> {
 	const { results } = await activityPageStmt(db, limit, 0, filter).all<ActivityItem>();
-	const lines = results.map((item) => [csvDate(item.at), item.kind, item.status, item.alias ?? "", item.detail ?? ""].map(csvCell).join(","));
+	const lines = results.map((item) => [csvDate(item.at), item.kind, item.status, csvText(item.alias ?? ""), csvText(item.detail ?? "")].join(","));
 	return `${["time_utc,kind,status,alias,detail", ...lines].join("\r\n")}\r\n`;
 }

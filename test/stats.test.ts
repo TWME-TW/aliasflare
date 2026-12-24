@@ -243,6 +243,21 @@ describe("the activity list", () => {
 		expect(body).not.toContain("Clear search");
 	});
 
+	it("runs nothing in a spreadsheet that splits cells at semicolons or reads full-width signs", async () => {
+		const subjects: [string, string][] = [
+			['Hi;=HYPERLINK("https://evil.test")', `"Hi;'=HYPERLINK(""https://evil.test"")"`],
+			["Hi; \"@SUM(1)", `"Hi; ""'@SUM(1)"`],
+			["Hi;;+1;-2", "Hi;;'+1;'-2"],
+			["\uff1d1+1", "'\uff1d1+1"],
+			["\n=1+1", "'=1+1"],
+			["Hi\r\n=1+1", "Hi =1+1"],
+			["Order 5; ready = yes", "Order 5; ready = yes"],
+		];
+		for (const [index, [subject]] of subjects.entries()) await addForward("shop@a.test", "sent", 9000 - index, { subject });
+		const lines = (await get("/export/activity.csv?kind=forward&status=sent")).body.split("\r\n").slice(1, subjects.length + 1);
+		expect(lines.map((line) => line.split(",sent,shop@a.test,")[1])).toEqual(subjects.map(([, cell]) => cell));
+	});
+
 	it("can be downloaded as it is filtered, without running anything in a spreadsheet", async () => {
 		await addForward("shop@a.test", "sent", utc("2026-12-24T09:30"), { subject: '=HYPERLINK("https://evil.test","Click")' });
 		const { response, body } = await get("/export/activity.csv?kind=forward&alias=shop%40a.test");

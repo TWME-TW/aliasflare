@@ -18,15 +18,31 @@ type ExportRow = Pick<AliasRow, "address" | "note" | "name" | "forward_mode" | "
 /** A time in UTC as 2026-12-24 09:30:00, which spreadsheets read as a date. */
 export const csvDate = (seconds: number | null | undefined) => (seconds ? new Date(seconds * 1000).toISOString().slice(0, 19).replace("T", " ") : "");
 
+/** What a spreadsheet takes for the start of a formula. Excel reads the full-width signs so too where Chinese, Japanese or Korean is written. */
+const FORMULA_START = "[=+\\-@\\t\\r\\n＝＋－＠]";
+const NEEDS_GUARD = new RegExp(`^'*${FORMULA_START}`);
+const GUARDED = new RegExp(`^'+${FORMULA_START}`);
+/** Semicolons separate cells where the comma is the decimal sign: there a cell is split at each one, whatever quotes are around it. */
+const LATER_START = new RegExp(`(;["'\\s]*)(?=${FORMULA_START})`, "g");
+
 /**
- * One CSV cell. A cell a spreadsheet would read as a formula (=, +, -, @, tab, return) gets a
- * leading apostrophe, so a note cannot run anything when the file is opened.
+ * One CSV cell. A cell a spreadsheet would read as a formula gets a leading apostrophe, so a note
+ * cannot run anything when the file is opened.
  */
 export function csvCell(value: string): string {
-	// Guard spreadsheet formula starters, and double any existing apostrophe guard so values like "'=1+1" round-trip.
-	const safe = /^'*[=+\-@\t\r]/.test(value) ? `'${value}` : value;
+	// An apostrophe that is there already is doubled, so values like "'=1+1" round-trip.
+	const safe = NEEDS_GUARD.test(value) ? `'${value}` : value;
 	return /[",\r\n]/.test(safe) ? `"${safe.replace(/"/g, '""')}"` : safe;
 }
+
+/** What a cell said before csvCell guarded it. */
+export const csvValue = (cell: string): string => (GUARDED.test(cell) ? cell.slice(1) : cell);
+
+/**
+ * A cell with text strangers wrote, such as a subject, for a file nobody reads back. It is one line, and a
+ * formula after a semicolon is guarded too.
+ */
+export const csvText = (value: string): string => csvCell(value.replace(/\s+/g, " ").trim().replace(LATER_START, "$1'"));
 
 export function aliasesCsv(aliases: ExportRow[], labels: Map<string, string[]>): string {
 	const lines = [EXPORT_COLUMNS.join(",")];
