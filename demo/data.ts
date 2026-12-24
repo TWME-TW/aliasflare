@@ -39,16 +39,25 @@ export async function fillDemo(env: Env, now: number): Promise<void> {
 		if (label) await add("alias_labels", { alias_address: address, label_id: labelId(label) });
 	}
 
+	const madeAt = (alias: string) => aliases.find(([address]) => address === alias)![4];
+
 	// Trips go to two people.
 	await db.batch(forwardToStatements(db, ["airbnb@shop.example"], "me@example.net", ["me@example.net", "partner@example.net"], now - 50 * D));
 
-	const contacts: [email: string, name: string | null, reverse: string, forwards: number, replies: number, last: number, reply?: number][] = [
-		["order-update@store.example", "Order updates", "k7m2xq9p", 14, 0, H],
-		["support@store.example", "Store Support", "w3fz8hcn", 3, 2, 3 * H, D],
-		["ship-confirm@store.example", "Shipping", "p5dt2vya", 6, 0, 4 * H],
+	const contacts: [alias: string, email: string, name: string, reverse: string, blocked?: number][] = [
+		["amazon@shop.example", "order-update@store.example", "Order updates", "k7m2xq9p"],
+		["amazon@shop.example", "support@store.example", "Store Support", "w3fz8hcn"],
+		["amazon@shop.example", "ship-confirm@store.example", "Shipping", "p5dt2vya"],
+		["github@mail.example", "noreply@code.example", "Code Hosting", "h4rn7sbe"],
+		["newsletter@mail.example", "hello@reads.example", "Weekly Reads", "t9wc3mku"],
+		["linkedin@mail.example", "updates@network.example", "Network", "z6ga5pxd"],
+		["spotify@mail.example", "no-reply@music.example", "Music", "b8ye2vjq"],
+		["airbnb@shop.example", "host@stays.example", "Mountain Stays", "n5kd9fhs"],
+		["dropbox@shop.example", "no-reply@files.example", "Files", "c2tm6rwa"],
+		["forum@mail.example", "digest@forum.example", "Forum digest", "q7xp4zge", 1],
 	];
-	for (const [index, [email, name, reverse, forwards, replies, last, reply]] of contacts.entries())
-		await add("contacts", { id: `ct_${index}`, num_id: index + 1, alias_address: "amazon@shop.example", email, name, reverse_local: reverse, forward_count: forwards, reply_count: replies, last_forward_at: now - last, last_reply_at: reply ? now - reply : null, created_at: now - 20 * D + index });
+	for (const [index, [alias_address, email, name, reverse_local, blocked]] of contacts.entries())
+		await add("contacts", { id: `ct_${index}`, num_id: index + 1, alias_address, email, name, reverse_local, blocked: blocked ?? 0, created_at: now - madeAt(alias_address) + H + index });
 
 	const mail: [alias: string, subject: string, status: string, error: string | null, trackers: number, ago: number][] = [
 		["amazon@shop.example", "Your order is on its way", "sent", null, 3, H],
@@ -61,9 +70,44 @@ export async function fillDemo(env: Env, now: number): Promise<void> {
 		["dropbox@shop.example", "A shared folder was changed", "failed", "Email Sending refused the message", 0, 2 * D],
 		["steam@mail.example", "Your crypto airdrop is waiting", "skipped", "blocked by the rule Block crypto spam", 0, 3 * D],
 	];
-	for (const [index, [alias_address, subject, status, error, trackers_removed, ago]] of mail.entries()) await add("forwards", { id: `fw_${index}`, inbound_id: `demo-${index}`, alias_address, subject, status, error, trackers_removed, created_at: now - ago, updated_at: now - ago });
-	await add("events", { id: "ev_0", kind: "reply", alias_address: "amazon@shop.example", status: "sent", detail: null, created_at: now - H - 9 * MIN });
-	await add("events", { id: "ev_1", kind: "reply", alias_address: "spotify@mail.example", status: "rejected", detail: "Not sent: automatic reply", created_at: now - 20 * H });
+	// And three months before that, for the statistics: what each alias gets in a week.
+	const promotions = "promotional mail is blocked for this alias";
+	const weekly: [alias: string, messages: number, status: string, error: string | null, trackers: number, subjects: string[]][] = [
+		["amazon@shop.example", 23, "sent", null, 2, ["Your order is confirmed", "Your parcel was delivered", "Your receipt", "How was your order?"]],
+		["github@mail.example", 11, "sent", null, 0, ["New comment on your issue", "All checks have passed", "A review was requested from you"]],
+		["linkedin@mail.example", 6, "sent", null, 2, ["You have a new message", "Someone looked at your profile"]],
+		["newsletter@mail.example", 5, "sent", null, 5, ["Three essays for the train", "What we read this week"]],
+		["forum@mail.example", 4, "skipped", "sender is blocked", 0, ["Your daily digest"]],
+		["netflix@mail.example", 4, "skipped", promotions, 0, ["New this week", "Picked for you"]],
+		["linkedin@mail.example", 3, "skipped", promotions, 0, ["Grow your network"]],
+		["spotify@mail.example", 2, "sent", null, 1, ["Your week in music"]],
+		["airbnb@shop.example", 2, "sent", null, 1, ["A message from your host"]],
+		["steam@mail.example", 2, "skipped", "blocked by the rule Block crypto spam", 0, ["Claim your crypto bonus"]],
+		["bank@shop.example", 1, "skipped", "forwarding is off for this alias", 0, ["A payment was made"]],
+		["dropbox@shop.example", 1, "sent", null, 0, ["Your storage this month"]],
+		["dropbox@shop.example", 0.5, "failed", "Email Sending refused the message", 0, ["A file was shared with you"]],
+	];
+	/** Not evenly, and the same on every build. */
+	const uneven = (n: number) => 0.4 + 1.2 * Math.abs((Math.sin(n) * 10_000) % 1);
+	for (const [alias, messages, status, error, trackers, subjects] of weekly)
+		for (let n = 1, ago = 3 * H + (aliases.find(([address]) => address === alias)![3] ?? 0); (ago += ((7 * D) / messages) * uneven(n + messages)) < Math.min(madeAt(alias), 92 * D); n += 1)
+			mail.push([alias, subjects[n % subjects.length]!, status, error, trackers && 1 + (n % (2 * trackers)), Math.round(ago)]);
+	const contactIds = (alias: string) => contacts.flatMap(([address], index) => (address === alias ? [`ct_${index}`] : []));
+	for (const [index, [alias_address, subject, status, error, trackers_removed, ago]] of mail.entries()) {
+		const known = contactIds(alias_address);
+		await add("forwards", { id: `fw_${index}`, inbound_id: `demo-${index}`, alias_address, contact_id: known[index % known.length] ?? null, subject, status, error, trackers_removed, created_at: now - ago, updated_at: now - ago });
+	}
+	await add("events", { id: "ev_0", kind: "reply", contact_id: "ct_1", alias_address: "amazon@shop.example", status: "sent", detail: null, created_at: now - H - 9 * MIN });
+	await add("events", { id: "ev_1", kind: "reply", contact_id: "ct_6", alias_address: "spotify@mail.example", status: "rejected", detail: "Not sent: automatic reply", created_at: now - 20 * H });
+	for (let n = 0; n < 30; n += 1) {
+		const [contact_id, alias_address] = n % 3 ? ["ct_1", "amazon@shop.example"] : ["ct_7", "airbnb@shop.example"];
+		await add("events", { id: `ev_${n + 2}`, kind: "reply", contact_id, alias_address, status: "sent", detail: null, created_at: Math.round(now - 2 * D - n * uneven(n) * D) });
+		if (n % 5 === 0) await add("events", { id: `ev_s${n}`, kind: "send", contact_id: null, alias_address: "github@mail.example", status: "sent", detail: "Sent to maintainer@code.example from the dashboard", created_at: Math.round(now - 3 * D - n * 2 * D) });
+	}
+	await db.batch([
+		db.prepare("UPDATE contacts SET (forward_count, last_forward_at) = (SELECT COUNT(*), MAX(created_at) FROM forwards WHERE contact_id = contacts.id AND status = 'sent')"),
+		db.prepare("UPDATE contacts SET (reply_count, last_reply_at) = (SELECT COUNT(*), MAX(created_at) FROM events WHERE contact_id = contacts.id AND kind = 'reply' AND status = 'sent')"),
+	]);
 
 	const rules: [name: string, conditions: object[], actions: object[], applied: number, last: number][] = [
 		["Block crypto spam", [{ type: "subject", match: "contains", values: ["crypto", "airdrop"] }], [{ type: "block", value: "true" }], 12, 3 * D],

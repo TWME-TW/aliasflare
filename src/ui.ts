@@ -1,8 +1,11 @@
 import { LABEL_COLOURS, MAX_LABEL_NAME, nearestColour, type LabelRow, type LabelWithCount } from "./labels";
 import { actionText, conditionText } from "./rule-text";
 import { ACTION_TYPES, CONDITION_TYPES, hasUnusableRegex, MATCHES, MAX_CONDITIONS, MAX_RULE_NAME, MAX_VALUE_LENGTH, MAX_VALUES, type Action, type Condition, type Rule } from "./rules";
+import { ACTIVITY_KINDS, ACTIVITY_STATUSES, type ActivityFilter, type ActivityItem } from "./activity";
 import { html, raw } from "hono/html";
 import type { HtmlEscapedString } from "hono/utils/html";
+import type { AliasStats } from "./compat/aliases";
+import { CONTACT_ACTIONS, type ContactAction, type ContactFilter, type ListedContact } from "./contacts";
 import type { AliasRow, BlocklistRow, ContactRow } from "./db";
 import { FORWARD_MODES } from "./db";
 import { contactReverseAddress, reverseDomainFor } from "./domains";
@@ -95,26 +98,44 @@ const NARROW_PAGE = `	.topbar { padding:8px 14px; min-height:56px; }
 	table.rt.activity td.a-status { grid-row:2; grid-column:1; }
 	table.rt.activity td.a-detail { grid-row:2; grid-column:2 / -1; font-size:13px; white-space:normal; overflow-wrap:anywhere; }
 	table.rt.activity td.a-detail:empty { display:block; }
+	table.rt.contacts tr { grid-template-columns:auto auto auto minmax(0,1fr); align-items:start; }
+	table.rt.contacts td.pick { width:auto; }
+	table.rt.contacts td.k-who, table.rt.contacts td.k-alias { grid-column:2 / -1; }
+	table.rt.contacts td.k-count { grid-row:3; grid-column:3; font-size:12px; }
+	table.rt.contacts td.k-alias + td.k-count { grid-column:2; }
+	table.rt.contacts td.k-count::before { content:attr(data-label); padding-inline-end:5px; }
+	table.rt.contacts td.k-last { grid-row:3; grid-column:4; color:var(--muted); font-size:12px; text-align:end; }
+	table.rt.busiest tr { grid-template-columns:repeat(3, minmax(0,1fr)); }
+	table.rt.busiest td:first-child { grid-column:1 / -1; }
+	table.rt.busiest td + td::before { content:attr(data-label); display:block; }
 	table.rt.mailbox { table-layout:auto; }
 	table.rt.mailbox td { align-items:flex-start; }
 	table.rt.mailbox td > * { min-width:0; }
-	table.rt.mailbox td.mb-subject > .mb-subj { flex:1 1 0; min-width:0; text-align:start; }`;
+	table.rt.mailbox td.mb-subject > .mb-subj { flex:1 1 0; min-width:0; text-align:start; }
+	table.rt.mailbox tr { position:relative; }
+	table.rt.mailbox td.pick { position:absolute; width:auto; }
+	table.rt.mailbox td.pick::before { content:none; }
+	table.rt.mailbox td.pick + td { border-top:none; }
+	table.rt.mailbox td.pick:not(:empty) + td::before { padding-inline-start:30px; }`;
 
 export const STYLE = raw(`
 :root { color-scheme: light dark;
 	--bg:#f6f8fc; --card:#fff; --text:#202124; --muted:#5f6368; --line:#dadce0; --soft:#eef3fb; --hover:#e9eef6;
 	--primary:#0b57d0; --primary-text:#fff; --primary-hover:#0a4fbe; --nav-active:#d3e3fd; --nav-active-text:#041e49;
 	--danger:#b3261e; --danger-soft:#fce8e6; --ok:#146c2e; --ok-soft:#e6f4ea; --warn-soft:#fef7e0; --focus:rgba(11,87,208,.25);
+	--forwarded:#257de0; --skipped:#00b894; --failed:#f47230;
 	--radius:24px; --font: Geist, "Google Sans", Roboto, system-ui, -apple-system, "Segoe UI", "Noto Sans", "Noto Sans TC", "Noto Sans SC", "Noto Sans JP", "Noto Sans KR", "Noto Sans Arabic", "Noto Sans Devanagari", sans-serif; }
 :root[data-theme="light"] { color-scheme: light; }
 :root[data-theme="dark"] { color-scheme: dark;
 	--bg:#202124; --card:#292a2d; --text:#e8eaed; --muted:#9aa0a6; --line:#3c4043; --soft:#303134; --hover:#35363a;
 	--primary:#8ab4f8; --primary-text:#202124; --primary-hover:#aecbfa; --nav-active:#004a77; --nav-active-text:#c2e7ff;
-	--danger:#f2b8b5; --danger-soft:#3c1f1e; --ok:#81c995; --ok-soft:#1e3324; --warn-soft:#3a3220; --focus:rgba(138,180,248,.3); }
+	--danger:#f2b8b5; --danger-soft:#3c1f1e; --ok:#81c995; --ok-soft:#1e3324; --warn-soft:#3a3220; --focus:rgba(138,180,248,.3);
+	--forwarded:#338ced; --skipped:#00a888; --failed:#e76624; }
 @media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) {
 	--bg:#202124; --card:#292a2d; --text:#e8eaed; --muted:#9aa0a6; --line:#3c4043; --soft:#303134; --hover:#35363a;
 	--primary:#8ab4f8; --primary-text:#202124; --primary-hover:#aecbfa; --nav-active:#004a77; --nav-active-text:#c2e7ff;
-	--danger:#f2b8b5; --danger-soft:#3c1f1e; --ok:#81c995; --ok-soft:#1e3324; --warn-soft:#3a3220; --focus:rgba(138,180,248,.3); } }
+	--danger:#f2b8b5; --danger-soft:#3c1f1e; --ok:#81c995; --ok-soft:#1e3324; --warn-soft:#3a3220; --focus:rgba(138,180,248,.3);
+	--forwarded:#338ced; --skipped:#00a888; --failed:#e76624; } }
 * { box-sizing:border-box; }
 [hidden] { display:none !important; }
 html { -webkit-text-size-adjust:100%; }
@@ -285,6 +306,32 @@ details { margin-top:16px; } summary { cursor:pointer; color:var(--primary); fon
 table.activity td.a-when, table.activity td.a-what, table.activity th { white-space:nowrap; }
 table.activity td.a-alias code { display:inline-block; max-width:min(22rem, 24vw); word-break:normal; overflow-wrap:break-word; }
 table.activity td.a-detail { overflow-wrap:anywhere; }
+table.contacts td.k-last { white-space:nowrap; }
+table.contacts .alias-cell { align-items:center; }
+/* Statistics: headline numbers, and a chart whose sizes are SVG attributes, as the page allows no inline style. */
+.tiles { display:grid; grid-template-columns:repeat(auto-fit, minmax(128px, 1fr)); gap:10px; margin:12px 0 0; }
+.tile { position:relative; padding:12px 16px; border-radius:16px; background:var(--bg); }
+.tile dt { color:var(--muted); font-size:13px; }
+.tile dd { margin:0; font-size:26px; font-weight:600; line-height:1.3; }
+.tile dd.muted { font-size:12px; font-weight:400; }
+.tile a { color:inherit; } .tile a:hover, .tile a:focus-visible { text-decoration:none; box-shadow:none; }
+.tile a::after { content:""; position:absolute; inset:0; border-radius:16px; }
+.tile:has(a:hover) { background:var(--hover); } .tile a:focus-visible::after { box-shadow:0 0 0 3px var(--focus); }
+.legend { display:flex; flex-wrap:wrap; gap:4px 18px; margin:0 0 18px; padding:0; list-style:none; font-size:13px; }
+.legend li { display:flex; align-items:center; gap:8px; }
+.key { flex:none; width:12px; height:12px; border-radius:4px; background:var(--series); forced-color-adjust:none; }
+.s-forwarded { --series:var(--forwarded); } .s-skipped { --series:var(--skipped); } .s-failed { --series:var(--failed); }
+.chart { position:relative; display:grid; grid-template-columns:auto minmax(0,1fr); gap:0 10px; margin:0 0 8px; direction:ltr; color:var(--muted); font-size:12px; font-variant-numeric:tabular-nums; }
+.chart-y { display:flex; flex-direction:column; justify-content:space-between; height:220px; } .chart-y span { display:flex; align-items:center; justify-content:flex-end; height:0; }
+.chart-plot { display:block; width:100%; height:220px; overflow:visible; border-radius:4px; forced-color-adjust:none; } .chart-plot:focus-visible { outline:2px solid var(--primary); outline-offset:4px; }
+.chart-plot line { stroke:var(--line); shape-rendering:crispEdges; }
+.chart-plot .day { fill:transparent; } .chart-plot .day[data-on] { fill:var(--soft); }
+.chart-plot .bar { x:max(15%, 50% - 12px); width:min(70%, 24px); fill:var(--series); } .chart-plot .end { rx:min(4px, 25%); } .chart-plot .gap { fill:var(--card); } .chart-plot [data-on] .gap { fill:var(--soft); }
+.chart-x { grid-column:2; display:block; width:100%; height:24px; overflow:visible; fill:currentColor; }
+[dir=rtl] :is(.chart-x text, .chart-tip) { direction:rtl; }
+.chart-tip { position:absolute; z-index:5; top:0; padding:8px 12px; border:1px solid var(--line); border-radius:12px; background:var(--card); box-shadow:0 4px 16px rgb(0 0 0 / .18); color:var(--text); font-size:13px; white-space:nowrap; pointer-events:none; }
+.chart-tip p { display:flex; align-items:center; gap:8px; margin:2px 0; } .chart-tip p:first-child { color:var(--muted); font-size:12px; } .chart-tip .key { width:12px; height:3px; border-radius:2px; }
+table.numbers { font-variant-numeric:tabular-nums; } table.numbers th[scope=row] { white-space:nowrap; } table.numbers tr > * + * { text-align:end; }
 /* Mailbox list: fixed column widths keep long unbroken URLs in subjects or snippets from stretching the table. */
 table.mailbox { table-layout:fixed; width:100%; }
 table.mailbox th.mb-from { width:16%; }
@@ -360,7 +407,7 @@ form.inline-save input, form.inline-save select { width:100%; min-width:12ch; }
 /* How many addresses there are besides the first, which is all the column has room for. */
 form.inline-save[data-more]:not([data-more=""])::after { content:attr(data-more); color:var(--muted); font-size:12px; }
 form[data-saving] input, form[data-saving] select { border-color:var(--primary); opacity:.75; }
-table.aliases tbody tr:has(input[data-pick]:checked) { background:var(--soft); }
+table.aliases tbody tr:has(input[data-pick]:checked), table.mailbox tbody tr:has(input[data-pick]:checked), table.contacts tbody tr:has(input[data-pick]:checked) { background:var(--soft); }
 table.aliases tbody tr[data-mode="none"] td.c-alias code { opacity:.65; }
 table.aliases tbody tr[data-deleted] { opacity:.78; }
 table.aliases td.c-alias code { white-space:nowrap; }
@@ -528,6 +575,8 @@ const ICONS = {
 	trash: `<path d="M3 6h18M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2M10 11v6M14 11v6"/>`,
 	assistant: `<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/><path d="M8 9h8M8 13h5"/>`,
 	apiKeys: `<rect width="14" height="20" x="5" y="2" rx="2" ry="2"/><path d="M12 18h.01"/>`,
+	stats: `<path d="M3 3v16a2 2 0 0 0 2 2h16M8 17v-3M13 17V5M18 17V9"/>`,
+	contacts: `<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75"/>`,
 	activity: `<path d="M22 12h-2.48a2 2 0 0 0-1.93 1.46l-2.35 8.36a.25.25 0 0 1-.48 0L9.24 2.18a.25.25 0 0 0-.48 0l-2.35 8.36A2 2 0 0 1 4.49 12H2"/>`,
 	import: `<path d="M12 3v12"/><path d="m8 11 4 4 4-4"/><path d="M8 5H4a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-4"/>`,
 	signOut: `<path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9"/>`,
@@ -583,16 +632,30 @@ function themeToggle(t: Translate, path = "/"): Html {
 </form>`;
 }
 
-const ORGANIZE_PATHS = new Set(["/rules", "/labels", "/blocklist"]);
+const ACTIVITY_PATHS = new Set(["/activity", "/stats"]);
+const ORGANIZE_PATHS = new Set(["/rules", "/labels", "/blocklist", "/contacts"]);
 const SETTINGS_PATHS = new Set(["/settings", "/settings/mailbox", "/settings/ai", "/connection", "/api-keys", "/encryption", "/passkeys", "/import", "/onboarding"]);
 
-function organizeSubnav(t: Translate, current: string): Html {
-	const tab = (href: string, key: MessageKey, name: keyof typeof ICONS) =>
-		html`<a href="${href}" ${current === href ? html`aria-current="page"` : ""}>${icon(name)}<span>${t(key)}</span></a>`;
-	return html`<nav class="subnav" aria-label="${t("nav.organize")}">
-${tab("/rules", "nav.rules", "rules")}${tab("/labels", "nav.labels", "labels")}${tab("/blocklist", "nav.blocklist", "blocklist")}
+/** The tabs of pages that share one entry in the menu. */
+function subnav(t: Translate, label: MessageKey, current: string, tabs: [href: string, key: MessageKey, name: keyof typeof ICONS][]): Html {
+	return html`<nav class="subnav" aria-label="${t(label)}">
+${tabs.map(([href, key, name]) => html`<a href="${href}" ${current === href ? html`aria-current="page"` : ""}>${icon(name)}<span>${t(key)}</span></a>`)}
 </nav>`;
 }
+
+export const activitySubnav = (t: Translate, current: string): Html =>
+	subnav(t, "nav.activity", current, [
+		["/activity", "nav.activity", "activity"],
+		["/stats", "nav.stats", "stats"],
+	]);
+
+const organizeSubnav = (t: Translate, current: string): Html =>
+	subnav(t, "nav.organize", current, [
+		["/rules", "nav.rules", "rules"],
+		["/labels", "nav.labels", "labels"],
+		["/blocklist", "nav.blocklist", "blocklist"],
+		["/contacts", "alias.contacts", "contacts"],
+	]);
 
 function settingsSubnav(t: Translate, current: string): Html {
 	const tab = (href: string, key: MessageKey, name: keyof typeof ICONS, active = current === href) =>
@@ -664,7 +727,7 @@ ${themeToggle(t, options.path)}
 <form class="inline" method="post" action="/logout"><button class="ghost" title="${t("nav.signOut")}">${icon("signOut")}<span>${t("nav.signOut")}</span></button></form></header>
 <div class="shell">
 <nav class="sidebar" aria-label="aliasflare">
-${link("/", "nav.aliases", "aliases")}${link("/mailbox", "nav.mailbox", "mailbox")}${link("/activity", "nav.activity", "activity")}${link("/rules", "nav.organize", "rules", ORGANIZE_PATHS.has(cur))}${link("/settings", "nav.settings", "settings", SETTINGS_PATHS.has(cur))}
+${link("/", "nav.aliases", "aliases")}${link("/mailbox", "nav.mailbox", "mailbox")}${link("/activity", "nav.activity", "activity", ACTIVITY_PATHS.has(cur))}${link("/rules", "nav.organize", "rules", ORGANIZE_PATHS.has(cur))}${link("/settings", "nav.settings", "settings", SETTINGS_PATHS.has(cur))}
 <p class="powered">aliasflare · <a href="https://github.com/TWME-TW/aliasflare">GitHub</a></p>
 </nav>
 <div class="content">${body}</div>
@@ -766,8 +829,6 @@ export function noticeBox(notice?: Notice): Html | string {
 	return text ? html`<p class="${bad ? "notice bad" : "notice"}" role="${bad ? "alert" : "status"}">${text}</p>` : "";
 }
 
-export type ActivityItem = { kind: string; status: string; alias: string | null; detail: string | null; at: number };
-
 /** How long ago, like "3 hours ago", in the page's language. */
 /** Whether a stored timestamp can be shown as a date (a broken import could store anything). */
 const showable = (timestamp: number | null | undefined): timestamp is number =>
@@ -798,6 +859,17 @@ function getDateTimeFormatter(locale: string): Intl.DateTimeFormat {
 		dateTimeFormatters.set(locale, fmt);
 	}
 	return fmt;
+}
+
+const numberFormatters = new Map<string, Intl.NumberFormat>();
+
+export function formatNumber(value: number, locale: string): string {
+	let fmt = numberFormatters.get(locale);
+	if (!fmt) {
+		fmt = new Intl.NumberFormat(locale);
+		numberFormatters.set(locale, fmt);
+	}
+	return fmt.format(value);
 }
 
 const RELATIVE_UNITS: [Intl.RelativeTimeFormatUnit, number][] = [
@@ -835,6 +907,13 @@ function translated(t: Translate, key: string, fallback: string): string {
 function statusPill(t: Translate, status: string): Html {
 	const tone = status === "sent" || status === "done" ? "ok" : status === "failed" || status === "rejected" ? "bad" : "";
 	return html`<span class="pill ${tone}">${translated(t, `status.${status}`, status)}</span>`;
+}
+
+/** Headline numbers. The label of one that has more to see behind it is a link there. */
+export function tiles(t: Translate, items: { label: string; value: number; href?: string; note?: Html | string }[]): Html {
+	return html`<dl class="tiles">
+${items.map(({ label, value, href, note }) => html`<div class="tile"><dt>${href ? html`<a href="${href}">${label}</a>` : label}</dt><dd>${formatNumber(value, t.locale)}</dd>${note ? html`<dd class="muted">${note}</dd>` : ""}</div>`)}
+</dl>`;
 }
 
 /** Rows per page the alias and activity lists offer. */
@@ -956,7 +1035,7 @@ ${aliases.length === 0
 ${list.page > 1 ? pager(t, list.page, Math.max(list.page, lastPage), (page) => listUrl({ page: page >= list.page ? list.page : Math.max(1, Math.min(page, lastPage)) })) : ""}`
 	: html`${pager(t, list.page, lastPage, (page) => listUrl({ page }))}
 <form id="bulk" class="toolbar bulk" method="post" action="/aliases/bulk" data-bulk
- data-confirm-delete="${t("bulk.confirmDelete")}" data-confirm-forget="${t("bulk.confirmForget")}" data-none-selected="${t("bulk.noneSelected")}" data-no-labels="${t("bulk.noLabels")}">
+ data-confirm-none="${t("alias.confirmOff")}" data-confirm-delete="${t("bulk.confirmDelete")}" data-confirm-forget="${t("bulk.confirmForget")}" data-none-selected="${t("bulk.noneSelected")}" data-no-labels="${t("bulk.noLabels")}">
 <input type="hidden" name="back" value="${listUrl({})}" />
 <span class="muted" data-selected-count data-template="${t("bulk.selected", { count: "{count}" })}">${t("bulk.selected", { count: "0" })}</span>
 <select name="action" aria-label="${t("bulk.action")}" required>
@@ -982,7 +1061,7 @@ ${labels.map((label) => html`<label data-name="${label.name.toLowerCase()}"><inp
 	: ""}
 <button class="primary">${t("bulk.apply")}</button>
 </form>
-<div class="table-wrap"><table class="rt compact aliases">
+<div class="table-wrap"><table class="rt compact aliases" data-confirm-none="${t("alias.confirmOff")}">
 <thead><tr><th class="pick"><input type="checkbox" aria-label="${t("dash.selectAll")}" data-select-all /></th><th>${t("dash.colAlias")}</th><th>${t("dash.colNote")}</th><th>${t("dash.colForwardTo")}</th><th>${t("dash.colMode")}</th><th>${t("dash.colContacts")}</th><th>${t("dash.colLastUsed")}</th><th class="c-created">${t("keys.colCreated")}</th></tr></thead>
 <tbody>
 ${aliases.map((alias) => {
@@ -1043,46 +1122,56 @@ ${items.map(
 </tbody></table></div>`;
 }
 
+/** The activity list, or its download, narrowed as given. */
+function activityUrl(path: string, filter: ActivityFilter, extra: Record<string, number | false> = {}): string {
+	const params = new URLSearchParams();
+	const { query, kind, status, alias } = filter;
+	for (const [name, value] of Object.entries({ q: query, kind, status, alias, ...extra })) if (value) params.set(name, String(value));
+	const search = params.toString();
+	return search ? `${path}?${search}` : path;
+}
+
 /** Every forward and event, newest first, searchable and paged. */
 export function activityListPage(
 	t: Translate,
-	input: { items: ActivityItem[]; page: number; lastPage: number; query?: string; perPage?: number; total?: number },
+	input: { items: ActivityItem[]; page: number; lastPage: number; filter: ActivityFilter; perPage: number; total: number; /** Entries one download may have. */ exportLimit: number },
 ): Html {
-	const { items, page: current, lastPage } = input;
-	const query = input.query ?? "";
-	const perPage = input.perPage ?? DEFAULT_ACTIVITY_PAGE_SIZE;
-	const total = input.total ?? items.length;
-	const at = (changes: { page?: number; query?: string; perPage?: number }) => {
-		const nextQuery = changes.query ?? query;
-		const nextPer = changes.perPage ?? perPage;
-		const nextPage = changes.page ?? current;
-		const params = new URLSearchParams();
-		if (nextQuery) params.set("q", nextQuery);
-		if (nextPer !== DEFAULT_ACTIVITY_PAGE_SIZE) params.set("per", String(nextPer));
-		if (nextPage > 1) params.set("page", String(nextPage));
-		const search = params.toString();
-		return search ? `/activity?${search}` : "/activity";
-	};
+	const { items, page: current, lastPage, filter, perPage, total, exportLimit } = input;
+	const at = (page: number, narrowed = filter) => activityUrl("/activity", narrowed, { per: perPage !== DEFAULT_ACTIVITY_PAGE_SIZE && perPage, page: page > 1 && page });
+	const filtered = !!(filter.query || filter.kind || filter.status || filter.alias);
 	return page(
 		t("nav.activity"),
-		html`<main><section>
+		html`<main>
+${activitySubnav(t, "/activity")}
+<section>
 <h2>${t("nav.activity")}</h2>
 <form class="toolbar" method="get" action="/activity" role="search">
-<input type="search" name="q" value="${query}" placeholder="${t("activity.searchPlaceholder")}" aria-label="${t("dash.search")}" />
+${filter.alias ? html`<input type="hidden" name="alias" value="${filter.alias}" />` : ""}
+<input type="search" name="q" value="${filter.query ?? ""}" placeholder="${t("activity.searchPlaceholder")}" aria-label="${t("dash.search")}" />
+<select name="kind" aria-label="${t("dash.colWhat")}" data-autosubmit>
+<option value="">${t("activity.allKinds")}</option>
+${ACTIVITY_KINDS.map((kind) => html`<option value="${kind}" ${filter.kind === kind ? "selected" : ""}>${t(`kind.${kind}`)}</option>`)}
+</select>
+<select name="status" aria-label="${t("dash.colStatus")}" data-autosubmit>
+<option value="">${t("activity.allStatuses")}</option>
+${ACTIVITY_STATUSES.map((status) => html`<option value="${status}" ${filter.status === status ? "selected" : ""}>${t(`status.${status}`)}</option>`)}
+</select>
 <select name="per" aria-label="${t("dash.perPageLabel")}" data-autosubmit>
 ${ALIAS_PAGE_SIZES.map((size) => html`<option value="${size}" ${perPage === size ? "selected" : ""}>${t("dash.perPage", { count: String(size) })}</option>`)}
 </select>
 <button>${t("dash.searchButton")}</button>
 </form>
-<p class="muted">${t("activity.results", { count: String(total) })}${query ? html` · <a href="${at({ query: "", page: 1 })}">${t("dash.clear")}</a>` : ""}</p>
+<p class="muted">${filter.alias ? html`<a href="/aliases/${encodeURIComponent(filter.alias)}"><code>${filter.alias}</code></a> · ` : ""}${t("activity.results", { count: String(total) })}${filtered ? html` · <a href="${at(1, {})}">${t("dash.clear")}</a>` : ""}${items.length
+	? html` · <a href="${activityUrl("/export/activity.csv", filter)}" download>${t("exp.button")}</a>${total > exportLimit ? ` (${t("activity.exportLimit", { count: formatNumber(exportLimit, t.locale) })})` : ""}`
+	: ""}</p>
 ${items.length === 0
-	? html`<p class="muted">${query ? t("activity.noResults") : t("dash.nothingYet")}</p>
-${current > 1 ? pager(t, current, Math.max(current, lastPage), (page) => at({ page: page >= current ? current : Math.max(1, Math.min(page, lastPage)) })) : ""}`
-	: html`${pager(t, current, lastPage, (page) => at({ page }))}
+	? html`<p class="muted">${filtered ? t("activity.noResults") : t("dash.nothingYet")}</p>
+${current > 1 ? pager(t, current, Math.max(current, lastPage), (page) => at(page >= current ? current : Math.max(1, Math.min(page, lastPage)))) : ""}`
+	: html`${pager(t, current, lastPage, at)}
 ${activityTable(t, items)}
-${pager(t, current, lastPage, (page) => at({ page }))}`}
+${pager(t, current, lastPage, at)}`}
 </section></main>`,
-		{ t, nav: true, current: "/activity", path: at({}) },
+		{ t, nav: true, current: "/activity", path: at(current) },
 	);
 }
 
@@ -1742,11 +1831,81 @@ ${entries.map(
 	);
 }
 
+export type ContactListState = ContactFilter & { page: number; perPage: number; total: number };
+
+/** The contacts of every alias, to find one or to block, unblock or delete several. */
+export function contactsPage(t: Translate, input: { contacts: ListedContact[]; list: ContactListState; notice?: Notice }): Html {
+	const { contacts, list, notice } = input;
+	const at = (page: number) => {
+		const params = new URLSearchParams();
+		if (list.query) params.set("q", list.query);
+		if (list.blocked) params.set("filter", "blocked");
+		if (list.perPage !== DEFAULT_ALIAS_PAGE_SIZE) params.set("per", String(list.perPage));
+		if (page > 1) params.set("page", String(page));
+		const search = params.toString();
+		return search ? `/contacts?${search}` : "/contacts";
+	};
+	const lastPage = Math.max(1, Math.ceil(list.total / list.perPage));
+	const filtered = !!list.query || list.blocked;
+	const actions: Record<ContactAction, MessageKey> = { block: "alias.block", unblock: "alias.unblock", delete: "bulk.delete" };
+	return page(
+		t("alias.contacts"),
+		html`<main>
+${organizeSubnav(t, "/contacts")}
+${noticeBox(notice)}
+<section>
+<h2>${t("alias.contacts")}</h2>
+<p class="help">${t("contacts.help")}</p>
+<form class="toolbar" method="get" action="/contacts" role="search">
+<input type="search" name="q" value="${list.query}" placeholder="${t("contacts.search")}" aria-label="${t("contacts.search")}" />
+<select name="filter" aria-label="${t("dash.filter")}" data-autosubmit>
+<option value="">${t("contacts.all")}</option>
+<option value="blocked" ${list.blocked ? "selected" : ""}>${t("contacts.blocked")}</option>
+</select>
+<select name="per" aria-label="${t("dash.perPageLabel")}" data-autosubmit>
+${ALIAS_PAGE_SIZES.map((size) => html`<option value="${size}" ${list.perPage === size ? "selected" : ""}>${t("dash.perPage", { count: String(size) })}</option>`)}
+</select>
+<button>${t("dash.searchButton")}</button>
+</form>
+<p class="muted">${t("activity.results", { count: String(list.total) })}${filtered ? html` · <a href="/contacts">${t("dash.clear")}</a>` : ""}</p>
+${contacts.length === 0
+	? html`<p class="muted">${filtered ? t("contacts.noResults") : t("alias.noContacts")}</p>
+${list.page > 1 ? pager(t, list.page, Math.max(list.page, lastPage), (page) => at(page >= list.page ? list.page : Math.max(1, Math.min(page, lastPage)))) : ""}`
+	: html`${pager(t, list.page, lastPage, at)}
+<form id="bulk" class="toolbar bulk" method="post" action="/contacts/bulk" data-bulk data-confirm-delete="${t("contacts.confirmDelete")}" data-none-selected="${t("notice.nothingSelected")}">
+<input type="hidden" name="back" value="${at(list.page)}" />
+<span class="muted" data-selected-count data-template="${t("bulk.selected", { count: "{count}" })}">${t("bulk.selected", { count: "0" })}</span>
+<select name="action" aria-label="${t("bulk.choose")}" required>
+<option value="">${t("bulk.choose")}</option>
+${CONTACT_ACTIONS.map((action) => html`<option value="${action}">${t(actions[action])}</option>`)}
+</select>
+<button class="primary">${t("bulk.apply")}</button>
+</form>
+<div class="table-wrap"><table class="rt compact contacts"><thead><tr><th class="pick"><input type="checkbox" aria-label="${t("bulk.selectAll")}" data-select-all /></th><th>${t("alias.colContact")}</th><th>${t("dash.colAlias")} / ${t("alias.colReverse")}</th><th>${t("alias.colForwarded")}</th><th>${t("alias.colReplied")}</th><th>${t("hist.colLast")}</th></tr></thead><tbody>
+${contacts.map((contact) => {
+	const reverse = contactReverseAddress(contact);
+	return html`<tr>
+<td class="pick"><input type="checkbox" form="bulk" name="ids" value="${contact.id}" aria-label="${t("dash.select", { alias: contact.email })}" data-pick /></td>
+<td class="k-who">${contact.name ? html`${contact.name}<br />` : ""}${addressCode(contact.email)}${contact.blocked ? html` <span class="pill bad">${t("contacts.blocked")}</span>` : ""}</td>
+<td class="k-alias" data-label="${t("dash.colAlias")} / ${t("alias.colReverse")}"><a href="/aliases/${encodeURIComponent(contact.alias_address)}">${addressCode(contact.alias_address)}</a><br /><span class="alias-cell keep">${addressCode(reverse)}${copyButton(t, reverse)}</span></td>
+<td class="k-count" data-label="${t("alias.colForwarded")}">${formatNumber(contact.forward_count, t.locale)}</td>
+<td class="k-count" data-label="${t("alias.colReplied")}">${formatNumber(contact.reply_count, t.locale)}</td>
+<td class="k-last"><time datetime="${isoTime(contact.last_at)}" title="${when(contact.last_at, t.locale)}">${ago(contact.last_at, t.locale)}</time></td>
+</tr>`;
+})}
+</tbody></table></div>
+${pager(t, list.page, lastPage, at)}`}
+</section>
+</main>`,
+		{ t, nav: true, current: "/contacts", path: at(list.page) },
+	);
+}
+
 export function aliasPage(
 	t: Translate,
-	input: { alias: AliasRow & { recipients?: string | null }; contacts: ContactRow[]; defaultDestination: string; labels?: LabelRow[]; aliasLabels?: string[]; wkd?: Pick<WkdKeyRow, "fingerprint"> | null; notice?: Notice },
+	input: { alias: AliasRow & { recipients?: string | null }; totals: AliasStats; contacts: ContactRow[]; defaultDestination: string; labels?: LabelRow[]; aliasLabels?: string[]; wkd?: Pick<WkdKeyRow, "fingerprint"> | null; /** Mail held back from it (skippedSection). */ skipped?: Html | ""; notice?: Notice },
 ): Html {
-	const { alias, contacts, defaultDestination, notice } = input;
+	const { alias, totals, contacts, defaultDestination, notice } = input;
 	const wkd = input.wkd ?? null;
 	const aliasDomain = alias.address.slice(alias.address.lastIndexOf("@") + 1);
 	const labels = input.labels ?? [];
@@ -1788,7 +1947,7 @@ ${isDeleted
 <div class="row"><input id="destination" name="destination" type="email" multiple value="${forwardsTo(alias)}" placeholder="${defaultDestination || t("dash.default")}" aria-describedby="destination-help" /><noscript><button>${t("common.save")}</button></noscript></div>
 <p class="help" id="destination-help">${t("alias.forwardToHelp", { count: String(MAX_RECIPIENTS_PER_ALIAS) })}</p>
 </form>
-<form method="post" action="${base}/mode" data-autosave data-msg-failed="${t("link.error")}">
+<form method="post" action="${base}/mode" data-autosave data-confirm-none="${t("alias.confirmOff")}" data-msg-failed="${t("link.error")}">
 <input type="hidden" name="back" value="alias" />
 <label for="mode">${t("dash.colMode")}</label>
 <div class="row"><select id="mode" name="mode">${FORWARD_MODES.map((mode) => html`<option value="${mode.value}" ${alias.forward_mode === mode.value ? "selected" : ""}>${t(`mode.${mode.value}`)}</option>`)}</select><noscript><button>${t("common.set")}</button></noscript></div>
@@ -1809,6 +1968,17 @@ ${isDeleted
 </form>`
 		: html`<p class="muted">${t("labels.empty")} <a href="/labels">${t("labels.manage")} <span class="arrow" aria-hidden="true">→</span></a></p>`}
 </section>
+<section>
+<h2>${t("nav.stats")}</h2>
+${tiles(t, [
+	{ label: t("hist.forwarded"), value: totals.nb_forward, note: timeTag(totals.last_forward_at, t.locale), href: activityUrl("/activity", { alias: alias.address, kind: "forward", status: "sent" }) },
+	{ label: t("mb.folder.Skipped"), value: totals.nb_block, note: timeTag(totals.last_block_at, t.locale), href: activityUrl("/activity", { alias: alias.address, kind: "forward", status: "skipped" }) },
+	{ label: t("hist.replied"), value: totals.nb_reply, note: timeTag(totals.last_reply_at, t.locale), href: activityUrl("/activity", { alias: alias.address, kind: "reply", status: "sent" }) },
+	{ label: t("hist.sent"), value: totals.nb_sent, note: timeTag(totals.last_sent_at, t.locale), href: activityUrl("/activity", { alias: alias.address, kind: "send", status: "sent" }) },
+])}
+<p><a href="${activityUrl("/activity", { alias: alias.address })}">${t("nav.activity")} <span class="arrow" aria-hidden="true">→</span></a></p>
+</section>
+${input.skipped ?? ""}
 ${importedHistory(t, alias)}
 <section>
 <h2>${t("alias.contacts")}</h2>
@@ -1834,6 +2004,7 @@ ${isDeleted
 </tr>`;
 })}
 </tbody></table></div>`}
+<p><a href="/contacts">${t("contacts.all")} <span class="arrow" aria-hidden="true">→</span></a></p>
 </section>
 ${isDeleted
 	? ""

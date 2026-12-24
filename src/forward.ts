@@ -13,7 +13,7 @@ import { createsAliasesFromMail, settingsFromRows } from "./settings";
 import { headerSection, rawMessage, readLimited, type RawMessage } from "./streams";
 import { calendarOrganizers, carriesAddresses, hasOrganizer, rewriteAttachment, rewriteOrganizers } from "./attachments";
 import type { Replacement } from "./format";
-import { callWebhooks, runRules } from "./rules";
+import { activeRules, callWebhooks, runRules, withoutActions } from "./rules";
 import { anyPgpKeyFor, isPgpKeyAttachment, isPgpSignatureAttachment, sendEncrypted, sendInlineEncrypted, sendKept } from "./pgp";
 import { pgpKind, topEntity, type Entity } from "./mime";
 import { domainRowStatement, matchesSafeRegex, type DomainRow } from "./domain-settings";
@@ -26,12 +26,16 @@ import {
 	extractHeaderBlock,
 	getMailboxMessage,
 	getMailboxMessageByForwardId,
+	isOwnMail,
 	LOCAL_MAILBOX_ADDRESS,
 	maxMailboxMessageBytes,
 	readMailboxRaw,
+	RESENT_FLAG,
 	shouldStoreSkipped,
 	storeMailboxMessage,
+	updateMailboxFlags,
 	type MailboxFolder,
+	type MailboxMessage,
 	type SkipReasonKind,
 } from "./mailbox";
 
@@ -141,7 +145,12 @@ export type InboundEvent = {
 	subject?: string;
 };
 
-export type ForwardOutcome = { status: number; result: string };
+export type ForwardOutcome = {
+	status: number;
+	result: string;
+	/** Why it was not forwarded, in the words Activity shows. */
+	reason?: string;
+};
 
 /**
  * Claims a delivery so that retries and concurrent deliveries forward a message once, and reads
@@ -417,6 +426,11 @@ type ForwardInput = {
 	/** When true (Mailflare webhooks), archiving a skipped message will not trigger an external download. */
 	avoidExternalLoad?: boolean;
 	preloaded?: Preloaded;
+	/**
+	 * The message in the built-in mailbox this is, when the owner sends it on from there. What held it back (the
+	 * alias being off, a blocked sender, a rule) does not hold it back again, and it is not stored a second time.
+	 */
+	resend?: Pick<MailboxMessage, "id" | "folder">;
 };
 
 /**
@@ -490,7 +504,7 @@ async function loadSettingsAndAlias(db: D1Database, aliasAddress: string): Promi
 
 async function forwardMessage(env: Env, config: AppConfig, input: ForwardInput): Promise<ForwardOutcome> {
 	const db = env.DB;
-	const { origin } = input;
+	const { origin, resend } = input;
 	let aliasAddress = input.aliasAddress;
 	const event = { messageId: input.key, from: input.envelopeFrom };
 	const aliasDomain = domainOf(aliasAddress);
@@ -537,7 +551,7 @@ async function forwardMessage(env: Env, config: AppConfig, input: ForwardInput):
 	const aliasSource = aliasSourceOf(event.from, sourceHead === null ? null : firstAuthenticationResults(sourceHead), !!input.head);
 	const unknown = !known && (!createsHere || (await catchAllBudgetExhausted(db, settings, aliasSource)));
 	if (unknown && !input.claimUnknown) {
-		if (shouldStoreSkipped(settings, "unknown_alias")) {
+		if (!resend && shouldStoreSkipped(settings, "unknown_alias")) {
 			try {
 				const loadedRaw = await input.load();
 				await storeMailboxMessage(env, config, settings, {
@@ -579,6 +593,9 @@ async function forwardMessage(env: Env, config: AppConfig, input: ForwardInput):
 	let lastRecipientEmail: string | null = null;
 	// Accumulated forward metadata flushed in one final D1 write (instead of intermediate UPDATEs).
 	const pendingMeta: Partial<ForwardRow> = {};
+	// A try of the owner's that fails is not one more entry on the apps' list of failed deliveries: they hear of it
+	// right away, and the message is still where it was.
+	const failedAgain: Partial<ForwardRow> = resend ? { dismissed: 1 } : {};
 
 	const store = (folder: MailboxFolder, reason: string, reasonDetail: string, raw: ArrayBuffer | Uint8Array | null) =>
 		storeMailboxMessage(env, config, settings, {
@@ -617,6 +634,8 @@ async function forwardMessage(env: Env, config: AppConfig, input: ForwardInput):
 		overrideRaw?: ArrayBuffer | Uint8Array | null,
 		deferForwardLink = false,
 	): Promise<string | null> => {
+		// It is there already, and the inbox is the only folder it can still come to.
+		if (resend && (folder !== "INBOX" || resend.folder === "INBOX")) return resend.id;
 		if (!settings.mailboxEnabled) return null;
 		try {
 			// The sending server tries a failed message again, and one copy of it is enough.
@@ -649,7 +668,7 @@ async function forwardMessage(env: Env, config: AppConfig, input: ForwardInput):
 	const skip = async (reason: string, kind: SkipReasonKind = "other"): Promise<ForwardOutcome> => {
 		const archivedId = shouldStoreSkipped(settings, kind) ? await archive("Skipped", kind, reason, undefined, true) : null;
 		await finish(db, forwardId, { ...pendingMeta, ...(archivedId ? { mailbox_message_id: archivedId } : {}), status: "skipped", error: reason });
-		return { status: 200, result: `skipped: ${reason}` };
+		return { status: 200, result: `skipped: ${reason}`, reason };
 	};
 	const refuseUnknown = async (): Promise<ForwardOutcome> => {
 		const archivedId = shouldStoreSkipped(settings, "unknown_alias") ? await archive("Skipped", "unknown_alias", "no such alias", undefined, true) : null;
@@ -665,7 +684,7 @@ async function forwardMessage(env: Env, config: AppConfig, input: ForwardInput):
 		if (known && !current) return await skip("the alias was deleted", "alias_off");
 		// A known alias that is deleted or off needs nothing from Mailflare: skip before downloading.
 		if (current?.deleted_at) return await skip("the alias was deleted", "alias_off");
-		if (current?.forward_mode === "none") return await skip("forwarding is off for this alias", "alias_off");
+		if (current?.forward_mode === "none" && !resend) return await skip("forwarding is off for this alias", "alias_off");
 		// A copy this Worker sent itself is recognised from its headers, before it is read.
 		if (goesInCircles(input.headers?.get(LOOP_HEADER), ownDomains)) return await skip("already forwarded by this Worker", "other");
 		// Mail is passed through unchanged in receive-only mode, and on the Free plan when it is too
@@ -687,7 +706,7 @@ async function forwardMessage(env: Env, config: AppConfig, input: ForwardInput):
 		);
 		const destination = aliasTargets[0] ?? "";
 		if (alias.deleted_at) return await skip("the alias was deleted", "alias_off");
-		if (alias.forward_mode === "none") return await skip("forwarding is off for this alias", "alias_off");
+		if (alias.forward_mode === "none" && !resend) return await skip("forwarding is off for this alias", "alias_off");
 		if (!destination) {
 			const rawDest = alias.destination || domainRow?.default_recipient || settings.defaultDestination;
 			if (rawDest && isOwnAddress(rawDest, [...settings.aliasDomains, aliasDomain])) return await skip("destination would loop", "other");
@@ -897,10 +916,12 @@ async function forwardMessage(env: Env, config: AppConfig, input: ForwardInput):
 		const named = namedSenders(email.headers.filter((header) => header.key === "from").map((header) => header.value));
 		if (named.length > MAX_FROM_ADDRESSES) return await skip("too many From addresses", "other");
 		const otherSenders = [...named, ...(envelopeSender ? [envelopeSender] : [])];
-		const blocked = await matchBlockedSenders(db, aliasAddress, senderEmail, otherSenders);
-		if (blocked.blocklist) return await skip(`blocklist: ${blocked.blocklist.value}`, "blocked_sender");
-		if (blocked.contact) return await skip("sender is blocked", "blocked_sender");
-		if (alias.forward_mode === "no_promotions" && isPromotional(email.headers)) return await skip("promotional mail is blocked for this alias", "promotions");
+		if (!resend) {
+			const blocked = await matchBlockedSenders(db, aliasAddress, senderEmail, otherSenders);
+			if (blocked.blocklist) return await skip(`blocklist: ${blocked.blocklist.value}`, "blocked_sender");
+			if (blocked.contact) return await skip("sender is blocked", "blocked_sender");
+			if (alias.forward_mode === "no_promotions" && isPromotional(email.headers)) return await skip("promotional mail is blocked for this alias", "promotions");
+		}
 		if (email.attachments.length > MAX_ATTACHMENTS) {
 			const skipped = await skip(`${email.attachments.length} attachments (at most ${MAX_ATTACHMENTS})`, "other");
 			// With no copy in the built-in mailbox either, the sender has to learn that it did not arrive.
@@ -912,7 +933,10 @@ async function forwardMessage(env: Env, config: AppConfig, input: ForwardInput):
 		const senderName = spoofed ? null : writtenName;
 		const contact = await ensureContact(db, aliasAddress, senderEmail, senderName, settings.includeSenderInReverseAlias);
 		pendingMeta.contact_id = contact.id;
-		if (contact.blocked) return await skip("sender is blocked", "blocked_sender");
+		if (contact.blocked && !resend) return await skip("sender is blocked", "blocked_sender");
+		// A block ends the list of rules. For a message sent on in spite of it that action is taken out beforehand, so
+		// that a rule further down, one that encrypts say, still has its turn.
+		const remaining = resend && withoutActions(await activeRules(db, "forwards"), resend.folder === "INBOX" ? ["block", "quarantine", "store"] : ["block", "quarantine"]);
 		// A sender can have an address of its own (set by an unsubscribe, say).
 		const ruleSenders = [...new Set([senderEmail, ...otherSenders])];
 		const rules = await runRules(db, "forwards", {
@@ -928,7 +952,7 @@ async function forwardMessage(env: Env, config: AppConfig, input: ForwardInput):
 			aliasDescription: alias.note,
 			recipient: destination,
 			extension,
-		});
+		}, remaining);
 		await callWebhooks(config.signingSecret, rules.webhooks, { alias: aliasAddress, sender: senderEmail, subject: email.subject ?? "" }, ownHosts(config), settings.webhooksPerMinute);
 		if (rules.block) return await skip(`blocked by the rule ${rules.block}`, "rule_block");
 		if (rules.quarantineInMailbox) return await skip("quarantined by rule", "rule_block");
@@ -946,6 +970,7 @@ async function forwardMessage(env: Env, config: AppConfig, input: ForwardInput):
 				? [contact.destination]
 				: aliasTargets;
 		if (rules.storeInMailbox || (targetList.length === 1 && targetList[0] === LOCAL_MAILBOX_ADDRESS)) {
+			if (resend?.folder === "INBOX") return await skip("this mail is only kept in the built-in mailbox, where it already is", "other");
 			const local = await keepLocally();
 			const sentAt = now();
 			await db.batch([
@@ -974,7 +999,8 @@ async function forwardMessage(env: Env, config: AppConfig, input: ForwardInput):
 			return { status: 200, result: "stored in mailbox" };
 		}
 		const externalTargets = targetList.filter((addr) => addr !== LOCAL_MAILBOX_ADDRESS);
-		const alsoStoreLocal = targetList.includes(LOCAL_MAILBOX_ADDRESS);
+		// Sent on from the inbox it is there already, which does not make up for an address that did not get it.
+		const alsoStoreLocal = targetList.includes(LOCAL_MAILBOX_ADDRESS) && resend?.folder !== "INBOX";
 		const policyMap = await recipientPolicies(db, externalTargets);
 		const policies = externalTargets.map((addr) => ({ email: addr, policy: policyMap.get(normalizeEmail(addr))! }));
 		const activeTargets = policies.filter((item) => item.policy.active);
@@ -1111,12 +1137,13 @@ async function forwardMessage(env: Env, config: AppConfig, input: ForwardInput):
 			const archivedId = settings.storeFailed ? await archive("Failed", "failed", errMsg, undefined, true) : null;
 			await finish(db, forwardId, {
 				...pendingMeta,
+				...failedAgain,
 				status: "failed",
 				error: errMsg,
 				recipient_email: withoutKey[0],
 				...(archivedId ? { mailbox_message_id: archivedId } : {}),
 			});
-			return { status: 200, result: "not sent: cannot encrypt" };
+			return { status: 200, result: "not sent: cannot encrypt", reason: missingKey };
 		}
 
 		let firstResult: { messageId?: string } | undefined;
@@ -1234,13 +1261,14 @@ async function forwardMessage(env: Env, config: AppConfig, input: ForwardInput):
 		const archivedId = settings.storeFailed ? await archive("Failed", "failed", message.slice(0, 1000), undefined, true) : null;
 		await finish(db, forwardId, {
 			...pendingMeta,
+			...failedAgain,
 			...(lastRecipientEmail ? { recipient_email: lastRecipientEmail } : {}),
 			...(archivedId ? { mailbox_message_id: archivedId } : {}),
 			status: "failed",
 			error: message.slice(0, 1000),
 		});
 		console.error("Forward failed", event.messageId, message);
-		return { status: 500, result: "failed" };
+		return { status: 500, result: "failed", reason: message };
 	}
 }
 
@@ -1277,15 +1305,14 @@ async function sendToEach<T>(targets: T[], addressOf: (target: T) => string, sen
 	return { reached, failures };
 }
 
-/** Re-sends a stored mailbox message (e.g. from Failed or Skipped) through the forwarding pipeline. */
+/**
+ * Forwards a message from the built-in mailbox (Failed or Skipped, say) because the owner asks for it: it goes
+ * out even when its alias is off or its sender blocked.
+ */
 export async function resendMailboxMessage(env: Env, config: AppConfig, messageId: string): Promise<{ ok: boolean; detail: string }> {
 	const msg = await getMailboxMessage(env.DB, messageId);
 	if (!msg || !msg.alias_address) return { ok: false, detail: "Message not found or has no target alias." };
-	// A Sent copy or failed outbound send/reply is the owner's own outbound mail (from_address is the alias):
-	// resending it through forwardMessage would push the user's own mail back through the inbound pipeline.
-	if (msg.folder === "Sent" || msg.reason === "smtp_failed" || (msg.from_address === msg.alias_address && msg.to_address !== msg.alias_address)) {
-		return { ok: false, detail: "An outbound message cannot be resent through inbound forwarding." };
-	}
+	if (isOwnMail(msg)) return { ok: false, detail: "An outbound message cannot be resent through inbound forwarding." };
 	const raw = await readMailboxRaw(env, config, msg);
 	if (!raw) return { ok: false, detail: "No raw message copy is stored for this entry." };
 	// Copied only when it is a part of a larger buffer: it can be 25 MB.
@@ -1297,14 +1324,17 @@ export async function resendMailboxMessage(env: Env, config: AppConfig, messageI
 		origin: config.siteOrigin,
 		load: async () => ({ mailboxId: "", raw: rawBuffer }),
 		size: raw.byteLength,
+		resend: { id: msg.id, folder: msg.folder },
 	});
-	if (outcome.status === 200 && (outcome.result === "forwarded" || outcome.result === "stored in mailbox" || outcome.result === "passed through")) {
-		if (msg.forward_id) {
-			await env.DB.prepare("UPDATE forwards SET resent_at = ?, updated_at = ? WHERE id = ?").bind(now(), now(), msg.forward_id).run();
-		}
+	if (outcome.status === 200 && (outcome.result === "forwarded" || outcome.result === "stored in mailbox")) {
+		// It is out: an error in marking it must not make the owner send it again.
+		await Promise.all([
+			updateMailboxFlags(env.DB, msg.id, { add: [RESENT_FLAG] }, msg),
+			...(msg.forward_id ? [env.DB.prepare("UPDATE forwards SET resent_at = ?, updated_at = ? WHERE id = ?").bind(now(), now(), msg.forward_id).run()] : []),
+		]).catch((error) => console.error("Resent, but marking it failed", msg.id, error instanceof Error ? error.message : error));
 		return { ok: true, detail: outcome.result };
 	}
-	return { ok: false, detail: outcome.result };
+	return { ok: false, detail: outcome.reason ?? outcome.result };
 }
 
 /** Re-sends a failed delivery by its forwards.id (addy.io POST /v1/failed-deliveries/:id/resend). */

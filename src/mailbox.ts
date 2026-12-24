@@ -6,7 +6,7 @@
 import PostalMime, { type Email } from "postal-mime";
 import type { AppConfig } from "./config";
 import { newId, now } from "./db";
-import { cleanSubjectLine, likePattern } from "./format";
+import { cleanSubjectLine, likePattern, parseBareEmail } from "./format";
 import type { Settings } from "./settings";
 import { deleteRawBlob, getRawBlob, getRawBlobBody, prepareD1BlobPut, putRawBlob, resolveStorageBackend } from "./storage";
 
@@ -73,6 +73,19 @@ export function parseFlags(raw: string): string[] {
 
 function hydrate(row: MailboxMessageRow): MailboxMessage {
 	return { ...row, flags: parseFlags(row.flags) };
+}
+
+/** On a message the owner had forwarded from here: the keyword mail apps know from RFC 5788, so they show it too. */
+export const RESENT_FLAG = "$Forwarded";
+
+/** A copy of what the owner sent, or a send or reply that failed: the alias is its sender, and forwarding would bring it back to them. */
+export function isOwnMail(msg: Pick<MailboxMessageRow, "folder" | "reason" | "alias_address" | "from_address" | "to_address">): boolean {
+	return msg.folder === "Sent" || msg.reason === "smtp_failed" || (msg.from_address === msg.alias_address && msg.to_address !== msg.alias_address);
+}
+
+/** Whether a message can be forwarded from here: mail that came in for an alias, of which more than the headers is kept. */
+export function canResend(msg: MailboxMessage): boolean {
+	return !!msg.alias_address && msg.storage_kind !== "headers_only" && !isOwnMail(msg);
 }
 
 /** Whether a skipped message with this reason should be saved into the Skipped folder. */
@@ -752,8 +765,8 @@ export async function folderStats(db: D1Database, only?: MailboxFolder): Promise
 
 export async function listMailboxMessages(
 	db: D1Database,
-	/** `withoutSnippet` keeps the search out of the messages' text. */
-	query: { folder?: MailboxFolder | "all"; search?: string; unreadOnly?: boolean; withoutSnippet?: boolean; limit: number; offset: number },
+	/** `alias` is one alias's whole address. `withoutSnippet` keeps the search out of the messages' text. */
+	query: { folder?: MailboxFolder | "all"; alias?: string; search?: string; unreadOnly?: boolean; withoutSnippet?: boolean; limit: number; offset: number },
 ): Promise<{ messages: MailboxMessage[]; total: number }> {
 	const where: string[] = [];
 	const params: unknown[] = [];
@@ -764,6 +777,10 @@ export async function listMailboxMessages(
 		where.push("folder != 'Trash'");
 	}
 	if (query.unreadOnly) where.push("flags NOT LIKE '%\"\\\\Seen\"%'");
+	if (query.alias) {
+		where.push("alias_address = ?");
+		params.push(query.alias);
+	}
 	// Mailflare-inspired structured search: from:, to:, subject:, reason:, is:unread, is:read, is:starred, plus free-text terms.
 	if (query.search?.trim()) {
 		const tokens = query.search.trim().slice(0, 200).match(/(?:[^\s"]+|"[^"]*")+/g) ?? [];
@@ -788,6 +805,12 @@ export async function listMailboxMessages(
 			if (colon > 0) {
 				const key = lower.slice(0, colon);
 				const val = lower.slice(colon + 1);
+				// A whole address means that alias, not every one whose address ends in it.
+				if (key === "alias" && parseBareEmail(val)) {
+					where.push("alias_address = ?");
+					params.push(val);
+					continue;
+				}
 				if (val && (key === "from" || key === "to" || key === "subject" || key === "reason" || key === "alias")) {
 					const like = likePattern(val);
 					const col =

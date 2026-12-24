@@ -184,6 +184,7 @@ const ERROR_NOTICE_KEYS = new Set<MessageKey>([
 	"notice.badWorkerName",
 	"notice.needCloudflareToken",
 	"notice.bulkBad",
+	"notice.nothingSelected",
 	"notice.newExists",
 	"notice.newBadPrefix",
 	"notice.newBadDomain",

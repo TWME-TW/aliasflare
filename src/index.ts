@@ -18,7 +18,7 @@ import {
 	takeChallengeCookie,
 	type AppEnv,
 } from "./auth";
-import { activityPageStmt, activityTotalStmt } from "./activity";
+import { ACTIVITY_KINDS, ACTIVITY_STATUSES, activityExportLimit, activityPageStmt, activityTotalStmt, exportActivity, type ActivityFilter, type ActivityItem } from "./activity";
 import { chatState, decide, deleteChat, forkChat, listChats, MAX_CHAT_SEARCH_LENGTH, MAX_MESSAGE_LENGTH, runTurn, searchChats, stopChat, stopRequested, type TurnEvent } from "./ai/agent";
 import { readMail } from "./ai/mail";
 import { contents, encryptionDependsOnOrder, freesOthers, releasesKept, weakensEncryption } from "./ai/rules";
@@ -39,7 +39,7 @@ import { ConfigError, DOMAIN_PATTERN, envOverrides, isWorkersPlan, loadConfig, m
 import { customValues, fillTemplate, isOutboundProvider, normalizeOutboundOptions, parseHeaderLines, SES_REGION, type OutboundOptions } from "./outbound";
 import { aliasDomainOfReverse, clashingDomain, contactReverseAddress, isOwnAddress } from "./domains";
 import { verifyWebhookSignature } from "./crypto";
-import { deleteAliasStatement, restoreAliasStatement, ensureAlias, ensureContact, getAlias, isForwardMode, newId, now, recordEvent, setForwardMode, type AliasRow, type BlocklistRow, type ContactRow } from "./db";
+import { deleteAliasStatement, restoreAliasStatement, ensureAlias, ensureContact, eventStatement, getAlias, isForwardMode, newId, now, recordEvent, setForwardMode, type AliasRow, type BlocklistRow, type ContactRow } from "./db";
 import { domainRowStatement, getDomainRow, type DomainRow } from "./domain-settings";
 import { parseBareEmail, parseInlineSend, cleanAttachment, cleanDisplayName, cleanSubjectLine, domainOf, extractEmail, hostnameOf, isPublicHost, likePattern, MAX_NOTE_LENGTH, normalizeEmail, pageParam } from "./format";
 import { dmarcVerifiedSender, GAVE_UP, handleDirectInbound, handleInbound, resendMailboxMessage, type InboundEvent } from "./forward";
@@ -58,7 +58,7 @@ import {
 	updateMailboxFlags,
 	type MailboxFolder,
 } from "./mailbox";
-import { DEFAULT_MAILBOX_PAGE_SIZE, mailboxComposePage, mailboxDetailPage, mailboxListPage } from "./mailbox-ui";
+import { DEFAULT_MAILBOX_PAGE_SIZE, mailboxComposePage, mailboxDetailPage, mailboxListPage, skippedSection } from "./mailbox-ui";
 import { listMailflareEmails, mailflareConfig, sendViaMailflare } from "./mailflare";
 import { buildMime, newMessageId } from "./mime";
 import { sendOutbound } from "./outbound";
@@ -103,6 +103,7 @@ import { checkRecoveryCode, endRecoveryCode, mailRecoveryNotice, makeRecoveryCod
 import { deviceLabel, listSessions, sessionHandle, type SessionRow } from "./sessions";
 import { addressedTo, handleReverseAliasMail, NOT_ADDRESSED } from "./reply";
 import { blockStatement, parseBlockEntries } from "./blocklist";
+import { changeContacts, CONTACT_ACTIONS, listContacts } from "./contacts";
 import { createLabel, deleteLabel, LabelError, labelsOf, listLabels, MAX_LABELS, setAliasLabels, toggleAliasLabels, updateLabel } from "./labels";
 import { ruleNotice } from "./rule-text";
 import { cleanRule, createRule, decidingNote, deleteRule, getRule, listRules, MAX_CONDITIONS, MAX_RULES, MAX_VALUE_LENGTH, MAX_VALUES, moveRule, RuleError, runRules, setRuleActive, unusableRules, updateRule, webhookKey, webhookUrls, type Rule } from "./rules";
@@ -112,6 +113,7 @@ import {
 	aliasPage,
 	apiKeysPage,
 	blocklistPage,
+	contactsPage,
 	encryptionPage,
 	labelsPage,
 	ruleEditPage,
@@ -134,9 +136,10 @@ import {
 	activityListPage,
 	DEFAULT_ACTIVITY_PAGE_SIZE,
 	DEFAULT_ALIAS_PAGE_SIZE,
-	type ActivityItem,
 	type Notice,
 } from "./ui";
+import { aliasTotals, DEFAULT_STATS_DAYS, mailStats, STATS_DAYS, timeZoneOf } from "./stats";
+import { statsPage } from "./stats-ui";
 import { rawMessage, readLimited, readTextLimited } from "./streams";
 import { clientKey } from "./ratelimit";
 import { cleanUp } from "./cleanup";
@@ -1081,10 +1084,16 @@ app.post("/mailbox/compose", async (c) => {
 			await sendOutbound(c.env, config, { from: fromHeader, to: toAddr, subject, text });
 		}
 	} catch (error) {
-		console.error("Mailbox compose failed:", error instanceof Error ? error.message : error);
+		const why = error instanceof Error ? error.message : String(error);
+		console.error("Mailbox compose failed:", why);
+		await recordEvent(c.env.DB, { kind: "send", aliasAddress: alias.address, status: "failed", detail: `Not sent to ${toAddr}: ${why}` }).catch(() => undefined);
 		return redirectWithNotice(c, "/mailbox/compose", "notice.mbSendFailed");
 	}
-	// The message is out: a copy that cannot be kept must not read as a failure, or it is sent twice.
+	// The message is out: a record or a copy that cannot be kept must not read as a failure, or it is sent twice.
+	await c.env.DB.batch([
+		eventStatement(c.env.DB, { kind: "send", aliasAddress: alias.address, status: "sent", detail: `Sent to ${toAddr} from the dashboard` }),
+		c.env.DB.prepare("UPDATE aliases SET last_used_at = ? WHERE address = ?").bind(now(), alias.address),
+	]).catch((error) => console.error("Sent, but recording it failed:", error instanceof Error ? error.message : error));
 	if (settings.mailboxEnabled && settings.storeSentCopy) {
 		try {
 			const rawMime = buildMime({ from: fromHeader, to: toAddr, subject, text }, newMessageId(fromHeader));
@@ -1184,8 +1193,31 @@ app.get("/mailbox/:id/attachment/:index", async (c) => {
 
 app.post("/mailbox/:id/resend", async (c) => {
 	const id = c.req.param("id");
-	const outcome = await resendMailboxMessage(c.env, c.get("config"), id);
-	return redirectWithNotice(c, `/mailbox/${encodeURIComponent(id)}`, outcome.ok ? "notice.mbResent" : "notice.mbResendFailed");
+	const { ok, detail } = await resendMailboxMessage(c.env, c.get("config"), id);
+	return savedNotice(c, `/mailbox/${encodeURIComponent(id)}`, ok ? "notice.mbResent" : "notice.mbResendFailed", ok, ok ? undefined : { reason: detail.slice(0, 200) });
+});
+
+/**
+ * Messages one request forwards. Each takes about a dozen queries and has to be read, and a request on the Free
+ * plan has room for little more. The page's script sends a request for each message, so this is for browsers without it.
+ */
+const RESEND_AT_ONCE = { free: 2, paid: 25 };
+
+app.post("/mailbox/resend", async (c) => {
+	const form = await c.req.parseBody({ all: true });
+	const back = safeLocalPath(typeof form.back === "string" ? form.back : "/mailbox");
+	const ids = [...new Set([form.ids].flat().filter((id): id is string => typeof id === "string" && !!id))];
+	if (!ids.length) return redirectWithNotice(c, back, "notice.nothingSelected");
+	const config = c.get("config");
+	let count = 0;
+	let reason = "";
+	for (const id of ids.slice(0, RESEND_AT_ONCE[config.workersPlan])) {
+		const { ok, detail } = await resendMailboxMessage(c.env, config, id);
+		if (ok) count += 1;
+		else reason = detail;
+	}
+	if (!count) return redirectWithNotice(c, back, "notice.mbResendFailed", { reason: reason.slice(0, 200) });
+	return redirectWithNotice(c, back, "notice.mbResentCount", { count: String(count), total: String(ids.length) });
 });
 
 app.post("/mailbox/:id/read", async (c) => {
@@ -1209,17 +1241,34 @@ app.post("/mailbox/:id/delete", async (c) => {
 	return redirectWithNotice(c, "/mailbox?folder=Trash", "notice.mbDeleted");
 });
 
+/** What the address asks the activity list to show. A kind or status there is not is no filter. */
+function activityFilter(c: C): ActivityFilter {
+	const oneOf = <T extends string>(name: string, values: readonly T[]) => values.find((value) => value === c.req.query(name)) ?? "";
+	return {
+		query: (c.req.query("q") ?? "").trim().slice(0, 100),
+		kind: oneOf("kind", ACTIVITY_KINDS),
+		status: oneOf("status", ACTIVITY_STATUSES),
+		alias: normalizeEmail((c.req.query("alias") ?? "").slice(0, 320)),
+	};
+}
+
 app.get("/activity", async (c) => {
 	const db = c.env.DB;
-	const query = (c.req.query("q") ?? "").trim().slice(0, 100);
+	const filter = activityFilter(c);
 	const page = pageParam(c.req.query("page"), 1);
 	const requestedSize = Number(c.req.query("per"));
 	const perPage = (ALIAS_PAGE_SIZES as readonly number[]).includes(requestedSize) ? requestedSize : DEFAULT_ACTIVITY_PAGE_SIZE;
-	const [itemsRes, totalRes] = await db.batch([activityPageStmt(db, perPage, (page - 1) * perPage, query), activityTotalStmt(db, query)]);
+	const [itemsRes, totalRes] = await db.batch([activityPageStmt(db, perPage, (page - 1) * perPage, filter), activityTotalStmt(db, filter)]);
 	const items = (itemsRes?.results ?? []) as ActivityItem[];
 	const total = Number((totalRes?.results?.[0] as { total?: number } | undefined)?.total ?? 0);
 	const lastPage = Math.max(1, Math.ceil(total / perPage));
-	return c.html(activityListPage(c.get("t"), { items, page, lastPage, query, perPage, total }));
+	return c.html(activityListPage(c.get("t"), { items, page, lastPage, filter, perPage, total, exportLimit: activityExportLimit(c.get("config").workersPlan) }));
+});
+
+app.get("/stats", async (c) => {
+	const days = STATS_DAYS.find((count) => String(count) === c.req.query("days")) ?? DEFAULT_STATS_DAYS;
+	const timeZone = timeZoneOf(c.req.raw);
+	return c.html(statsPage(c.get("t"), { stats: await mailStats(c.env.DB, days, timeZone), days, timeZone }));
 });
 
 const ALIAS_FILTERS = ["all", "active", "disabled", "pinned", "deleted"] as const;
@@ -1969,6 +2018,26 @@ app.post("/blocklist/:id/delete", async (c) => {
 	return redirectWithNotice(c, "/blocklist", "notice.unblocked");
 });
 
+// ---------- Contacts of all aliases ----------
+
+app.get("/contacts", async (c) => {
+	const filter = { query: (c.req.query("q") ?? "").trim().slice(0, 320), blocked: c.req.query("filter") === "blocked" };
+	const page = pageParam(c.req.query("page"), 1);
+	const requestedSize = Number(c.req.query("per"));
+	const perPage = (ALIAS_PAGE_SIZES as readonly number[]).includes(requestedSize) ? requestedSize : DEFAULT_ALIAS_PAGE_SIZE;
+	const { contacts, total } = await listContacts(c.env.DB, filter, perPage, (page - 1) * perPage);
+	return c.html(contactsPage(c.get("t"), { contacts, list: { ...filter, page, perPage, total }, notice: noticeFrom(c) }));
+});
+
+app.post("/contacts/bulk", async (c) => {
+	const form = await c.req.parseBody({ all: true });
+	const back = typeof form.back === "string" && /^\/contacts(\?|$)/.test(form.back) ? safeLocalPath(form.back) : "/contacts";
+	const action = CONTACT_ACTIONS.find((name) => name === form.action);
+	const ids = [...new Set([form.ids].flat().filter((id): id is string => typeof id === "string" && !!id))].slice(0, 500);
+	if (!action || !ids.length) return redirectWithNotice(c, back, "notice.nothingSelected");
+	return redirectWithNotice(c, back, "notice.contactsDone", { count: String(await changeContacts(c.env.DB, ids, action)) });
+});
+
 // ---------- PGP encryption ----------
 
 const PGP_NOTICES: Record<PgpError["reason"], MessageKey> = {
@@ -2186,15 +2255,18 @@ const IMPORT_SOURCES = {
 	csv: { label: "CSV", server: "", fetch: null },
 } as const;
 
-// Every alias as CSV, for a backup or to move elsewhere; the import below reads it back.
-app.get("/export/aliases.csv", async (c) => {
-	const day = new Date().toISOString().slice(0, 10);
-	return c.body(await exportAliases(c.env.DB), 200, {
+const csvFile = (c: C, name: string, csv: string) =>
+	c.body(csv, 200, {
 		"Content-Type": "text/csv; charset=utf-8",
-		"Content-Disposition": `attachment; filename="aliasflare-aliases-${day}.csv"`,
+		"Content-Disposition": `attachment; filename="aliasflare-${name}-${new Date().toISOString().slice(0, 10)}.csv"`,
 		"Cache-Control": "no-store",
 	});
-});
+
+// Every alias as CSV, for a backup or to move elsewhere; the import below reads it back.
+app.get("/export/aliases.csv", async (c) => csvFile(c, "aliases", await exportAliases(c.env.DB)));
+
+// The activity list as it is filtered on its page, up to a number of entries.
+app.get("/export/activity.csv", async (c) => csvFile(c, "activity", await exportActivity(c.env.DB, activityFilter(c), activityExportLimit(c.get("config").workersPlan))));
 
 app.get("/import", async (c) => {
 	const settings = await pageSettings(c);
@@ -2888,21 +2960,29 @@ app.post("/aliases/:address/note", async (c) => {
 	return redirectWithNotice(c, back, result.meta.changes > 0 ? "notice.noteSaved" : "notice.aliasMissing");
 });
 
+/** Of the mail held back from an alias, its page shows the latest. The mailbox has all of it. */
+const SKIPPED_ON_ALIAS_PAGE = 10;
+
 app.get("/aliases/:address", async (c) => {
 	const db = c.env.DB;
 	const address = normalizeEmail(c.req.param("address"));
 	// Everything on the page at once: the alias, its contacts and labels, and all labels.
-	const [alias, { results: contacts }, labels, chosen, { defaultDestination }, wkd] = await Promise.all([
+	const [alias, { results: contacts }, labels, chosen, { defaultDestination }, wkd, totals, skipped] = await Promise.all([
 		db.prepare(`SELECT aliases.*, ${RECIPIENTS_OF_ALIAS} AS recipients FROM aliases WHERE address = ?`).bind(address).first<AliasRow & { recipients: string | null }>(),
 		db.prepare("SELECT * FROM contacts WHERE alias_address = ? ORDER BY COALESCE(last_forward_at, created_at) DESC LIMIT 1000").bind(address).all<ContactRow>(),
 		listLabels(db),
 		labelsOf(db, [address]),
 		pageSettings(c),
 		wkdKeyOf(db, address),
+		aliasTotals(db, address),
+		listMailboxMessages(db, { folder: "Skipped", alias: address, limit: SKIPPED_ON_ALIAS_PAGE, offset: 0 }),
 	]);
-	if (!alias) return c.notFound();
+	if (!alias || !totals) return c.notFound();
+	const t = c.get("t");
 	const aliasLabels = (chosen.get(address) ?? []).map((label) => label.id);
-	return c.html(aliasPage(c.get("t"), { alias, contacts, defaultDestination, labels, aliasLabels, wkd, notice: noticeFrom(c) }));
+	// Nothing goes out for a deleted alias, so there is nothing to pick from before it is restored.
+	const heldBack = alias.deleted_at ? "" : skippedSection(t, address, skipped);
+	return c.html(aliasPage(t, { alias, totals, contacts, defaultDestination, labels, aliasLabels, wkd, skipped: heldBack, notice: noticeFrom(c) }));
 });
 
 const WKD_NOTICES: Record<PgpError["reason"] | WkdError["reason"], MessageKey> = {

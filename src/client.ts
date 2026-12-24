@@ -541,6 +541,39 @@ export const APP_SCRIPT = `(() => {
     if (action) action.addEventListener("change", () => showValue(true));
     showValue(false);
     refresh();
+    // One request for each row picked, where a single one for all could take more than the Workers Free plan
+    // gives it. What is done is marked in its row and can no longer be picked; what failed stays picked.
+    const askForEach = async (path) => {
+      const chosen = picks().filter((box) => box.checked);
+      const button = bulk.querySelector("button");
+      const label = button.textContent;
+      button.disabled = true;
+      button.setAttribute("aria-busy", "true");
+      let count = 0;
+      let problem = "";
+      for (const [index, box] of chosen.entries()) {
+        button.textContent = label + " " + (index + 1) + " / " + chosen.length;
+        const result = await fetch(path.replace("{id}", encodeURIComponent(box.value)), {
+          method: "POST",
+          headers: { "X-Autosave": "1", Accept: "application/json" },
+          credentials: "same-origin",
+        }).then((response) => response.json()).catch(() => null);
+        if (result && result.ok) {
+          count += 1;
+          box.closest("tr").querySelector("[data-done]").hidden = false;
+          box.remove();
+          refresh();
+        } else {
+          problem = (result && (result.message || result.error)) || bulk.dataset.msgFailed;
+          // Not an answer of this page's: signed out, or offline. The next one would not fare better.
+          if (!result) break;
+        }
+      }
+      button.textContent = label;
+      button.disabled = false;
+      button.removeAttribute("aria-busy");
+      show(bulk.dataset.msgDone.replace("{count}", String(count)).replace("{total}", String(chosen.length)) + (problem ? " " + problem : ""), !problem);
+    };
     bulk.addEventListener("submit", (event) => {
       if (!picks().some((box) => box.checked)) {
         event.preventDefault();
@@ -556,8 +589,16 @@ export const APP_SCRIPT = `(() => {
         show(labelMenu.dataset.none || bulk.dataset.noLabels, false);
         return;
       }
-      const question = chosen === "delete" ? bulk.dataset.confirmDelete : chosen === "forget" ? bulk.dataset.confirmForget : "";
-      if (question && !confirm(question)) event.preventDefault();
+      // data-confirm-delete is the question before the action "delete", and so on.
+      const question = chosen && bulk.dataset["confirm" + chosen[0].toUpperCase() + chosen.slice(1)];
+      if (question && !confirm(question)) {
+        event.preventDefault();
+        return;
+      }
+      if (bulk.dataset.each) {
+        event.preventDefault();
+        return askForEach(bulk.dataset.each);
+      }
     });
   }
 
@@ -668,6 +709,8 @@ export const APP_SCRIPT = `(() => {
     // Saves run one after another, so an older change can never land after a newer one.
     let queue = Promise.resolve();
     let lastSent = new URLSearchParams(new FormData(form)).toString();
+    const mode = form.querySelector("select[name=mode]");
+    let shownMode = mode && mode.value;
     form._syncLastSent = (name, val) => {
       if (lastSent === null) return;
       if (name === undefined) {
@@ -688,6 +731,15 @@ export const APP_SCRIPT = `(() => {
           redirect.focus();
           return;
         }
+      }
+      // Forwarding nothing stops an alias's mail: a slip in the menu is asked about, and taken back.
+      if (mode && target === mode) {
+        const asked = mode.value === "none" && mode.closest("[data-confirm-none]");
+        if (asked && !confirm(asked.dataset.confirmNone)) {
+          mode.value = shownMode;
+          return;
+        }
+        shownMode = mode.value;
       }
       const body = new URLSearchParams(new FormData(form)).toString();
       // Enter in a field fires both submit and change: the same values are sent once.
@@ -784,6 +836,61 @@ export const APP_SCRIPT = `(() => {
       }
     } catch {}
   }
+  // The statistics chart: the day under the pointer, or the one the arrow keys reach, shows its numbers.
+  // They are read from the table below the chart, where everybody finds them.
+  const chart = document.querySelector("[data-chart]");
+  const numbers = chart && document.getElementById(chart.dataset.chart);
+  if (numbers) {
+    const plot = chart.querySelector(".chart-plot");
+    const tip = chart.querySelector("[data-chart-tip]");
+    const days = [...plot.querySelectorAll(".day")];
+    const keys = [...document.querySelectorAll(".legend .key")];
+    const names = [...numbers.tHead.rows[0].cells].map((cell) => cell.textContent);
+    // The table has the newest day first.
+    const rows = [...numbers.tBodies[0].rows].reverse();
+    let shown = -1;
+    const showDay = (index) => {
+      if (index === shown) return;
+      if (days[shown]) days[shown].removeAttribute("data-on");
+      shown = index;
+      tip.hidden = index < 0;
+      if (index < 0) return;
+      days[index].setAttribute("data-on", "");
+      const cells = [...rows[index].cells].map((cell) => cell.textContent);
+      const day = document.createElement("p");
+      day.textContent = cells[0];
+      tip.replaceChildren(day, ...keys.map((key, i) => {
+        const line = document.createElement("p");
+        const value = document.createElement("b");
+        value.textContent = cells[i + 1];
+        line.append(key.cloneNode(), value, names[i + 1]);
+        return line;
+      }));
+      // Beside the day, on the side with more room, so that it does not cover the column it is about.
+      const frame = chart.getBoundingClientRect();
+      const box = plot.getBoundingClientRect();
+      const middle = box.left - frame.left + ((index + 0.5) / days.length) * box.width;
+      const left = index < days.length / 2 ? middle + 20 : middle - 20 - tip.offsetWidth;
+      tip.style.left = Math.max(0, Math.min(left, frame.width - tip.offsetWidth)) + "px";
+    };
+    const dayAt = (event) => {
+      const box = plot.getBoundingClientRect();
+      return Math.max(0, Math.min(days.length - 1, Math.floor(((event.clientX - box.left) / box.width) * days.length)));
+    };
+    plot.addEventListener("pointermove", (event) => showDay(dayAt(event)));
+    plot.addEventListener("pointerdown", (event) => showDay(dayAt(event)));
+    plot.addEventListener("pointerleave", () => showDay(-1));
+    plot.setAttribute("tabindex", "0");
+    plot.addEventListener("focus", () => { if (shown < 0 && plot.matches(":focus-visible")) showDay(days.length - 1); });
+    plot.addEventListener("blur", () => showDay(-1));
+    plot.addEventListener("keydown", (event) => {
+      const last = days.length - 1;
+      const to = { ArrowLeft: Math.max(0, shown - 1), ArrowRight: Math.min(last, shown + 1), Home: 0, End: last, Escape: -1 }[event.key];
+      if (to === undefined) return;
+      event.preventDefault();
+      showDay(to);
+    });
+  }
   // On a phone the menu is one row that scrolls sideways: keep it where it was from page to page,
   // and bring the current page's link into view when it would be hidden.
   const nav = document.querySelector("nav.sidebar");
@@ -803,6 +910,13 @@ export const APP_SCRIPT = `(() => {
     const remember = () => { try { sessionStorage.setItem(KEY, String(Math.round(nav.scrollLeft))); } catch {} };
     nav.addEventListener("scroll", remember, { passive: true });
     addEventListener("pagehide", remember);
+  }
+  // So are the tabs of a page, where the last ones start beyond the edge.
+  const tab = document.querySelector("nav.subnav a[aria-current]");
+  if (tab) {
+    const row = tab.parentElement.getBoundingClientRect();
+    const own = tab.getBoundingClientRect();
+    if (own.left < row.left || own.right > row.right) tab.parentElement.scrollLeft += (own.left + own.right - row.left - row.right) / 2;
   }
 
   // Turning a page keeps the pager that was clicked where it was on the screen, so the next click
