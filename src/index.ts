@@ -2044,7 +2044,7 @@ app.post("/contacts/bulk", async (c) => {
 	const action = CONTACT_ACTIONS.find((name) => name === form.action);
 	const ids = [...new Set([form.ids].flat().filter((id): id is string => typeof id === "string" && !!id))].slice(0, 500);
 	if (!action || !ids.length) return redirectWithNotice(c, back, "notice.nothingSelected");
-	return redirectWithNotice(c, back, "notice.contactsDone", { count: String(await changeContacts(c.env.DB, ids, action)) });
+	return redirectWithNotice(c, back, "notice.contactsDone", { count: String((await changeContacts(c.env.DB, ids, action)).length) });
 });
 
 // ---------- PGP encryption ----------

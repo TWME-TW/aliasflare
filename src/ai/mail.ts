@@ -5,13 +5,15 @@
  */
 import PostalMime from "postal-mime";
 import type { AppConfig } from "../config";
-import { deleteMailboxMessagesInFolder, getMailboxMessage, isMailboxFolder, listMailboxMessages, MAILBOX_FOLDERS, moveMailboxMessages, readMailboxRaw, type MailboxFolder } from "../mailbox";
+import { canResend, deleteMailboxMessagesInFolder, getMailboxMessage, isMailboxFolder, listMailboxMessages, MAILBOX_FOLDERS, moveMailboxMessages, readMailboxRaw, type MailboxFolder, type MailboxMessageRow } from "../mailbox";
 import { htmlToPlainText } from "../pgp";
 
 type Json = Record<string, unknown>;
 
 export const MAX_MAIL_READ = 5;
 export const MAX_MAIL_MOVE = 50;
+/** Messages forwarded with one approval. Each takes about a dozen queries, and of the 50 of a Free plan request the approval itself takes 15. */
+export const MAX_MAIL_RESEND = { free: 1, paid: 25 } as const;
 const MAX_LISTED = 50;
 /** Characters of one message's text that the assistant gets. */
 const MAX_TEXT = 8_000;
@@ -60,20 +62,25 @@ export async function listMail(db: D1Database, args: Json): Promise<{ data: unkn
 	};
 }
 
-/** The messages the model named, as the card shows them. */
-export async function mailRefs(db: D1Database, given: unknown, max: number, readable: boolean): Promise<{ messages: MailRef[] } | { error: string }> {
+/** The messages the model named, as the card shows them. `to` is what they have to be fit for beyond being moved. */
+export async function mailRefs(db: D1Database, given: unknown, max: number, to?: "read" | "forward"): Promise<{ messages: MailRef[] } | { error: string }> {
 	if (!Array.isArray(given) || !given.length || given.length > max || !given.every((id) => typeof id === "string" && id.length <= 100)) return { error: `ids must be a list of 1 to ${max} message ids from list_mail.` };
 	const ids = [...new Set(given as string[])];
 	const { results } = await db
-		.prepare("SELECT id, folder, from_address AS \"from\", to_address AS \"to\", subject, alias_address AS alias, created_at AS at, storage_kind AS kind FROM mailbox_messages WHERE id IN (SELECT value FROM json_each(?))")
+		.prepare("SELECT id, folder, from_address AS \"from\", to_address AS \"to\", subject, alias_address AS alias, created_at AS at, storage_kind AS kind, reason FROM mailbox_messages WHERE id IN (SELECT value FROM json_each(?))")
 		.bind(JSON.stringify(ids))
-		.all<MailRef & { kind: string }>();
+		.all<MailRef & { kind: MailboxMessageRow["storage_kind"]; reason: string | null }>();
 	const found = new Map(results.map((message) => [message.id, message]));
 	const missing = ids.filter((id) => !found.has(id));
 	if (missing.length) return { error: `There is no such message: ${missing.join(", ").slice(0, 1000)}` };
-	const bare = readable ? ids.filter((id) => found.get(id)!.kind === "headers_only") : [];
+	const bare = to === "read" ? ids.filter((id) => found.get(id)!.kind === "headers_only") : [];
 	if (bare.length) return { error: `Only the headers were kept, there is no text to read: ${bare.join(", ")}` };
-	return { messages: ids.map((id) => { const { kind: _kind, ...message } = found.get(id)!; return message; }) };
+	const stuck = to === "forward" ? ids.filter((id) => {
+		const { folder, reason, alias, from, to: recipient, kind } = found.get(id)!;
+		return !canResend({ folder, reason, alias_address: alias, from_address: from, to_address: recipient, storage_kind: kind });
+	}) : [];
+	if (stuck.length) return { error: `Only mail that came in for an alias and was kept with its text can be forwarded: not ${stuck.join(", ")}` };
+	return { messages: ids.map((id) => { const { kind: _kind, reason: _reason, ...message } = found.get(id)!; return message; }) };
 }
 
 /**
