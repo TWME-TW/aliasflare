@@ -355,33 +355,48 @@ export async function attachedRecipientsMap(db: D1Database, aliasAddresses: stri
 }
 
 /**
- * Sets an alias's attached recipients (supports 0..MAX_RECIPIENTS_PER_ALIAS).
+ * Makes aliases forward to these addresses, and to no others: `destination` is the first (null: the default
+ * address), and `attached` names all of them, in order, when there are several. Deleted aliases stay as they
+ * are. The last statement says how many aliases changed.
+ */
+export function forwardToStatements(db: D1Database, addresses: string[], destination: string | null, attached: string[], at: number): D1PreparedStatement[] {
+	const aliases = JSON.stringify(addresses);
+	const live = "deleted_at IS NULL AND address IN (SELECT value FROM json_each(?1))";
+	return [
+		db.prepare(`DELETE FROM alias_recipients WHERE alias_address IN (SELECT address FROM aliases WHERE ${live})`).bind(aliases),
+		...(attached.length
+			? [
+					db
+						.prepare(`INSERT INTO alias_recipients (alias_address, recipient_email, position) SELECT address, item.value, item.key FROM aliases, json_each(?2) AS item WHERE ${live} ON CONFLICT DO NOTHING`)
+						.bind(aliases, JSON.stringify(attached)),
+				]
+			: []),
+		db.prepare(`UPDATE aliases SET destination = ?2, updated_at = ?3 WHERE ${live}`).bind(aliases, destination, at),
+	];
+}
+
+/**
+ * Sets the attached recipients of aliases (up to MAX_RECIPIENTS_PER_ALIAS; none: the default address).
  * Keeps `aliases.destination` synced with the primary recipient (or null when empty/default-only)
  * so legacy single-destination callers keep working.
  */
 export async function setAliasRecipients(db: D1Database, addresses: string[], emails: string[], defaultDestination: string): Promise<void> {
 	if (!addresses.length) return;
 	const uniqueEmails = [...new Set(emails.map(normalizeEmail).filter(Boolean))].slice(0, MAX_RECIPIENTS_PER_ALIAS);
-	const ts = now();
-	const primary = uniqueEmails.length === 0 ? null : uniqueEmails.length === 1 && uniqueEmails[0] === defaultDestination ? null : uniqueEmails[0]!;
-	// Flush before exceeding 100 statements so one alias's DELETE/INSERT/UPDATE never splits across batches.
-	let batch: D1PreparedStatement[] = [];
-	for (const address of addresses) {
-		const perAlias: D1PreparedStatement[] = [
-			db.prepare("DELETE FROM alias_recipients WHERE alias_address = ?").bind(address),
-			...uniqueEmails.map((email, pos) =>
-				db.prepare("INSERT INTO alias_recipients (alias_address, recipient_email, position) VALUES (?, ?, ?) ON CONFLICT DO NOTHING").bind(address, email, pos),
-			),
-			db.prepare("UPDATE aliases SET destination = ?, updated_at = ? WHERE address = ? AND deleted_at IS NULL").bind(primary, ts, address),
-		];
-		if (batch.length && batch.length + perAlias.length > 100) {
-			await db.batch(batch);
-			batch = [];
-		}
-		batch.push(...perAlias);
-	}
-	if (batch.length) await db.batch(batch);
+	const primary = uniqueEmails.length === 1 && uniqueEmails[0] === defaultDestination ? null : (uniqueEmails[0] ?? null);
+	await db.batch(forwardToStatements(db, addresses, primary, uniqueEmails, now()));
 }
+
+/** The addresses of a field or a CSV cell that holds several, separated by commas. Null when one of them is none. */
+export function parseAddressList(raw: string): string[] | null {
+	// A name in front of an address ("Me <me@home.test>") may have spaces in it; bare addresses may be separated by them.
+	const parts = raw.split(/[,;\r\n]+/).flatMap((part) => (part.includes("<") ? [part] : part.split(/\s+/))).filter((part) => part.trim());
+	const emails = parts.map((part) => extractEmail(part));
+	return emails.every((email) => email !== null) ? [...new Set(emails)] : null;
+}
+
+/** The attached recipients of the row of `aliases` a query is at, in order, separated by commas. Null: none. */
+export const RECIPIENTS_OF_ALIAS = "(SELECT group_concat(email, ',') FROM (SELECT recipient_email AS email FROM alias_recipients WHERE alias_address = aliases.address ORDER BY position))";
 
 export type AttachedRecipient = { recipient_email: string };
 export const attachedRecipientsStatement = (db: D1Database, aliasAddress: string): D1PreparedStatement =>

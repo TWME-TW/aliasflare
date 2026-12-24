@@ -14,6 +14,7 @@ import { isForwardMode, newId, now, type ForwardMode } from "./db";
 import { splitLabels } from "./export";
 import { cleanDisplayName, domainOf, extractEmail, makeReverseLocal, normalizeEmail } from "./format";
 import { aliasDomainOfReverse, isOwnAddress } from "./domains";
+import { MAX_RECIPIENTS_PER_ALIAS } from "./recipients";
 import type { Settings } from "./settings";
 import { discard, readTextLimited } from "./streams";
 import { DOMAIN_PATTERN } from "./format";
@@ -36,7 +37,8 @@ export type ImportedAlias = {
 	name: string | null;
 	enabled: boolean;
 	pinned: boolean;
-	destination: string | null;
+	/** Where it forwards to, the first one first. */
+	destinations: string[];
 	createdAt: number | null;
 	forwarded: number;
 	blocked: number;
@@ -153,7 +155,7 @@ const empty = (email: string): ImportedAlias => ({
 	name: null,
 	enabled: true,
 	pinned: false,
-	destination: null,
+	destinations: [],
 	createdAt: null,
 	forwarded: 0,
 	blocked: 0,
@@ -234,7 +236,7 @@ export async function fetchSimpleLogin(base: string, apiKey: string, budget: Fet
 				name: text(raw.name, 100),
 				enabled: raw.enabled !== false,
 				pinned: raw.pinned === true,
-				destination: mailboxes[0] ?? fallback,
+				destinations: mailboxes.length ? mailboxes : fallback ? [fallback] : [],
 				createdAt: toTimestamp(raw.creation_timestamp) ?? toTimestamp(raw.creation_date),
 				forwarded: count(raw.nb_forward),
 				blocked: count(raw.nb_block),
@@ -325,7 +327,7 @@ export async function fetchAddy(base: string, apiKey: string, budget: FetchBudge
 				name: text(raw.from_name, 100),
 				enabled: raw.active !== false,
 				pinned: raw.pinned === true,
-				destination: recipients[0] ?? null,
+				destinations: recipients,
 				createdAt: toTimestamp(raw.created_at),
 				forwarded: count(raw.emails_forwarded),
 				blocked: count(raw.emails_blocked),
@@ -608,7 +610,7 @@ export function parseAliasCsv(input: string): ImportedAlias[] {
 			forwardMode: isForwardMode(cell(row, "forwardMode")?.trim()) ? (cell(row, "forwardMode")!.trim() as ForwardMode) : undefined,
 			enabled: truthy(cell(row, "enabled")),
 			pinned: (cell(row, "pinned") ?? "").trim() !== "" && truthy(cell(row, "pinned")),
-			destination: destinations[0] ?? null,
+			destinations,
 			createdAt: toTimestamp(cell(row, "createdAt")),
 			forwarded: count(cell(row, "forwarded")),
 			blocked: count(cell(row, "blocked")),
@@ -741,16 +743,18 @@ export async function importAliases(
 		]),
 	];
 	const newDestinations = new Set<string>();
-	const destinationFor = (alias: ImportedAlias): string | null => {
-		const destination = alias.destination?.toLowerCase();
+	const defaultDestination = settings.defaultDestination.toLowerCase();
+	/** Where an alias will forward to. None: the default address, also when that is the only one. */
+	const destinationsFor = (alias: ImportedAlias): string[] => {
 		// All domains in this import batch and existing aliases count too, so an import cannot set up a loop.
-		if (!destination || destination === alias.email || isOwnAddress(destination, allOwnDomains)) return null;
-		if (destination === settings.defaultDestination.toLowerCase()) return null;
-		if (known.has(destination)) return destination;
-		if (!options.keepDestinations) return null;
-		newDestinations.add(destination);
-		return destination;
+		const usable = [...new Set(alias.destinations.map((email) => email.toLowerCase()))].filter(
+			(email) => email !== alias.email && !isOwnAddress(email, allOwnDomains) && (known.has(email) || !!options.keepDestinations),
+		).slice(0, MAX_RECIPIENTS_PER_ALIAS);
+		for (const email of usable) if (!known.has(email)) newDestinations.add(email);
+		return usable.length === 1 && usable[0] === defaultDestination ? [] : usable;
 	};
+	/** [alias, address, position] of the aliases that forward to several. */
+	const recipients: [string, string, number][] = [];
 
 	// Replies need a Mailflare mailbox; borrow the one of another alias on the same domain until
 	// the alias receives its first message (the webhook corrects it then).
@@ -790,7 +794,8 @@ export async function importAliases(
 				)
 				.bind(alias.note, name, alias.createdAt, ...history(alias), timestamp, alias.email);
 		}
-		const destination = destinationFor(alias);
+		const destinations = destinationsFor(alias);
+		if (destinations.length > 1) destinations.forEach((email, position) => recipients.push([alias.email, email, position]));
 		// A deleted alias comes in as one deleted here: off and unpinned, and it can be restored.
 		const deletedAt = alias.deletedAt ?? null;
 		const enabled = alias.enabled && deletedAt === null;
@@ -807,7 +812,7 @@ export async function importAliases(
 				mailboxByDomain.get(domainOf(alias.email)) ?? "",
 				enabled ? 1 : 0,
 				enabled ? (alias.forwardMode === "no_promotions" ? "no_promotions" : "all") : "none",
-				destination,
+				destinations[0] ?? null,
 				alias.note,
 				name,
 				alias.pinned && deletedAt === null ? 1 : 0,
@@ -818,6 +823,19 @@ export async function importAliases(
 				...history(alias),
 			);
 	});
+
+	// Only for aliases this import made. Few statements, as the Free plan allows 50 queries in a request.
+	for (let i = 0; i < recipients.length; i += 5_000) {
+		statements.push(
+			db
+				.prepare(
+					`INSERT INTO alias_recipients (alias_address, recipient_email, position)
+					 SELECT json_extract(item.value, '$[0]'), json_extract(item.value, '$[1]'), json_extract(item.value, '$[2]') FROM json_each(?1) AS item
+					 WHERE EXISTS (SELECT 1 FROM aliases WHERE address = json_extract(item.value, '$[0]') AND imported_at = ?2) ON CONFLICT DO NOTHING`,
+				)
+				.bind(JSON.stringify(recipients.slice(i, i + 5_000)), timestamp),
+		);
+	}
 
 	let contacts = 0;
 	for (const alias of list) {

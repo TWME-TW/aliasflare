@@ -16,9 +16,9 @@ describe("parseCsv", () => {
 describe("parseAliasCsv", () => {
 	it("reads SimpleLogin's export", () => {
 		const rows = parseAliasCsv("alias,note,enabled,mailboxes\nshop@me.com,Shopping,True,a@gmail.com b@gmail.com\nold@me.com,,False,a@gmail.com\n");
-		expect(rows.map(({ email, note, enabled, destination, details }) => ({ email, note, enabled, destination, details }))).toEqual([
-			{ email: "shop@me.com", note: "Shopping", enabled: true, destination: "a@gmail.com", details: { mailboxes: ["a@gmail.com", "b@gmail.com"] } },
-			{ email: "old@me.com", note: null, enabled: false, destination: "a@gmail.com", details: {} },
+		expect(rows.map(({ email, note, enabled, destinations, details }) => ({ email, note, enabled, destinations, details }))).toEqual([
+			{ email: "shop@me.com", note: "Shopping", enabled: true, destinations: ["a@gmail.com", "b@gmail.com"], details: { mailboxes: ["a@gmail.com", "b@gmail.com"] } },
+			{ email: "old@me.com", note: null, enabled: false, destinations: ["a@gmail.com"], details: {} },
 		]);
 	});
 
@@ -90,7 +90,7 @@ describe("API importers", () => {
 			name: "A",
 			enabled: false,
 			pinned: true,
-			destination: "x@gmail.com",
+			destinations: ["x@gmail.com", "y@gmail.com"],
 			createdAt: 1700000000,
 			forwarded: 5,
 			blocked: 1,

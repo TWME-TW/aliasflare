@@ -1,4 +1,5 @@
 import type { AliasRow } from "./db";
+import { RECIPIENTS_OF_ALIAS } from "./recipients";
 
 /**
  * The aliases as CSV, in the column names aliasflare's own import reads (and addy.io's export
@@ -13,7 +14,7 @@ const LABEL_SEPARATOR = ";";
 export const joinLabels = (names: string[]): string => names.map((name) => name.replace(/[\\;]/g, "\\$&")).join(LABEL_SEPARATOR);
 export const splitLabels = (cell: string): string[] => (cell.match(/(?:\\[\\;]|[^;])+/g) ?? []).map((name) => name.replace(/\\([\\;])/g, "$1"));
 
-type ExportRow = Pick<AliasRow, "address" | "note" | "name" | "forward_mode" | "pinned" | "destination" | "created_at" | "last_used_at" | "deleted_at">;
+type ExportRow = Pick<AliasRow, "address" | "note" | "name" | "forward_mode" | "pinned" | "destination" | "created_at" | "last_used_at" | "deleted_at"> & { recipients?: string | null };
 
 const date = (seconds: number | null | undefined) => (seconds ? new Date(seconds * 1000).toISOString().slice(0, 19).replace("T", " ") : "");
 
@@ -37,7 +38,7 @@ export function aliasesCsv(aliases: ExportRow[], labels: Map<string, string[]>):
 				alias.forward_mode === "none" ? "false" : "true",
 				alias.forward_mode,
 				alias.pinned ? "true" : "false",
-				alias.destination ?? "",
+				alias.recipients || (alias.destination ?? ""),
 				joinLabels(labels.get(alias.address) ?? []),
 				date(alias.created_at),
 				date(alias.last_used_at),
@@ -53,7 +54,7 @@ export function aliasesCsv(aliases: ExportRow[], labels: Map<string, string[]>):
 /** Every alias, deleted ones too, with label names: two queries, whatever the number of aliases. */
 export async function exportAliases(db: D1Database): Promise<string> {
 	const [aliases, labels] = await db.batch([
-		db.prepare("SELECT address, note, name, forward_mode, pinned, destination, created_at, last_used_at, deleted_at FROM aliases ORDER BY created_at, address"),
+		db.prepare(`SELECT address, note, name, forward_mode, pinned, destination, ${RECIPIENTS_OF_ALIAS} AS recipients, created_at, last_used_at, deleted_at FROM aliases ORDER BY created_at, address`),
 		db.prepare("SELECT al.alias_address AS address, l.name AS name FROM alias_labels al JOIN labels l ON l.id = al.label_id ORDER BY l.name"),
 	]);
 	const byAlias = new Map<string, string[]>();

@@ -187,7 +187,7 @@ describe("Audit 20: mail credentials bounds, CSV destination unguard, and compos
 	it("unguards formula-escaped destination addresses on CSV re-import", () => {
 		const csv = "email,recipients\n'-shop@a.test,'-billing@company.test\n'+dev@a.test,'+team@company.test\n";
 		const parsed = parseAliasCsv(csv);
-		expect(parsed.map((a) => [a.email, a.destination])).toEqual([
+		expect(parsed.map((a) => [a.email, ...a.destinations])).toEqual([
 			["-shop@a.test", "-billing@company.test"],
 			["+dev@a.test", "+team@company.test"],
 		]);

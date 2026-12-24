@@ -33,12 +33,13 @@ import { createMailPassword, deleteMailPassword, listMailPasswords } from "./mai
 import { mcp } from "./mcp";
 import { setUpCloudflare, type DomainSetup } from "./cloudflare";
 import { api, apiThrottled } from "./compat/api";
+import { forwardToStatements, MAX_RECIPIENTS_PER_ALIAS, parseAddressList, RECIPIENTS_OF_ALIAS } from "./recipients";
 import { ClientError, cleanPrefix, createAlias, createRandomAlias, forgetStatements, listDestinations, listKnownDestinationEmails } from "./compat/aliases";
 import { ConfigError, DOMAIN_PATTERN, envOverrides, isWorkersPlan, loadConfig, mailflareReady, missingConnection, ownHosts, redirectsAssistant, redirectsLinks, redirectsMailCopies, redirectsOutgoingMail, redirectsStoredKey, saveConfig, validOrigin, WORKER_NAME_PATTERN, type AppConfig } from "./config";
 import { customValues, fillTemplate, isOutboundProvider, normalizeOutboundOptions, parseHeaderLines, SES_REGION, type OutboundOptions } from "./outbound";
 import { aliasDomainOfReverse, clashingDomain, contactReverseAddress, isOwnAddress } from "./domains";
 import { verifyWebhookSignature } from "./crypto";
-import { deleteAliasStatement, restoreAliasStatement, ensureAlias, ensureContact, getAlias, isForwardMode, newId, now, recordEvent, setDestinationStatements, setForwardMode, type AliasRow, type BlocklistRow, type ContactRow } from "./db";
+import { deleteAliasStatement, restoreAliasStatement, ensureAlias, ensureContact, getAlias, isForwardMode, newId, now, recordEvent, setForwardMode, type AliasRow, type BlocklistRow, type ContactRow } from "./db";
 import { domainRowStatement, getDomainRow, type DomainRow } from "./domain-settings";
 import { parseBareEmail, parseInlineSend, cleanAttachment, cleanDisplayName, cleanSubjectLine, domainOf, extractEmail, hostnameOf, isPublicHost, likePattern, MAX_NOTE_LENGTH, normalizeEmail, pageParam } from "./format";
 import { dmarcVerifiedSender, GAVE_UP, handleDirectInbound, handleInbound, resendMailboxMessage, type InboundEvent } from "./forward";
@@ -1237,9 +1238,10 @@ app.get("/", async (c) => {
 	}
 	if (query) {
 		const fields = ["address", "COALESCE(note, '')", "COALESCE(name, '')", "COALESCE(destination, '')"];
-		where.push(`(${fields.map((field) => `${field} LIKE ? ESCAPE '!'`).join(" OR ")})`);
+		const recipients = "EXISTS (SELECT 1 FROM alias_recipients r WHERE r.alias_address = aliases.address AND r.recipient_email LIKE ? ESCAPE '!')";
+		where.push(`(${[...fields.map((field) => `${field} LIKE ? ESCAPE '!'`), recipients].join(" OR ")})`);
 		const like = likePattern(query);
-		params.push(like, like, like, like);
+		params.push(like, like, like, like, like);
 	}
 	const clause = `WHERE ${where.join(" AND ")}`;
 	const [labels, unusable, [aliasesRes, countedRes, activityRes]] = await Promise.all([
@@ -1248,7 +1250,7 @@ app.get("/", async (c) => {
 		db.batch([
 			db
 				.prepare(
-					`SELECT aliases.*, (SELECT COUNT(*) FROM contacts WHERE contacts.alias_address = aliases.address) AS contacts, last_used_at AS used_at FROM aliases ${clause}
+					`SELECT aliases.*, (SELECT COUNT(*) FROM contacts WHERE contacts.alias_address = aliases.address) AS contacts, ${RECIPIENTS_OF_ALIAS} AS recipients, last_used_at AS used_at FROM aliases ${clause}
 					 ORDER BY pinned DESC, ${LAST_USED} DESC, num_id DESC LIMIT ? OFFSET ?`,
 				)
 				.bind(...params, perPage, (pageNumber - 1) * perPage),
@@ -2287,7 +2289,7 @@ async function executeImport(c: C, sourceName: string, options: { allowAutoDetec
 
 	const keepDestinations = form.destinations === "1";
 	const imported: Reach = {
-		addresses: keepDestinations ? selection.chosen.map((alias) => alias.destination) : [],
+		addresses: keepDestinations ? selection.chosen.flatMap((alias) => alias.destinations) : [],
 		urls: (extras?.rules ?? []).flatMap((rule) => (Array.isArray(rule.actions) ? (rule.actions as { type?: unknown; value?: unknown }[]) : [])).filter((action) => action?.type === "webhook").map((action) => String(action.value)),
 	};
 	// A rule that turns encryption off is asked about here as it is when it is made on the Rules page.
@@ -2325,7 +2327,7 @@ async function executeImport(c: C, sourceName: string, options: { allowAutoDetec
 		const allowedDestinations = new Set((await listDestinations(c.env.DB, effectiveSettings)).map((d) => d.email.toLowerCase()));
 		if (keepDestinations) {
 			for (const alias of selection.chosen) {
-				if (alias.destination && !isOwnAddress(alias.destination, ownDomains)) allowedDestinations.add(alias.destination.toLowerCase());
+				for (const email of alias.destinations) if (!isOwnAddress(email, ownDomains)) allowedDestinations.add(email.toLowerCase());
 			}
 		}
 		const reqHost = hostnameOf(c.req.url);
@@ -2703,6 +2705,22 @@ app.post("/passkeys/:id/delete", async (c) => {
 // Batch actions on the aliases ticked in the list.
 const BULK_ACTIONS = ["all", "no_promotions", "none", "pin", "unpin", "note", "destination", "delete", "restore", "forget"] as const;
 
+/** Longest text in a field for the forwarding addresses of an alias. */
+const MAX_DESTINATIONS_LENGTH = MAX_RECIPIENTS_PER_ALIAS * 256;
+
+/** What a form gives as forwarding addresses of these aliases (none: the default address), or why they cannot be. */
+function forwardingAddresses(raw: unknown, settings: Settings, aliases: string[] = []): { emails: string[]; problem?: undefined } | { problem: MessageKey; params?: Record<string, string> } {
+	const text = typeof raw === "string" ? raw : "";
+	const emails = text.length <= MAX_DESTINATIONS_LENGTH ? parseAddressList(text) : null;
+	if (!emails) return { problem: "notice.badDestination" };
+	if (emails.length > MAX_RECIPIENTS_PER_ALIAS) return { problem: "notice.tooManyDestinations", params: { count: String(MAX_RECIPIENTS_PER_ALIAS) } };
+	const own = [...settings.aliasDomains, ...aliases.map(domainOf)];
+	return emails.some((email) => isOwnAddress(email, own) || aliases.includes(email)) ? { problem: "notice.loop" } : { emails };
+}
+
+/** One address is the alias's own column, as ever; only several need rows of their own. */
+const forwardTo = (db: D1Database, aliases: string[], emails: string[]) => db.batch(forwardToStatements(db, aliases, emails[0] ?? null, emails.length > 1 ? emails : [], now()));
+
 app.post("/aliases/bulk", async (c) => {
 	const form = await c.req.parseBody({ all: true });
 	const back = typeof form.back === "string" && /^\/(\?|$)/.test(form.back) ? safeLocalPath(form.back) : "/";
@@ -2719,14 +2737,13 @@ app.post("/aliases/bulk", async (c) => {
 	if (!BULK_ACTIONS.includes(action) || ids.length === 0) return done("notice.bulkBad");
 	const value = typeof form.value === "string" ? form.value.trim() : "";
 	const db = c.env.DB;
-	let destination: string | null = null;
 	if (action === "destination") {
-		destination = value ? extractEmail(value) : null;
-		if (value && !destination) return done("notice.badDestination");
-		const own = [...(c.get("settings") ?? (await loadSettings(db))).aliasDomains, ...ids.map(domainOf)];
-		if (destination && (isOwnAddress(destination, own) || ids.includes(destination))) return done("notice.loop");
-		const ask = await askForPasskey(c, c.get("settings") ?? (await loadSettings(db)), { addresses: [destination] });
+		const settings = c.get("settings") ?? (await loadSettings(db));
+		const given = forwardingAddresses(value, settings, ids);
+		if (given.problem) return done(given.problem, given.params);
+		const ask = await askForPasskey(c, settings, { addresses: given.emails });
 		if (ask) return ask;
+		return done("notice.bulkDone", { count: String((await forwardTo(db, ids, given.emails)).at(-1)!.meta.changes) });
 	}
 	if (action === "forget") {
 		// Its published key goes too, and deleting that is asked about.
@@ -2746,15 +2763,13 @@ app.post("/aliases/bulk", async (c) => {
 				? statement("UPDATE aliases SET pinned = ?, updated_at = ? WHERE address = ? AND deleted_at IS NULL", action === "pin" ? 1 : 0, timestamp)
 				: action === "note"
 					? statement("UPDATE aliases SET note = ?, updated_at = ? WHERE address = ? AND deleted_at IS NULL", value.slice(0, MAX_NOTE_LENGTH) || null, timestamp)
-					: action === "destination"
-						? ids.flatMap((id) => setDestinationStatements(db, id, destination, timestamp))
-						: action === "delete"
-							? ids.map((id) => deleteAliasStatement(db, id, timestamp))
-							: action === "restore"
-								? ids.map((id) => restoreAliasStatement(db, id, timestamp))
-								: // Permanently deleting is only offered for deleted aliases, and only removes those,
-									// with everything recorded about them: contacts, forwards and other activity.
-									ids.flatMap((id) => forgetStatements(db, id));
+					: action === "delete"
+						? ids.map((id) => deleteAliasStatement(db, id, timestamp))
+						: action === "restore"
+							? ids.map((id) => restoreAliasStatement(db, id, timestamp))
+							: // Permanently deleting is only offered for deleted aliases, and only removes those,
+								// with everything recorded about them: contacts, forwards and other activity.
+								ids.flatMap((id) => forgetStatements(db, id));
 	// Only the last statement for each alias says whether that alias changed.
 	// Align batch slices to a multiple of perAlias so one alias's statements never split across transactions.
 	const perAlias = statements.length / ids.length;
@@ -2790,14 +2805,11 @@ app.post("/aliases/new", async (c) => {
 	const field = (name: string, max: number) => (typeof form[name] === "string" ? (form[name] as string).trim().slice(0, max) : "");
 	const domain = field("domain", 253).toLowerCase();
 	if (!settings.aliasDomains.includes(domain)) return redirectWithNotice(c, "/", "notice.newBadDomain");
-	const rawDestination = field("destination", 254);
-	const destination = rawDestination ? extractEmail(rawDestination) : null;
-	if (rawDestination && !destination) return redirectWithNotice(c, "/", "notice.badDestination");
-	if (destination && isOwnAddress(destination, settings.aliasDomains)) {
-		return redirectWithNotice(c, "/", "notice.loop");
-	}
-	const ask = await askForPasskey(c, settings, { addresses: [destination] });
+	const given = forwardingAddresses(form.destination, settings);
+	if (given.problem) return redirectWithNotice(c, "/", given.problem, given.params);
+	const ask = await askForPasskey(c, settings, { addresses: given.emails });
 	if (ask) return ask;
+	const destination = given.emails[0] ?? null;
 	const note = field("note", 500) || null;
 	// A random kind (words, characters or UUID) ignores any name; "custom" requires a name.
 	const kind = isRandomAliasFormat(form.kind) ? form.kind : null;
@@ -2812,6 +2824,7 @@ app.post("/aliases/new", async (c) => {
 			if (!cleaned || cleaned !== prefix.toLowerCase()) return redirectWithNotice(c, "/", "notice.newBadPrefix");
 			alias = await createAlias(db, settings, { localPart: cleaned, domain, note, destination });
 		}
+		if (given.emails.length > 1) await forwardTo(db, [alias.address], given.emails);
 		return redirectWithNotice(c, "/", "notice.newCreated", { alias: alias.address });
 	} catch (error) {
 		if (error instanceof ClientError) {
@@ -2825,16 +2838,12 @@ app.post("/aliases/:address/destination", async (c) => {
 	const address = normalizeEmail(c.req.param("address"));
 	const form = await c.req.parseBody();
 	const back = aliasBack(form, address);
-	const raw = typeof form.destination === "string" ? form.destination.trim() : "";
-	const destination = raw ? extractEmail(raw) : null;
-	if (raw && !destination) return savedNotice(c, back, "notice.badDestination", false);
 	const settings = c.get("settings") ?? (await loadSettings(c.env.DB));
-	if (destination && (isOwnAddress(destination, [...settings.aliasDomains, domainOf(address)]) || destination === address)) {
-		return savedNotice(c, back, "notice.loop", false);
-	}
-	const ask = await askForPasskey(c, settings, { addresses: [destination] });
+	const given = forwardingAddresses(form.destination, settings, [address]);
+	if (given.problem) return savedNotice(c, back, given.problem, false, given.params);
+	const ask = await askForPasskey(c, settings, { addresses: given.emails });
 	if (ask) return ask;
-	const saved = await c.env.DB.batch(setDestinationStatements(c.env.DB, address, destination, now()));
+	const saved = await forwardTo(c.env.DB, [address], given.emails);
 	if (!saved.at(-1)!.meta.changes) return savedNotice(c, back, "notice.aliasMissing", false);
 	return savedNotice(c, back, "notice.aliasDestinationSaved", true, { alias: address });
 });
@@ -2859,7 +2868,7 @@ app.get("/aliases/:address", async (c) => {
 	const address = normalizeEmail(c.req.param("address"));
 	// Everything on the page at once: the alias, its contacts and labels, and all labels.
 	const [alias, { results: contacts }, labels, chosen, { defaultDestination }, wkd] = await Promise.all([
-		getAlias(db, address),
+		db.prepare(`SELECT aliases.*, ${RECIPIENTS_OF_ALIAS} AS recipients FROM aliases WHERE address = ?`).bind(address).first<AliasRow & { recipients: string | null }>(),
 		db.prepare("SELECT * FROM contacts WHERE alias_address = ? ORDER BY COALESCE(last_forward_at, created_at) DESC LIMIT 1000").bind(address).all<ContactRow>(),
 		listLabels(db),
 		labelsOf(db, [address]),

@@ -41,6 +41,7 @@ import { APP_SCRIPT, OPENPGP_BROWSER, PASSKEY_SCRIPT } from "./client";
 import { OUTBOUND_PROVIDERS, type OutboundOptions, type OutboundProvider } from "./outbound";
 import { WORKERS_PLANS, type WorkersPlan } from "./config";
 import { formatFingerprint, type PgpKeyRow } from "./pgp";
+import { MAX_RECIPIENTS_PER_ALIAS } from "./recipients";
 import type { WkdKeyRow } from "./wkd";
 
 type Html = HtmlEscapedString | Promise<HtmlEscapedString>;
@@ -356,6 +357,8 @@ td.pick input, th.pick input { width:18px; height:18px; accent-color:var(--prima
 form.note input { width:100%; min-width:12ch; }
 form.inline-save { display:flex; gap:6px; align-items:center; }
 form.inline-save input, form.inline-save select { width:100%; min-width:12ch; }
+/* How many addresses there are besides the first, which is all the column has room for. */
+form.inline-save[data-more]:not([data-more=""])::after { content:attr(data-more); color:var(--muted); font-size:12px; }
 form[data-saving] input, form[data-saving] select { border-color:var(--primary); opacity:.75; }
 table.aliases tbody tr:has(input[data-pick]:checked) { background:var(--soft); }
 table.aliases tbody tr[data-mode="none"] td.c-alias code { opacity:.65; }
@@ -865,17 +868,20 @@ ${RANDOM_ALIAS_FORMATS.map((format) => html`<button name="kind" value="${format}
 </div>
 <div class="create-extra">
 <label><span>${t("new.note")}</span><input type="text" name="note" maxlength="500" /></label>
-<label><span>${t("new.destination")}</span><input type="email" name="destination" maxlength="254" placeholder="${settings.defaultDestination || ""}" /></label>
+<label><span>${t("new.destination")}</span><input type="email" multiple name="destination" placeholder="${settings.defaultDestination || ""}" title="${t("alias.forwardToHelp", { count: String(MAX_RECIPIENTS_PER_ALIAS) })}" /></label>
 </div>
 </form>
 </section>`;
 }
 
+/** The alias's own forwarding addresses, separated by commas. Empty: it uses the default address. */
+const forwardsTo = (alias: Pick<AliasRow, "destination"> & { recipients?: string | null }): string => (alias.recipients || alias.destination || "").replaceAll(",", ", ");
+
 export function dashboardPage(
 	t: Translate,
 	input: {
 		settings: Settings;
-		aliases: (AliasRow & { contacts: number; used_at?: number | null; labels?: LabelRow[] })[];
+		aliases: (AliasRow & { contacts: number; recipients?: string | null; used_at?: number | null; labels?: LabelRow[] })[];
 		labels?: LabelRow[];
 		list: AliasListState;
 		activity: ActivityItem[];
@@ -982,6 +988,9 @@ ${labels.map((label) => html`<label data-name="${label.name.toLowerCase()}"><inp
 ${aliases.map((alias) => {
 	const base = `/aliases/${encodeURIComponent(alias.address)}`;
 	const isDeleted = !!alias.deleted_at;
+	// What the default address is, or all of several, which the column is too narrow for.
+	const more = forwardsTo(alias).split(",").length - 1;
+	const fieldTitle = more ? forwardsTo(alias) : settings.defaultDestination;
 	return html`<tr data-mode="${alias.forward_mode}"${isDeleted ? html` data-deleted="1"` : ""}>
 <td class="pick"><input type="checkbox" form="bulk" name="ids" value="${alias.address}" aria-label="${t("dash.select", { alias: alias.address })}" data-pick /></td>
 <td class="c-alias" data-label="${t("dash.colAlias")}"><span class="alias-cell"><a href="${base}"><code>${alias.address}</code></a>${copyButton(t, alias.address)}</span>${alias.pinned ? html` <span class="pill">${t("dash.filter.pinned")}</span>` : ""}${alias.labels?.length ? labelChips(alias.labels) : ""}${isDeleted ? html` <span class="pill bad">${t("dash.filter.deleted")}</span>` : ""}</td>
@@ -992,10 +1001,10 @@ ${aliases.map((alias) => {
 <input type="text" name="note" value="${alias.note ?? ""}" maxlength="${MAX_NOTE_LENGTH}" placeholder="${t("alias.notePlaceholder")}" aria-label="${t("dash.colNote")}: ${alias.address}" />
 <noscript><button>${t("common.save")}</button></noscript></form>`}</td>
 <td class="c-dest" data-label="${t("dash.colForwardTo")}">${isDeleted
-		? html`<span class="muted">${alias.destination || settings.defaultDestination || t("dash.default")}</span>`
-		: html`<form class="inline-save" method="post" action="${base}/destination" data-autosave data-msg-failed="${t("link.error")}">
+		? html`<span class="muted">${forwardsTo(alias) || settings.defaultDestination || t("dash.default")}</span>`
+		: html`<form class="inline-save" data-more="${more ? `+${more}` : ""}" method="post" action="${base}/destination" data-autosave data-msg-failed="${t("link.error")}">
 <input type="hidden" name="back" value="list" />
-<input type="email" name="destination" value="${alias.destination ?? ""}" maxlength="254" placeholder="${t("dash.default")}"${settings.defaultDestination ? html` title="${settings.defaultDestination}"` : ""} aria-label="${t("dash.colForwardTo")}: ${alias.address}" />
+<input type="email" multiple name="destination" value="${forwardsTo(alias)}" placeholder="${t("dash.default")}"${fieldTitle ? html` title="${fieldTitle}"` : ""} aria-label="${t("dash.colForwardTo")}: ${alias.address}" />
 <noscript><button>${t("common.save")}</button></noscript></form>`}</td>
 <td class="c-mode" data-label="${t("dash.colMode")}">${isDeleted
 		? html`<span class="muted">${t(`mode.${alias.forward_mode}`)}</span>`
@@ -1735,7 +1744,7 @@ ${entries.map(
 
 export function aliasPage(
 	t: Translate,
-	input: { alias: AliasRow; contacts: ContactRow[]; defaultDestination: string; labels?: LabelRow[]; aliasLabels?: string[]; wkd?: Pick<WkdKeyRow, "fingerprint"> | null; notice?: Notice },
+	input: { alias: AliasRow & { recipients?: string | null }; contacts: ContactRow[]; defaultDestination: string; labels?: LabelRow[]; aliasLabels?: string[]; wkd?: Pick<WkdKeyRow, "fingerprint"> | null; notice?: Notice },
 ): Html {
 	const { alias, contacts, defaultDestination, notice } = input;
 	const wkd = input.wkd ?? null;
@@ -1776,7 +1785,8 @@ ${isDeleted
 <form method="post" action="${base}/destination" data-autosave data-msg-failed="${t("link.error")}">
 <input type="hidden" name="back" value="alias" />
 <label for="destination">${t("dash.colForwardTo")}</label>
-<div class="row"><input id="destination" name="destination" type="email" value="${alias.destination ?? ""}" placeholder="${defaultDestination || t("dash.default")}" /><noscript><button>${t("common.save")}</button></noscript></div>
+<div class="row"><input id="destination" name="destination" type="email" multiple value="${forwardsTo(alias)}" placeholder="${defaultDestination || t("dash.default")}" aria-describedby="destination-help" /><noscript><button>${t("common.save")}</button></noscript></div>
+<p class="help" id="destination-help">${t("alias.forwardToHelp", { count: String(MAX_RECIPIENTS_PER_ALIAS) })}</p>
 </form>
 <form method="post" action="${base}/mode" data-autosave data-msg-failed="${t("link.error")}">
 <input type="hidden" name="back" value="alias" />
@@ -1811,7 +1821,7 @@ ${contacts.map((contact) => {
 <td data-label="${t("alias.colContact")}"><div class="stack">${contact.name ? html`${contact.name}<br />` : ""}${addressCode(contact.email)}
 ${isDeleted
 		? ""
-		: html`<form class="inline row" method="post" action="${base}/contacts/${contact.id}/destination"><input name="destination" type="email" value="${contact.destination ?? ""}" placeholder="${alias.destination || defaultDestination || t("alias.contactDestinationDefault")}" aria-label="${t("alias.contactDestination", { email: contact.email })}" autocapitalize="none" spellcheck="false" /><button>${t("common.set")}</button></form>`}</div></td>
+		: html`<form class="inline row" method="post" action="${base}/contacts/${contact.id}/destination"><input name="destination" type="email" value="${contact.destination ?? ""}" placeholder="${forwardsTo(alias) || defaultDestination || t("alias.contactDestinationDefault")}" aria-label="${t("alias.contactDestination", { email: contact.email })}" autocapitalize="none" spellcheck="false" /><button>${t("common.set")}</button></form>`}</div></td>
 <td data-label="${t("alias.colReverse")}"><span class="alias-cell keep">${addressCode(reverse)}${copyButton(t, reverse)}</span></td>
 <td data-label="${t("alias.colForwarded")}"><div class="stack">${contact.forward_count}<br /><span class="muted">${timeTag(contact.last_forward_at, t.locale)}</span></div></td>
 <td data-label="${t("alias.colReplied")}"><div class="stack">${contact.reply_count}<br /><span class="muted">${timeTag(contact.last_reply_at, t.locale)}</span></div></td>
