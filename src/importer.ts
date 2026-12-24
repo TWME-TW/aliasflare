@@ -1,10 +1,10 @@
 /**
  * Imports aliases from SimpleLogin or addy.io, through their APIs or a CSV export, with as much of
- * their history as the source offers: note, display name, on/off state, pin, forwarding address,
+ * their history as the source offers: note, display name, on/off state, pin, forwarding addresses,
  * creation date, forward/block/reply/send counts and the dates of the latest of each, and deleted
  * aliases as deleted. From SimpleLogin's API it can also bring the contacts of each alias (they get
  * new reverse aliases here); from addy.io's, its labels, rules and blocklist. Anything else the
- * source knows (further mailboxes, PGP, ids) is kept as details.
+ * source knows (PGP, ids) is kept as details.
  *
  * Only aliases on the chosen domains are imported. An alias on SimpleLogin's or addy.io's own
  * domains keeps receiving mail there, so importing it would do nothing; an alias on your own
