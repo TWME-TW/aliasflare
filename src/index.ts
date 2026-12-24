@@ -2299,7 +2299,11 @@ async function executeImport(c: C, sourceName: string, options: { allowAutoDetec
 		urls: (extras?.rules ?? []).flatMap((rule) => (Array.isArray(rule.actions) ? (rule.actions as { type?: unknown; value?: unknown }[]) : [])).filter((action) => action?.type === "webhook").map((action) => String(action.value)),
 	};
 	// A rule that turns encryption off is asked about here as it is when it is made on the Rules page.
-	const weaker = (extras?.rules ?? []).some(turnsEncryptionOff) && !(await recentlyVerified(c));
+	// So is a note for an alias that is here already and has none.
+	const notes = new Map(selection.chosen.filter((alias) => alias.note?.trim()).map((alias) => [alias.email, alias.note]));
+	const weaker =
+		!(await recentlyVerified(c)) &&
+		((extras?.rules ?? []).some(turnsEncryptionOff) || (notes.size > 0 && (await decidingNote(c.env.DB, [...notes.keys()], (address, current) => current || (notes.get(address) ?? null))) !== null));
 	if (weaker || (await newPlaces(c, settings, imported)).length) return { domains, sourceLabel: source.label, error: t("err.reauth"), status: 400 };
 
 	// Optionally register imported custom domains into aliasDomains so the user does not have to enter them twice.

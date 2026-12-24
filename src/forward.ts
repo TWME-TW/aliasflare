@@ -806,7 +806,7 @@ async function forwardMessage(env: Env, config: AppConfig, input: ForwardInput):
 				}
 			}
 			const contact = await ensureContact(db, aliasAddress, primarySender, null, settings.includeSenderInReverseAlias);
-			const { reached, failures } = await sendToEach(sendTo, (target) => target, passThrough);
+			const { reached, failures } = await sendToEach(sendTo, (target) => target, passThrough, alsoStoreLocal);
 			partialFailures.push(...failures);
 			const passedOn = reached.length > 0;
 			let keptId: string | null = null;
@@ -1147,7 +1147,7 @@ async function forwardMessage(env: Env, config: AppConfig, input: ForwardInput):
 					? await sendKept(env, outgoing, targetKept)
 					: ((await env.EMAIL.send(outgoing)) as { messageId?: string } | undefined) ?? {};
 			firstResult ??= result;
-		});
+		}, alsoStoreLocal);
 		const partialFailures = [...withoutKey.map((address) => `${address}: ${missingKey}`), ...failures];
 		const archivedId =
 			alsoStoreLocal || settings.storeForwardedCopy
@@ -1159,8 +1159,8 @@ async function forwardMessage(env: Env, config: AppConfig, input: ForwardInput):
 						true,
 					)
 				: null;
-		// With every other recipient deactivated this was the only copy: failed, so the sending server tries again.
-		if (!plans.length && !archivedId) throw new Error("not stored in the built-in mailbox");
+		// Nobody else got it, so this was the only copy: failed, so the sending server tries again.
+		if (!reached.length && !archivedId) throw new Error(["not stored in the built-in mailbox", ...partialFailures].join("; "));
 		if (alsoStoreLocal && !archivedId) partialFailures.push("the built-in mailbox");
 		const result = firstResult ?? {};
 		if (partialFailures.length) console.error("Forwarded to some recipients only", event.messageId, partialFailures.join("; "));
@@ -1229,9 +1229,10 @@ async function forwardMessage(env: Env, config: AppConfig, input: ForwardInput):
  * Sends a message to each recipient, one after another. One address that does not work (not verified any more,
  * say) must not keep the message from the others, whatever their order. Throws only when nobody got it: Email
  * Routing then tries the whole message again. Once a copy is out that would send it twice, so an address that
- * failed gets its second try here, and what still fails is only noted.
+ * failed gets its second try here, and what still fails is only noted. With `alsoKept` the built-in mailbox is
+ * one of the others: it gets the message next, whoever else did not.
  */
-async function sendToEach<T>(targets: T[], addressOf: (target: T) => string, send: (target: T) => Promise<void>): Promise<{ reached: string[]; failures: string[] }> {
+async function sendToEach<T>(targets: T[], addressOf: (target: T) => string, send: (target: T) => Promise<void>, alsoKept: boolean): Promise<{ reached: string[]; failures: string[] }> {
 	const reached: string[] = [];
 	const failures: string[] = [];
 	const failed: T[] = [];
@@ -1245,7 +1246,7 @@ async function sendToEach<T>(targets: T[], addressOf: (target: T) => string, sen
 			failed.push(target);
 		}
 	}
-	if (failed.length && !reached.length) throw firstError;
+	if (failed.length && !reached.length && !alsoKept) throw firstError;
 	for (const target of failed) {
 		try {
 			await send(target);

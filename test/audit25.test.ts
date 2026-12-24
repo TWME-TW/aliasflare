@@ -15,7 +15,7 @@ import { translator } from "../src/i18n";
 import { fetchAddy, importAliases, parseAliasCsv, selectByDomain } from "../src/importer";
 import worker, { app } from "../src/index";
 import { createMailPassword } from "../src/mail-passwords";
-import { deleteMailboxMessagesInFolder, emptyMailboxFolder, getMailboxMessage, moveMailboxMessage, storeMailboxMessage, updateMailboxFlags } from "../src/mailbox";
+import { deleteMailboxMessagesInFolder, emptyMailboxFolder, getMailboxMessage, LOCAL_MAILBOX_ADDRESS, moveMailboxMessage, storeMailboxMessage, updateMailboxFlags } from "../src/mailbox";
 import { setAliasRecipients } from "../src/recipients";
 import { createRule } from "../src/rules";
 import { loadSettings, saveSettings } from "../src/settings";
@@ -86,6 +86,18 @@ describe.each(["rewrite", "direct"] as const)("an alias with several addresses, 
 		for (const address of ["gone@old.test", "me@home.test", "work@office.test"]) failing.set(address, Infinity);
 		expect(await deliver()).toEqual({ sent: [], failed: true });
 		expect(await lastForward()).toMatchObject({ status: "failed", error: "destination address is not verified" });
+	});
+
+	it("reaches the built-in mailbox when that is one of them and no other works", async () => {
+		await saveSettings(db, { ...(await loadSettings(db)), mailboxEnabled: true });
+		await setAliasRecipients(db, ["shop@a.test"], ["gone@old.test", LOCAL_MAILBOX_ADDRESS], "me@home.test");
+		failing.set("gone@old.test", Infinity);
+		expect(await deliver()).toEqual({ sent: [], failed: false });
+		expect(await db.prepare("SELECT folder, COUNT(*) AS n FROM mailbox_messages").first()).toEqual({ folder: "INBOX", n: 1 });
+		expect(await lastForward()).toMatchObject({ status: "sent", error: expect.stringContaining("not sent to gone@old.test: destination address is not verified") });
+		// Not kept either: the sending server has to try again.
+		await saveSettings(db, { ...(await loadSettings(db)), mailboxEnabled: false });
+		expect(await deliver()).toEqual({ sent: [], failed: true });
 	});
 });
 
@@ -197,6 +209,33 @@ describe("a note that a protecting rule goes by", () => {
 		expect(await stored()).toBe("secret bank");
 		expect(await approve(card.id, true)).toMatchObject({ action: { status: "done", passkey: true } });
 		expect(await stored()).toBe("shop");
+	});
+
+	it("an import that gives an alias its first note asks as well", async () => {
+		await createRule(db, { name: "Protect", operator: "AND", conditions: [{ type: "alias_description", match: "does not contain", values: ["public"] }], actions: [{ type: "encryption", value: "true" }], forwards: true, replies: false, sends: false, active: true });
+		const upload = async (value: string, verified: boolean) => {
+			const body = new FormData();
+			body.set("domains", "a.test");
+			body.set("file", new File([`email,description\nshop@a.test,${value}\n`], "aliases.csv", { type: "text/csv" }));
+			return (await app.fetch(new Request(`${ORIGIN}/import/csv`, { method: "POST", headers: { cookie: await signIn(db, TEST_SECRET, { verified }), origin: ORIGIN }, body }), env)).status;
+		};
+		// The note it has stays, whatever the file says.
+		expect(await upload("public", false)).toBe(200);
+		expect(await stored()).toBe("secret bank");
+		await db.prepare("UPDATE aliases SET note = NULL").run();
+		expect(await upload("public", false)).toBe(400);
+		expect(await stored()).toBeNull();
+		expect(await upload("shop", false)).toBe(200);
+		expect(await stored()).toBe("shop");
+		await db.prepare("UPDATE aliases SET note = ''").run();
+		expect(await upload("public", true)).toBe(200);
+		expect(await stored()).toBe("public");
+	});
+
+	it("is free to change when the rule never applies because of an expression that cannot run", async () => {
+		await protect();
+		await db.prepare("UPDATE rules SET conditions = ?").bind(JSON.stringify([{ type: "alias_description", match: "contains", values: ["secret"] }, { type: "subject", match: "matches regex", values: ["(a+)+$"] }])).run();
+		expect(await note("shop", false)).toBe(302);
 	});
 
 	it("is free to change without such a rule", async () => {

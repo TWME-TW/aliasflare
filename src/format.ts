@@ -270,7 +270,8 @@ export function addressSpellings(address: string): string[] {
 	const at = address.lastIndexOf("@");
 	const domain = address.slice(at + 1);
 	if (!/(?:^|\.)xn--/i.test(domain)) return [address];
-	const shown = address.slice(0, at + 1) + domainToUnicode(domain);
+	// Nothing comes back for a domain that is not valid; "me@" alone would match other people's addresses.
+	const shown = address.slice(0, at + 1) + (domainToUnicode(domain) || domain);
 	return [...new Set([address, shown, String.fromCharCode(...new TextEncoder().encode(shown))])];
 }
 
