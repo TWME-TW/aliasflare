@@ -40,7 +40,7 @@ Give every site its own address on your domains. aliasflare forwards their mail 
 
 **Aliases and replies**
 - **Any number of alias domains.** Mail to any address on them arrives (an Email Routing catch-all), and you can create aliases ahead of time on the alias page or from the apps. Mail creates at most 1,000 new aliases a day, 200 of them from one sender domain, so mail to thousands of made-up addresses does not fill the list; both limits can be changed or removed in Settings. Sending from new addresses over SMTP has the same daily allowance of its own. You can also turn this off for all alias domains or for some (addy.io's catch-all setting).
-- **Forward to your real inbox.** Every alias forwards to a default address, or to its own. With an addy.io app, one alias can have up to 10 addresses.
+- **Forward to your real inbox.** Every alias forwards to a default address, or to up to 10 of its own: each of them gets every message, and you can reply from any of them.
 - **Reply through reverse aliases.** Each correspondent gets a private address. Mail you send to it goes out from the alias. Your real address is also replaced in calendar answers, in delivery and read reports and in the headers of attached messages (not inside their encoded parts). The answer to an invitation goes back through a reverse alias too, not straight to its organizer, unless the message was passed on unchanged (receive-only mode, encrypted mail).
 - **One reverse-alias domain per alias domain.** Correspondents of `shop@a.com` write to `reply+…@r.a.com`, those of `me@b.net` to `reply+…@r.b.net`. Nothing a correspondent sees ties your domains together, and a reverse alias only works on its own domain.
 - **Write to someone new.** Create a reverse alias for any address and start the conversation from your real inbox.
@@ -333,7 +333,6 @@ Found a vulnerability? Please report it privately as described in [SECURITY.md](
 - Alias domains must be zone apexes for Email Routing. A subdomain can still be received by Mailflare.
 - Email Routing keeps no copy of mail. What is skipped (blocked, forwarding off) stays only in the built-in mailbox, and is dropped when you turn that off, or turn off keeping that kind of mail. With Mailflare, it also stays in Mailflare.
 - The built-in mailbox keeps only the headers and a short preview of a message larger than its limit: 512 KB unless you change it, and at most 1,400 KB in D1 or 25 MB in R2 and S3.
-- Only the addy.io apps can give an alias several forwarding addresses; the dashboard sets one.
 - The apps cannot add usernames or random characters to custom aliases, and cannot change connection settings or keys to aliasflare itself. SimpleLogin apps cannot add forwarding addresses.
 
 ## Demo site

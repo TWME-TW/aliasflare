@@ -469,6 +469,7 @@ export const APP_SCRIPT = `(() => {
         value.hidden = !needs;
         if (needs) {
           value.type = action.value === "destination" ? "email" : "text";
+          value.multiple = action.value === "destination";
           if (fromUser) value.focus();
         }
       }
@@ -650,6 +651,13 @@ export const APP_SCRIPT = `(() => {
       }
     });
   }
+  document.addEventListener("change", (event) => {
+    const form = event.target.multiple && event.target.closest("form[data-more]");
+    if (!form) return;
+    const emails = event.target.value.split(",").filter(Boolean);
+    form.dataset.more = emails.length > 1 ? "+" + (emails.length - 1) : "";
+    event.target.title = emails.join(", ");
+  });
   const autosaveForms = [];
   for (const form of document.querySelectorAll("form[data-autosave]")) {
     let latest = 0;

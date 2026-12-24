@@ -278,7 +278,7 @@ describe("the built-in mailbox", () => {
 describe("apps and import", () => {
 	it("a label with other capitals than A to Z is put on the imported alias", async () => {
 		await createLabel(db, { name: "Éditeurs", colour: undefined });
-		const list = [{ email: "new@a.test", enabled: true, note: null, labels: ["Éditeurs"], destination: null, contacts: [], forwarded: 0, blocked: 0, replied: 0, sent: 0, details: {} }] as never;
+		const list = [{ email: "new@a.test", enabled: true, note: null, labels: ["Éditeurs"], destinations: [], contacts: [], forwarded: 0, blocked: 0, replied: 0, sent: 0, details: {} }] as never;
 		await importAliases(db, await loadSettings(db), "csv", selectByDomain(list, ["a.test"]), 1);
 		expect((await db.prepare("SELECT l.name FROM alias_labels a JOIN labels l ON l.id = a.label_id WHERE a.alias_address = 'new@a.test'").all()).results).toEqual([{ name: "Éditeurs" }]);
 	});

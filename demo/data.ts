@@ -1,6 +1,7 @@
 /** The made-up owner, mail and settings in the demo. All names and addresses are reserved for examples. */
 import { loadConfig, saveConfig } from "../src/config";
 import { storeMailboxMessage, type MailboxFolder } from "../src/mailbox";
+import { forwardToStatements } from "../src/recipients";
 import { loadSettings, saveSettings } from "../src/settings";
 
 const MIN = 60;
@@ -37,6 +38,9 @@ export async function fillDemo(env: Env, now: number): Promise<void> {
 		await add("aliases", { address, num_id: index + 1, uid: `demo-${index + 1}`, note, forward_mode: mode, forward_enabled: mode === "none" ? 0 : 1, pinned: pinned ?? 0, last_used_at: now - used, created_at: now - created, updated_at: now - created });
 		if (label) await add("alias_labels", { alias_address: address, label_id: labelId(label) });
 	}
+
+	// Trips go to two people.
+	await db.batch(forwardToStatements(db, ["airbnb@shop.example"], "me@example.net", ["me@example.net", "partner@example.net"], now - 50 * D));
 
 	const contacts: [email: string, name: string | null, reverse: string, forwards: number, replies: number, last: number, reply?: number][] = [
 		["order-update@store.example", "Order updates", "k7m2xq9p", 14, 0, H],

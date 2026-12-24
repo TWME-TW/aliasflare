@@ -38,14 +38,16 @@ import {
 	deleteRecipient,
 	deleteRecipientKey,
 	findRecipientById,
+	forwardToStatements,
 	listRecipients,
+	MAX_RECIPIENTS_PER_ALIAS,
 	RecipientError,
+	type RecipientFlag,
+	type RecipientView,
 	setAliasRecipients,
 	setRecipientFlag,
 	setRecipientKey,
 	updateRecipient,
-	type RecipientFlag,
-	type RecipientView,
 } from "../recipients";
 import {
 	DomainError,
@@ -236,11 +238,15 @@ function slContact(c: C, contact: ContactRow, existed?: boolean) {
 }
 
 /** `ids` is shared by the aliases of a page: most go to the same few addresses. */
-async function slAlias(c: C, alias: AliasView, preloadedContact?: ContactRow | null, ids = new Map<string, ReturnType<typeof destinationIds>>()) {
+async function slAlias(c: C, alias: AliasView, preloadedContact?: ContactRow | null, ids = new Map<string, ReturnType<typeof destinationIds>>(), recipients?: Map<string, string[]>) {
 	const settings = c.get("settings");
-	const destination = destinationOf(alias, settings);
-	if (destination && !ids.has(destination)) ids.set(destination, destinationIds(destination));
-	const mailbox = destination ? { id: (await ids.get(destination)!).numId, email: destination } : { id: 0, email: "" };
+	const attached = (recipients ?? (await attachedRecipientsMap(c.env.DB, [alias.address]))).get(alias.address);
+	const mailboxes = await Promise.all(
+		(attached ?? [destinationOf(alias, settings)]).filter((email) => email !== null).map(async (email) => {
+			if (!ids.has(email)) ids.set(email, destinationIds(email));
+			return { id: (await ids.get(email)!).numId, email };
+		}),
+	);
 	const contact = preloadedContact !== undefined ? preloadedContact : await latestContact(c.env.DB, alias.address);
 	let latest = null;
 	if (contact) {
@@ -264,8 +270,8 @@ async function slAlias(c: C, alias: AliasView, preloadedContact?: ContactRow | n
 		nb_reply: Number(alias.nb_reply),
 		support_pgp: false,
 		disable_pgp: false,
-		mailbox,
-		mailboxes: mailbox.email ? [mailbox] : [],
+		mailbox: mailboxes[0] ?? { id: 0, email: "" },
+		mailboxes,
 		latest_activity: latest,
 		pinned: alias.pinned === 1,
 	};
@@ -354,6 +360,13 @@ api.get("/v4/alias/options", async (c) =>
 	}),
 );
 
+/** The addresses of a request's mailbox_ids when it chooses several. Null: one or none, which may stand for the default address. */
+async function severalMailboxes(c: C, input: Record<string, unknown>): Promise<string[] | null> {
+	if (!Array.isArray(input.mailbox_ids) || input.mailbox_ids.length < 2) return null;
+	const emails = await resolveRecipientIds(c.env.DB, c.get("settings"), input.mailbox_ids.map(String));
+	return emails.length > 1 ? emails : null;
+}
+
 const createCustomAlias = async (c: C) => {
 	const input = await body(c);
 	const prefix = cleanPrefix(str(input.alias_prefix) ?? "");
@@ -364,6 +377,7 @@ const createCustomAlias = async (c: C) => {
 	const at = suffix.lastIndexOf("@");
 	if (!prefix || at < 0) throw new ClientError(400, "Enter an alias prefix.");
 	// v3 takes mailbox_ids; v2 (the browser extension) uses the default mailbox.
+	const several = await severalMailboxes(c, input);
 	const mailboxIds = Array.isArray(input.mailbox_ids) ? input.mailbox_ids : input.mailbox_id !== undefined ? [input.mailbox_id] : [];
 	const destination = await resolveDestination(c.env.DB, c.get("settings"), suffix.slice(at + 1), mailboxIds[0] as number | undefined);
 	const alias = await createAlias(c.env.DB, c.get("settings"), {
@@ -373,6 +387,7 @@ const createCustomAlias = async (c: C) => {
 		name: str(input.name, 100) ?? null,
 		destination: destination ?? null,
 	});
+	if (several) await setAliasRecipients(c.env.DB, [alias.address], several, c.get("settings").defaultDestination);
 	return c.json(await slAlias(c, alias), 201);
 };
 api.post("/v3/alias/custom/new", createCustomAlias);
@@ -406,9 +421,10 @@ async function slListAliases(c: C) {
 		...(disabled === true ? { enabled: false } : enabled === true ? { enabled: true } : {}),
 	};
 	const { aliases } = await listAliasViews(c.env.DB, { ...filter, search: query, limit: SL_PAGE_SIZE, offset: pageId(c) * SL_PAGE_SIZE });
-	const latest = await latestContacts(c.env.DB, aliases.map((alias) => alias.address));
+	const addresses = aliases.map((alias) => alias.address);
+	const [latest, recipients] = await Promise.all([latestContacts(c.env.DB, addresses), attachedRecipientsMap(c.env.DB, addresses)]);
 	const ids = new Map<string, ReturnType<typeof destinationIds>>();
-	return c.json({ aliases: await Promise.all(aliases.map((alias) => slAlias(c, alias, latest.get(alias.address) ?? null, ids))) });
+	return c.json({ aliases: await Promise.all(aliases.map((alias) => slAlias(c, alias, latest.get(alias.address) ?? null, ids, recipients))) });
 }
 api.get("/v2/aliases", slListAliases);
 api.post("/v2/aliases", slListAliases);
@@ -430,13 +446,24 @@ api.post("/aliases/:id/toggle", async (c) => {
 const updateSlAlias = async (c: C) => {
 	const alias = await slFindAlias(c);
 	const input = await body(c);
+	const several = await severalMailboxes(c, input);
 	const mailboxId = Array.isArray(input.mailbox_ids) ? input.mailbox_ids[0] : input.mailbox_id;
+	let destination = await resolveDestination(c.env.DB, c.get("settings"), domainOf(alias.address), mailboxId as number | undefined);
+	// A list says which mailboxes there are, so one that is not in it goes.
+	const exact = Array.isArray(input.mailbox_ids) ? destination : undefined;
+	if (mailboxId !== undefined && destination !== undefined && exact === undefined) {
+		// mailbox_id comes from apps that show only the first one, and send it back with any other change.
+		const [first] = (await attachedRecipientsMap(c.env.DB, [alias.address])).get(alias.address) ?? [];
+		if (first && (await destinationIds(first)).numId === Number(mailboxId)) destination = undefined;
+	}
 	await updateAlias(c.env.DB, alias.address, {
 		note: input.note === null ? null : str(input.note),
 		name: input.name === null ? null : str(input.name, 100),
 		pinned: typeof input.pinned === "boolean" ? input.pinned : undefined,
-		destination: await resolveDestination(c.env.DB, c.get("settings"), domainOf(alias.address), mailboxId as number | undefined),
+		destination: exact === undefined ? destination : undefined,
 	});
+	if (several) await setAliasRecipients(c.env.DB, [alias.address], several, c.get("settings").defaultDestination);
+	else if (exact !== undefined) await c.env.DB.batch(forwardToStatements(c.env.DB, [alias.address], exact, [], now()));
 	return c.json({ ok: true });
 };
 // SimpleLogin documents PUT; some clients send PATCH.
@@ -1056,6 +1083,7 @@ function recipientIdsOf(input: Record<string, unknown>): unknown[] {
 async function resolveRecipientIds(db: D1Database, settings: Settings, rawIds: unknown[]): Promise<string[]> {
 	const ids = [...new Set(rawIds)];
 	if (!ids.length) return [];
+	if (ids.length > MAX_RECIPIENTS_PER_ALIAS) throw new ClientError(422, `An alias can have at most ${MAX_RECIPIENTS_PER_ALIAS} recipients.`);
 	const all = await listRecipients(db, settings);
 	const emails: string[] = [];
 	for (const id of ids) {
