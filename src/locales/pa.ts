@@ -1038,6 +1038,7 @@ const dictionary: Dictionary = {
 	"activity.allKinds": "ਸਾਰੀਆਂ ਕਿਸਮਾਂ",
 	"activity.allStatuses": "ਸਾਰੀਆਂ ਸਥਿਤੀਆਂ",
 	"activity.exportLimit": "ਸਭ ਤੋਂ ਨਵੇਂ {count} ਇੰਦਰਾਜ਼",
+	"alias.confirmOff": "ਅੱਗੇ ਭੇਜਣਾ ਬੰਦ ਕਰਨਾ ਹੈ? ਜਦੋਂ ਤੱਕ ਤੁਸੀਂ ਇਸਨੂੰ ਮੁੜ ਚਾਲੂ ਨਹੀਂ ਕਰਦੇ, ਆਉਣ ਵਾਲੀ ਮੇਲ ਤੁਹਾਨੂੰ ਅੱਗੇ ਨਹੀਂ ਭੇਜੀ ਜਾਵੇਗੀ।",
 };
 
 export default dictionary;

@@ -1023,6 +1023,7 @@ const dictionary: Dictionary = {
 	"activity.allKinds": "所有类型",
 	"activity.allStatuses": "所有状态",
 	"activity.exportLimit": "最新的 {count} 条",
+	"alias.confirmOff": "停止转发？在您重新开启之前，收到的邮件不会转发给您。",
 };
 
 export default dictionary;

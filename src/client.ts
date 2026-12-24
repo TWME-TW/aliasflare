@@ -556,7 +556,8 @@ export const APP_SCRIPT = `(() => {
         show(labelMenu.dataset.none || bulk.dataset.noLabels, false);
         return;
       }
-      const question = chosen === "delete" ? bulk.dataset.confirmDelete : chosen === "forget" ? bulk.dataset.confirmForget : "";
+      // data-confirm-delete is the question before the action "delete", and so on.
+      const question = chosen && bulk.dataset["confirm" + chosen[0].toUpperCase() + chosen.slice(1)];
       if (question && !confirm(question)) event.preventDefault();
     });
   }
@@ -668,6 +669,8 @@ export const APP_SCRIPT = `(() => {
     // Saves run one after another, so an older change can never land after a newer one.
     let queue = Promise.resolve();
     let lastSent = new URLSearchParams(new FormData(form)).toString();
+    const mode = form.querySelector("select[name=mode]");
+    let shownMode = mode && mode.value;
     form._syncLastSent = (name, val) => {
       if (lastSent === null) return;
       if (name === undefined) {
@@ -688,6 +691,15 @@ export const APP_SCRIPT = `(() => {
           redirect.focus();
           return;
         }
+      }
+      // Forwarding nothing stops an alias's mail: a slip in the menu is asked about, and taken back.
+      if (mode && target === mode) {
+        const asked = mode.value === "none" && mode.closest("[data-confirm-none]");
+        if (asked && !confirm(asked.dataset.confirmNone)) {
+          mode.value = shownMode;
+          return;
+        }
+        shownMode = mode.value;
       }
       const body = new URLSearchParams(new FormData(form)).toString();
       // Enter in a field fires both submit and change: the same values are sent once.

@@ -1044,6 +1044,7 @@ const dictionary: Dictionary = {
 	"activity.allKinds": "Aina zote",
 	"activity.allStatuses": "Hali zote",
 	"activity.exportLimit": "rekodi {count} za hivi karibuni zaidi",
+	"alias.confirmOff": "Simamisha kutuma? Barua pepe zinazofika hazitatumwa kwako hadi uwashe tena.",
 };
 
 export default dictionary;

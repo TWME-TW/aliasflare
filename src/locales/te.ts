@@ -1029,6 +1029,7 @@ const dictionary: Dictionary = {
 	"activity.allKinds": "అన్ని రకాలు",
 	"activity.allStatuses": "అన్ని స్థితులు",
 	"activity.exportLimit": "తాజా {count} ఎంట్రీలు",
+	"alias.confirmOff": "ఫార్వర్డ్ చేయడం ఆపాలా? మీరు మళ్లీ ఆన్ చేసే వరకు వచ్చే మెయిల్ మీకు ఫార్వర్డ్ కాదు.",
 };
 
 export default dictionary;

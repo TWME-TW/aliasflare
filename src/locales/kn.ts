@@ -1038,6 +1038,7 @@ const dictionary: Dictionary = {
 	"activity.allKinds": "ಎಲ್ಲಾ ಪ್ರಕಾರಗಳು",
 	"activity.allStatuses": "ಎಲ್ಲಾ ಸ್ಥಿತಿಗಳು",
 	"activity.exportLimit": "ಇತ್ತೀಚಿನ {count} ನಮೂದುಗಳು",
+	"alias.confirmOff": "ಫಾರ್ವರ್ಡ್ ಮಾಡುವುದನ್ನು ನಿಲ್ಲಿಸಬೇಕೆ? ನೀವು ಮತ್ತೆ ಆನ್ ಮಾಡುವವರೆಗೆ ಬರುವ ಮೇಲ್ ನಿಮಗೆ ಫಾರ್ವರ್ಡ್ ಆಗುವುದಿಲ್ಲ.",
 };
 
 export default dictionary;

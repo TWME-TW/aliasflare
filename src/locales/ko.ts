@@ -1044,6 +1044,7 @@ const dictionary: Dictionary = {
 	"activity.allKinds": "모든 유형",
 	"activity.allStatuses": "모든 상태",
 	"activity.exportLimit": "최근 {count}개 항목",
+	"alias.confirmOff": "전달을 중지하시겠습니까? 다시 켤 때까지 도착한 메일이 전달되지 않습니다.",
 };
 
 export default dictionary;

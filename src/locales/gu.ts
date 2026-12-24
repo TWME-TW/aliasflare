@@ -1038,6 +1038,7 @@ const dictionary: Dictionary = {
 	"activity.allKinds": "બધા પ્રકાર",
 	"activity.allStatuses": "બધી સ્થિતિઓ",
 	"activity.exportLimit": "સૌથી નવી {count} નોંધો",
+	"alias.confirmOff": "ફૉરવર્ડ કરવાનું બંધ કરવું છે? તમે ફરી ચાલુ ન કરો ત્યાં સુધી આવતો મેલ તમને ફૉરવર્ડ થશે નહીં.",
 };
 
 export default dictionary;

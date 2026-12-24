@@ -1047,6 +1047,7 @@ export const en = {
 	"activity.allKinds": "All types",
 	"activity.allStatuses": "All statuses",
 	"activity.exportLimit": "the newest {count} entries",
+	"alias.confirmOff": "Stop forwarding? Mail that arrives will not be forwarded to you until you turn it back on.",
 };
 
 export type MessageKey = keyof typeof en;

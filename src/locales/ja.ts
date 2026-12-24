@@ -1023,6 +1023,7 @@ const dictionary: Dictionary = {
 	"activity.allKinds": "すべての種類",
 	"activity.allStatuses": "すべての状態",
 	"activity.exportLimit": "新しいものから {count} 件",
+	"alias.confirmOff": "転送を停止しますか？ 再びオンにするまで、届いたメールは転送されません。",
 };
 
 export default dictionary;

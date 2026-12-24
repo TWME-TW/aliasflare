@@ -1038,6 +1038,7 @@ const dictionary: Dictionary = {
 	"activity.allKinds": "എല്ലാ തരങ്ങളും",
 	"activity.allStatuses": "എല്ലാ നിലകളും",
 	"activity.exportLimit": "ഏറ്റവും പുതിയ {count} എൻട്രികൾ",
+	"alias.confirmOff": "ഫോർവേഡ് ചെയ്യുന്നത് നിർത്തണോ? വീണ്ടും ഓണാക്കുന്നതുവരെ വരുന്ന മെയിൽ നിങ്ങൾക്ക് ഫോർവേഡ് ചെയ്യില്ല.",
 };
 
 export default dictionary;

@@ -1018,7 +1018,7 @@ ${aliases.length === 0
 ${list.page > 1 ? pager(t, list.page, Math.max(list.page, lastPage), (page) => listUrl({ page: page >= list.page ? list.page : Math.max(1, Math.min(page, lastPage)) })) : ""}`
 	: html`${pager(t, list.page, lastPage, (page) => listUrl({ page }))}
 <form id="bulk" class="toolbar bulk" method="post" action="/aliases/bulk" data-bulk
- data-confirm-delete="${t("bulk.confirmDelete")}" data-confirm-forget="${t("bulk.confirmForget")}" data-none-selected="${t("bulk.noneSelected")}" data-no-labels="${t("bulk.noLabels")}">
+ data-confirm-none="${t("alias.confirmOff")}" data-confirm-delete="${t("bulk.confirmDelete")}" data-confirm-forget="${t("bulk.confirmForget")}" data-none-selected="${t("bulk.noneSelected")}" data-no-labels="${t("bulk.noLabels")}">
 <input type="hidden" name="back" value="${listUrl({})}" />
 <span class="muted" data-selected-count data-template="${t("bulk.selected", { count: "{count}" })}">${t("bulk.selected", { count: "0" })}</span>
 <select name="action" aria-label="${t("bulk.action")}" required>
@@ -1044,7 +1044,7 @@ ${labels.map((label) => html`<label data-name="${label.name.toLowerCase()}"><inp
 	: ""}
 <button class="primary">${t("bulk.apply")}</button>
 </form>
-<div class="table-wrap"><table class="rt compact aliases">
+<div class="table-wrap"><table class="rt compact aliases" data-confirm-none="${t("alias.confirmOff")}">
 <thead><tr><th class="pick"><input type="checkbox" aria-label="${t("dash.selectAll")}" data-select-all /></th><th>${t("dash.colAlias")}</th><th>${t("dash.colNote")}</th><th>${t("dash.colForwardTo")}</th><th>${t("dash.colMode")}</th><th>${t("dash.colContacts")}</th><th>${t("dash.colLastUsed")}</th><th class="c-created">${t("keys.colCreated")}</th></tr></thead>
 <tbody>
 ${aliases.map((alias) => {
@@ -1860,7 +1860,7 @@ ${isDeleted
 <div class="row"><input id="destination" name="destination" type="email" multiple value="${forwardsTo(alias)}" placeholder="${defaultDestination || t("dash.default")}" aria-describedby="destination-help" /><noscript><button>${t("common.save")}</button></noscript></div>
 <p class="help" id="destination-help">${t("alias.forwardToHelp", { count: String(MAX_RECIPIENTS_PER_ALIAS) })}</p>
 </form>
-<form method="post" action="${base}/mode" data-autosave data-msg-failed="${t("link.error")}">
+<form method="post" action="${base}/mode" data-autosave data-confirm-none="${t("alias.confirmOff")}" data-msg-failed="${t("link.error")}">
 <input type="hidden" name="back" value="alias" />
 <label for="mode">${t("dash.colMode")}</label>
 <div class="row"><select id="mode" name="mode">${FORWARD_MODES.map((mode) => html`<option value="${mode.value}" ${alias.forward_mode === mode.value ? "selected" : ""}>${t(`mode.${mode.value}`)}</option>`)}</select><noscript><button>${t("common.set")}</button></noscript></div>

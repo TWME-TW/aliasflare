@@ -1029,6 +1029,7 @@ const dictionary: Dictionary = {
 	"activity.allKinds": "Wszystkie typy",
 	"activity.allStatuses": "Wszystkie statusy",
 	"activity.exportLimit": "najnowsze wpisy: {count}",
+	"alias.confirmOff": "Wyłączyć przekazywanie? Przychodzące e-maile nie będą do ciebie przekazywane, dopóki nie włączysz go ponownie.",
 };
 
 export default dictionary;

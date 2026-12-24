@@ -1029,6 +1029,7 @@ const dictionary: Dictionary = {
 	"activity.allKinds": "Tất cả các loại",
 	"activity.allStatuses": "Tất cả trạng thái",
 	"activity.exportLimit": "{count} mục mới nhất",
+	"alias.confirmOff": "Ngừng chuyển tiếp? Thư đến sẽ không được chuyển tiếp cho bạn cho đến khi bạn bật lại.",
 };
 
 export default dictionary;

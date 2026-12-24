@@ -1029,6 +1029,7 @@ const dictionary: Dictionary = {
 	"activity.allKinds": "Tutti i tipi",
 	"activity.allStatuses": "Tutti gli stati",
 	"activity.exportLimit": "le {count} voci più recenti",
+	"alias.confirmOff": "Interrompere l'inoltro? I messaggi in arrivo non ti verranno inoltrati finché non lo riattivi.",
 };
 
 export default dictionary;

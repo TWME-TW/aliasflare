@@ -1044,6 +1044,7 @@ const dictionary: Dictionary = {
 	"activity.allKinds": "Tous les types",
 	"activity.allStatuses": "Tous les statuts",
 	"activity.exportLimit": "les {count} entrées les plus récentes",
+	"alias.confirmOff": "Arrêter le transfert ? Les courriels reçus ne vous seront plus transférés tant que vous ne l'aurez pas réactivé.",
 };
 
 export default dictionary;

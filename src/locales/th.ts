@@ -1029,6 +1029,7 @@ const dictionary: Dictionary = {
 	"activity.allKinds": "ทุกประเภท",
 	"activity.allStatuses": "ทุกสถานะ",
 	"activity.exportLimit": "{count} รายการล่าสุด",
+	"alias.confirmOff": "หยุดส่งต่อหรือไม่ อีเมลที่เข้ามาจะไม่ถูกส่งต่อถึงคุณจนกว่าคุณจะเปิดอีกครั้ง",
 };
 
 export default dictionary;

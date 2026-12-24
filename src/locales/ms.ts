@@ -1029,6 +1029,7 @@ const dictionary: Dictionary = {
 	"activity.allKinds": "Semua jenis",
 	"activity.allStatuses": "Semua status",
 	"activity.exportLimit": "{count} entri terbaharu",
+	"alias.confirmOff": "Hentikan pemajuan? Mel yang tiba tidak akan dimajukan kepada anda sehingga anda menghidupkannya semula.",
 };
 
 export default dictionary;

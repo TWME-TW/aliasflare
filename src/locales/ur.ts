@@ -1044,6 +1044,7 @@ const dictionary: Dictionary = {
 	"activity.allKinds": "تمام اقسام",
 	"activity.allStatuses": "تمام حالتیں",
 	"activity.exportLimit": "تازہ ترین {count} اندراجات",
+	"alias.confirmOff": "فارورڈ کرنا بند کریں؟ جب تک آپ اسے دوبارہ آن نہیں کرتے، آنے والی میل آپ کو فارورڈ نہیں ہوگی۔",
 };
 
 export default dictionary;

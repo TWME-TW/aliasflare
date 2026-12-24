@@ -1029,6 +1029,7 @@ const dictionary: Dictionary = {
 	"activity.allKinds": "Semua jenis",
 	"activity.allStatuses": "Semua status",
 	"activity.exportLimit": "{count} entri terbaru",
+	"alias.confirmOff": "Hentikan penerusan? Email yang masuk tidak akan diteruskan kepada Anda sampai Anda mengaktifkannya lagi.",
 };
 
 export default dictionary;

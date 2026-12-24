@@ -1038,6 +1038,7 @@ const dictionary: Dictionary = {
 	"activity.allKinds": "அனைத்து வகைகள்",
 	"activity.allStatuses": "அனைத்து நிலைகள்",
 	"activity.exportLimit": "சமீபத்திய {count} பதிவுகள்",
+	"alias.confirmOff": "முன்னனுப்புவதை நிறுத்தவா? நீங்கள் மீண்டும் இயக்கும் வரை வரும் மின்னஞ்சல்கள் உங்களுக்கு முன்னனுப்பப்படாது.",
 };
 
 export default dictionary;

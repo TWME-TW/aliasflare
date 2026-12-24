@@ -1029,6 +1029,7 @@ const dictionary: Dictionary = {
 	"activity.allKinds": "सर्व प्रकार",
 	"activity.allStatuses": "सर्व स्थिती",
 	"activity.exportLimit": "सर्वात नवीन {count} नोंदी",
+	"alias.confirmOff": "फॉरवर्ड करणे थांबवायचे? तुम्ही पुन्हा चालू करेपर्यंत येणारा मेल तुम्हाला फॉरवर्ड केला जाणार नाही.",
 };
 
 export default dictionary;

@@ -1029,6 +1029,7 @@ const dictionary: Dictionary = {
 	"activity.allKinds": "Tüm türler",
 	"activity.allStatuses": "Tüm durumlar",
 	"activity.exportLimit": "en yeni {count} kayıt",
+	"alias.confirmOff": "Yönlendirme durdurulsun mu? Siz yeniden açana kadar gelen e-postalar size yönlendirilmez.",
 };
 
 export default dictionary;

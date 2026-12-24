@@ -1029,6 +1029,7 @@ const dictionary: Dictionary = {
 	"activity.allKinds": "Alle Arten",
 	"activity.allStatuses": "Alle Status",
 	"activity.exportLimit": "die neuesten {count} Einträge",
+	"alias.confirmOff": "Weiterleitung stoppen? Ankommende Mails werden nicht mehr an dich weitergeleitet, bis du sie wieder einschaltest.",
 };
 
 export default dictionary;

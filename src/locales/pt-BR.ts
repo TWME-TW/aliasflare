@@ -1044,6 +1044,7 @@ const dictionary: Dictionary = {
 	"activity.allKinds": "Todos os tipos",
 	"activity.allStatuses": "Todos os status",
 	"activity.exportLimit": "os {count} registros mais recentes",
+	"alias.confirmOff": "Parar de encaminhar? Os e-mails que chegarem não serão encaminhados para você até que você ative de novo.",
 };
 
 export default dictionary;

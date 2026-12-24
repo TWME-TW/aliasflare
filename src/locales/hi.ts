@@ -1029,6 +1029,7 @@ const dictionary: Dictionary = {
 	"activity.allKinds": "सभी प्रकार",
 	"activity.allStatuses": "सभी स्थितियाँ",
 	"activity.exportLimit": "सबसे नई {count} प्रविष्टियाँ",
+	"alias.confirmOff": "अग्रेषण बंद करें? जब तक आप इसे फिर से चालू नहीं करते, आने वाले मेल आपको अग्रेषित नहीं होंगे।",
 };
 
 export default dictionary;

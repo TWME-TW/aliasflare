@@ -1023,6 +1023,7 @@ const dictionary: Dictionary = {
 	"activity.allKinds": "所有類型",
 	"activity.allStatuses": "所有狀態",
 	"activity.exportLimit": "最新的 {count} 筆",
+	"alias.confirmOff": "要停止轉寄嗎？在你重新開啟之前，收到的信不會轉寄給你。",
 };
 
 export default dictionary;

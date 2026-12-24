@@ -1029,6 +1029,7 @@ const dictionary: Dictionary = {
 	"activity.allKinds": "সব ধরন",
 	"activity.allStatuses": "সব অবস্থা",
 	"activity.exportLimit": "সবচেয়ে নতুন {count}টি এন্ট্রি",
+	"alias.confirmOff": "ফরোয়ার্ড করা বন্ধ করবেন? আবার চালু না করা পর্যন্ত আসা মেল আপনার কাছে ফরোয়ার্ড হবে না।",
 };
 
 export default dictionary;

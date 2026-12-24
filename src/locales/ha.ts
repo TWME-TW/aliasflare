@@ -1044,6 +1044,7 @@ const dictionary: Dictionary = {
 	"activity.allKinds": "Duk nau'o'i",
 	"activity.allStatuses": "Duk matsayi",
 	"activity.exportLimit": "bayanai {count} mafi sababbi",
+	"alias.confirmOff": "A daina tura saƙo? Ba za a tura maka imel da ya iso ba har sai ka sake kunnawa.",
 };
 
 export default dictionary;

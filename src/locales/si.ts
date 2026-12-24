@@ -1044,6 +1044,7 @@ const dictionary: Dictionary = {
 	"activity.allKinds": "සියලු වර්ග",
 	"activity.allStatuses": "සියලු තත්ත්ව",
 	"activity.exportLimit": "නවතම සටහන් {count}",
+	"alias.confirmOff": "යොමු කිරීම නවත්වන්නද? ඔබ එය නැවත සක්‍රිය කරන තුරු ලැබෙන තැපෑල ඔබට යොමු නොකෙරේ.",
 };
 
 export default dictionary;

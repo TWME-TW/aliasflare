@@ -1044,6 +1044,7 @@ const dictionary: Dictionary = {
 	"activity.allKinds": "Todos los tipos",
 	"activity.allStatuses": "Todos los estados",
 	"activity.exportLimit": "los {count} registros más recientes",
+	"alias.confirmOff": "¿Dejar de reenviar? Los correos que lleguen no se te reenviarán hasta que vuelvas a activarlo.",
 };
 
 export default dictionary;

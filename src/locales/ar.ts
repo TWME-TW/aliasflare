@@ -1044,6 +1044,7 @@ const dictionary: Dictionary = {
 	"activity.allKinds": "كل الأنواع",
 	"activity.allStatuses": "كل الحالات",
 	"activity.exportLimit": "أحدث {count} سجل",
+	"alias.confirmOff": "إيقاف إعادة التوجيه؟ لن يُعاد توجيه الرسائل الواردة إليك حتى تعيد تفعيلها.",
 };
 
 export default dictionary;

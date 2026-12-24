@@ -1029,6 +1029,7 @@ const dictionary: Dictionary = {
 	"activity.allKinds": "Усі типи",
 	"activity.allStatuses": "Усі стани",
 	"activity.exportLimit": "найновіші записи: {count}",
+	"alias.confirmOff": "Зупинити пересилання? Листи, що надходять, не пересилатимуться вам, доки ви не ввімкнете його знову.",
 };
 
 export default dictionary;

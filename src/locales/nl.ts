@@ -1029,6 +1029,7 @@ const dictionary: Dictionary = {
 	"activity.allKinds": "Alle soorten",
 	"activity.allStatuses": "Alle statussen",
 	"activity.exportLimit": "de nieuwste {count} vermeldingen",
+	"alias.confirmOff": "Stoppen met doorsturen? E-mail die binnenkomt wordt niet naar je doorgestuurd totdat je het weer aanzet.",
 };
 
 export default dictionary;

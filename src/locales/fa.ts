@@ -1044,6 +1044,7 @@ const dictionary: Dictionary = {
 	"activity.allKinds": "همه انواع",
 	"activity.allStatuses": "همه وضعیت‌ها",
 	"activity.exportLimit": "جدیدترین {count} مورد",
+	"alias.confirmOff": "ارسال متوقف شود؟ تا وقتی دوباره آن را روشن نکنید، ایمیل‌های رسیده برایتان ارسال نمی‌شوند.",
 };
 
 export default dictionary;
