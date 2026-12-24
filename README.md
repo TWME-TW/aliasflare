@@ -40,7 +40,7 @@ Give every site its own address on your domains. aliasflare forwards their mail 
 
 **Aliases and replies**
 - **Any number of alias domains.** Mail to any address on them arrives (an Email Routing catch-all), and you can create aliases ahead of time on the alias page or from the apps. Mail creates at most 1,000 new aliases a day, 200 of them from one sender domain, so mail to thousands of made-up addresses does not fill the list; both limits can be changed or removed in Settings. Sending from new addresses over SMTP has the same daily allowance of its own. You can also turn this off for all alias domains or for some (addy.io's catch-all setting).
-- **Forward to your real inbox.** Every alias forwards to a default address, or to its own.
+- **Forward to your real inbox.** Every alias forwards to a default address, or to its own. With an addy.io app, one alias can have up to 10 addresses.
 - **Reply through reverse aliases.** Each correspondent gets a private address. Mail you send to it goes out from the alias. Your real address is also replaced in calendar answers, in delivery and read reports and in the headers of attached messages (not inside their encoded parts). The answer to an invitation goes back through a reverse alias too, not straight to its organizer, unless the message was passed on unchanged (receive-only mode, encrypted mail).
 - **One reverse-alias domain per alias domain.** Correspondents of `shop@a.com` write to `reply+…@r.a.com`, those of `me@b.net` to `reply+…@r.b.net`. Nothing a correspondent sees ties your domains together, and a reverse alias only works on its own domain.
 - **Write to someone new.** Create a reverse alias for any address and start the conversation from your real inbox.
@@ -63,6 +63,10 @@ Give every site its own address on your domains. aliasflare forwards their mail 
 - **Web Key Directory (WKD) per alias**, off by default: publish a public key made for one alias, and senders' apps find it and encrypt mail to that alias, which is then forwarded untouched. **Generate a key pair** makes one in your browser: the public key is filled in, the private key is saved as a file for your mail app and never sent to the Worker. Keys are served on `openpgpkey.<alias domain>` (WKD's advanced method), so the domain's own website is not touched: tick the WKD option in the Cloudflare setup on **Connection** (it attaches that host to the Worker as a Custom Domain), or add a proxied DNS record for that host and the Worker route `openpgpkey.<alias domain>/*` yourself. Only key lookups answer on that host. A key that names any other address, or is used for another alias or a forwarding address, is refused, so it cannot tie aliases together.
 - **Labels** to group aliases: filter the list by one, or add one to many aliases at once.
 - **Rules** (as in addy.io): when the sender, subject or alias is, contains, starts or ends with (or is not, …) the values you give, block the message, replace its subject or sender name, forward it to another of your forwarding addresses, remove its attachments, hide the banner (not on mail that failed DMARC) or call a webhook (on mail that failed DMARC, a rule about the sender only blocks, quarantines or removes attachments; these three also go by the envelope sender and every other address in From): a signed JSON POST with the alias, sender and subject, never the message itself, at most 300 a minute to one address unless you change that in Settings. They can act on replies too, in the order you choose. A rule from an app that uses something aliasflare cannot do, such as a regular expression with a backreference, is refused rather than saved in part.
+
+**Mailbox**
+- **Built-in mailbox** (on by default). Keeps mail that was not forwarded (blocked, forwarding off), mail that could not be delivered, and copies of what you send from the dashboard or a mail app, for 30 days and up to 100 MB unless you change that. Search and download it, send failed mail again, or write a new message. It is stored in D1, in R2 (uncomment `r2_buckets` in `wrangler.jsonc`) or in S3-compatible storage (**Connection**).
+- **Mail apps** (off by default). Read that mail over IMAP or POP3 and send from your aliases over SMTP, through a small [bridge](bridge/README.md) you run yourself with Docker. Each app gets a password of its own.
 
 **Apps and browser extensions**
 - **SimpleLogin and addy.io clients.** Turn on either API in Settings, create an API key, and point the official SimpleLogin or addy.io app or browser extension at your Worker. Bitwarden's alias generator works too.
@@ -124,7 +128,7 @@ npx wrangler deploy
    - **Step 2 — Migrate (optional):** import aliases, notes, contacts, labels, rules and blocklist from SimpleLogin, addy.io or CSV. Leaving domains blank automatically detects your custom domains (skipping shared provider domains) and registers them as your alias domains.
    - **Step 3 — Ready:** review the readiness checklist and jump straight into the dashboard.
 
-### 3. Cloudflare (automatic or by hand)
+### 3. Cloudflare, set up from the dashboard
 
 You can run Cloudflare setup right inside the **Quick setup** wizard, or anytime later under **Settings → Domains & connection**. Create a token under *My Profile → API Tokens* with these permissions for the zones:
 - Zone → Zone → Read
@@ -138,7 +142,10 @@ The first four are **zone** permissions: under *Zone Resources*, choose *Include
 
 For each domain this enables Email Routing and points the catch-all at the Worker, enables Email Routing on `r.<domain>` with subaddressing and a rule for `reply@r.<domain>`, and onboards both for Email Sending. With the WKD option ticked it also attaches `openpgpkey.<domain>` to the Worker as a Custom Domain (Cloudflare creates its DNS record and certificate). If your own Wrangler configuration lists custom domains, a deploy replaces this one, so list it there too. A catch-all that already sends mail somewhere else is left unchanged. Running it again is safe. The token is used once and not stored.
 
-**By hand**, for each alias domain `a.com`:
+### 4. Or set up Cloudflare by hand
+
+For each alias domain `a.com`:
+
 1. Email Routing on `a.com`: enable it; set the catch-all to *Send to a Worker* → `aliasflare`.
 2. Email Routing on `r.a.com`: enable it, turn on **subaddressing**, and add the custom address `reply@r.a.com` with *Send to a Worker* → `aliasflare`.
 3. Email Sending: onboard `r.a.com` and `a.com`.
@@ -151,7 +158,7 @@ A subdomain allows at most 200 routing rules, which is why one rule for `reply@`
 2. On **API keys**, create one key per app or extension.
 3. In the app or extension, choose the self-hosted option and enter the URL shown on the API keys page and the key (SimpleLogin: *API URL*; addy.io: *Instance URL*).
 
-In the addy.io apps, aliases, recipients (your forwarding addresses), domains, labels, rules, the blocklist, failed deliveries and actions on several aliases at once work. aliasflare has no usernames (alias domains take their place), so that screen stays empty; a rule with a regular expression that cannot be matched in linear time (one with a backreference or a lookaround, say) is refused, and a failed delivery can be sent again only while the built-in mailbox keeps a copy (deleting one hides it from the list). Recipient, domain and account settings are changed in aliasflare, not in the app.
+In the addy.io apps, aliases, recipients (your forwarding addresses), domains, labels, rules, the blocklist, failed deliveries and actions on several aliases at once work. aliasflare has no usernames (alias domains take their place), so that screen stays empty; a rule with a regular expression that cannot be matched in linear time (one with a backreference or a lookaround, say) is refused, and a failed delivery can be sent again only while the built-in mailbox keeps a copy (deleting one hides it from the list). The apps can change recipients, domains and account settings too, unless you turn off *Let apps change settings*. A domain added in an app still has to be set up in Cloudflare (step 3 or 4).
 
 **Bitwarden** (and Vaultwarden, which uses the same apps) can create an alias for each new login with its *Forwarded email alias* generator. It is available in the browser extension and the desktop app.
 
@@ -215,6 +222,7 @@ Who calls which paths decides what may be challenged:
 | `/unsubscribe/…` | mail providers' servers (one-click unsubscribe POST) and people | **no** |
 | `/action/…` | people clicking the banner in a forwarded message | no |
 | `/api/…` | the SimpleLogin and addy.io apps and extensions | **no** |
+| `/mail-api/…` | the bridge for mail apps | **no** |
 | `/mcp` | AI assistants (MCP clients) | **no** |
 | `/webhook` | Mailflare | **no** |
 | `/assets/…`, `/favicon.svg` | every page above | no |
@@ -242,6 +250,7 @@ Suggested rules (all fit the Free plan: 5 custom rules, 1 rate limiting rule):
    and not starts_with(http.request.uri.path, "/unsubscribe/")
    and not starts_with(http.request.uri.path, "/action/")
    and not starts_with(http.request.uri.path, "/api/")
+   and not starts_with(http.request.uri.path, "/mail-api/")
    and not http.request.uri.path eq "/mcp"
    and not starts_with(http.request.uri.path, "/assets/")
    and not http.request.uri.path in {"/webhook" "/favicon.svg"}
@@ -249,7 +258,7 @@ Suggested rules (all fit the Free plan: 5 custom rules, 1 rate limiting rule):
 
 Keep the Cloudflare Free Managed Ruleset (on by default), **Always Use HTTPS** and a minimum TLS version of 1.2.
 
-**Do not turn on Bot Fight Mode or "I'm Under Attack" mode** for this zone. Bot Fight Mode cannot be skipped by any rule and may challenge non-browser traffic, which here means the apps, mail providers' one-click unsubscribe and the Mailflare webhook. Likewise, never put a challenge on `/unsubscribe/`, `/api/` or `/webhook`: those callers cannot solve one.
+**Do not turn on Bot Fight Mode or "I'm Under Attack" mode** for this zone. Bot Fight Mode cannot be skipped by any rule and may challenge non-browser traffic, which here means the apps, mail providers' one-click unsubscribe and the Mailflare webhook. Likewise, never put a challenge on `/unsubscribe/`, `/api/`, `/mail-api/`, `/mcp` or `/webhook`: those callers cannot solve one.
 
 ### 10. Optional: MCP server for AI assistants
 
@@ -298,7 +307,7 @@ What leaves the Worker: your messages and whatever the assistant looks up, which
 
 ### Environment overrides
 
-These variables or secrets win over the dashboard: `PUBLIC_URL`, `SIGNING_SECRET`, `SETUP_CODE`, `CLOUDFLARE_API_TOKEN`, `WORKER_NAME`, `MAILFLARE_URL`, `MAILFLARE_API_KEY`, `WEBHOOK_SECRET`, `OUTBOUND_PROVIDER` (`cloudflare`, `resend`, `smtp2go`, `brevo`, `postmark`, `mailgun`, `ses`, `mailbaby`, `smtp` or `custom`), `OUTBOUND_API_KEY`, `OUTBOUND_OPTIONS` (a JSON object with the provider's other fields, such as the SMTP server or the Mailgun region), `WORKERS_PLAN` (`free` or `paid`), `AI_PROVIDER` (`cloudflare`, `openai` or `anthropic`), `AI_BASE_URL`, `AI_API_KEY`, `AI_MODEL`, `AI_GATEWAY`, `AI_EFFORT` (`none`, `minimal`, `low`, `medium`, `high`, `xhigh` or `max`), `AI_MAX_TOKENS`, `AI_TIMEOUT` (seconds).
+These variables or secrets win over the dashboard: `PUBLIC_URL`, `SIGNING_SECRET`, `SETUP_CODE`, `CLOUDFLARE_API_TOKEN`, `WORKER_NAME`, `MAILFLARE_URL`, `MAILFLARE_API_KEY`, `WEBHOOK_SECRET`, `OUTBOUND_PROVIDER` (`cloudflare`, `resend`, `smtp2go`, `brevo`, `postmark`, `mailgun`, `ses`, `mailbaby`, `smtp` or `custom`), `OUTBOUND_API_KEY`, `OUTBOUND_OPTIONS` (a JSON object with the provider's other fields, such as the SMTP server or the Mailgun region), `WORKERS_PLAN` (`free` or `paid`), `AI_PROVIDER` (`cloudflare`, `openai` or `anthropic`), `AI_BASE_URL`, `AI_API_KEY`, `AI_MODEL`, `AI_GATEWAY`, `AI_EFFORT` (`none`, `minimal`, `low`, `medium`, `high`, `xhigh` or `max`), `AI_MAX_TOKENS`, `AI_TIMEOUT` (seconds), and for S3-compatible storage of the built-in mailbox `MAILBOX_S3_ENDPOINT`, `MAILBOX_S3_BUCKET`, `MAILBOX_S3_REGION`, `MAILBOX_S3_ACCESS_KEY_ID`, `MAILBOX_S3_SECRET_ACCESS_KEY`, `MAILBOX_S3_PATH_STYLE` (`true` or `false`), `MAILBOX_S3_PREFIX`.
 
 A value that cannot be used stops the Worker with a clear error. A bad `AI_*` value stops only the assistant; **Settings → AI assistant** says which one.
 
@@ -322,8 +331,10 @@ Found a vulnerability? Please report it privately as described in [SECURITY.md](
 ## Limitations
 
 - Alias domains must be zone apexes for Email Routing. A subdomain can still be received by Mailflare.
-- Mail that is skipped (blocked, forwarding off) is dropped, since Email Routing keeps no copy. With Mailflare, it stays in Mailflare.
-- Through the apps, PGP, labels, usernames and account settings are not available.
+- Email Routing keeps no copy of mail. What is skipped (blocked, forwarding off) stays only in the built-in mailbox, and is dropped when you turn that off, or turn off keeping that kind of mail. With Mailflare, it also stays in Mailflare.
+- The built-in mailbox keeps only the headers and a short preview of a message larger than its limit: 512 KB unless you change it, and at most 1,400 KB in D1 or 25 MB in R2 and S3.
+- Only the addy.io apps can give an alias several forwarding addresses; the dashboard sets one.
+- The apps cannot add usernames or random characters to custom aliases, and cannot change connection settings or keys to aliasflare itself. SimpleLogin apps cannot add forwarding addresses.
 
 ## Demo site
 
