@@ -790,7 +790,7 @@ const dictionary: Dictionary = {
 	"conn.s3PathStyleHelp": "Рекомендовано для Backblaze B2, MinIO, Garage і R2 S3 API.",
 	"notice.badS3": "Введіть дійсний публічний URL кінцевої точки S3 з https://.",
 	"notice.mbResent": "Лист надіслано повторно.",
-	"notice.mbResendFailed": "Не вдалося надіслати цей лист повторно.",
+	"notice.mbResendFailed": "Не вдалося надіслати цей лист повторно: {reason}",
 	"notice.mbSent": "Лист надіслано.",
 	"notice.mbSendFailed": "Не вдалося надіслати лист. Перевірте псевдонім і адресу отримувача.",
 	"notice.mbMoved": "Лист переміщено.",
@@ -1030,6 +1030,11 @@ const dictionary: Dictionary = {
 	"activity.allStatuses": "Усі стани",
 	"activity.exportLimit": "найновіші записи: {count}",
 	"alias.confirmOff": "Зупинити пересилання? Листи, що надходять, не пересилатимуться вам, доки ви не ввімкнете його знову.",
+	"mb.resent": "Надіслано повторно",
+	"mb.skippedHelp": "Листи на цей псевдонім, які не було переслано. Виберіть ті, які все ж хочете отримати.",
+	"notice.mbResentCount": "Надіслано повторно листів: {count} з {total}.",
+	"notice.nothingSelected": "Нічого не вибрано.",
+	"bulk.selectAll": "Вибрати все на цій сторінці",
 };
 
 export default dictionary;

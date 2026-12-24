@@ -805,7 +805,7 @@ const dictionary: Dictionary = {
 	"conn.s3PathStyleHelp": "Recommandé pour Backblaze B2, MinIO, Garage et l'API S3 de R2.",
 	"notice.badS3": "Saisissez une URL de point de terminaison S3 https:// publique valide.",
 	"notice.mbResent": "Message renvoyé.",
-	"notice.mbResendFailed": "Impossible de renvoyer ce message.",
+	"notice.mbResendFailed": "Impossible de renvoyer ce message : {reason}",
 	"notice.mbSent": "Message envoyé.",
 	"notice.mbSendFailed": "Impossible d'envoyer le message. Vérifiez l'alias et l'adresse du destinataire.",
 	"notice.mbMoved": "Message déplacé.",
@@ -1045,6 +1045,11 @@ const dictionary: Dictionary = {
 	"activity.allStatuses": "Tous les statuts",
 	"activity.exportLimit": "les {count} entrées les plus récentes",
 	"alias.confirmOff": "Arrêter le transfert ? Les courriels reçus ne vous seront plus transférés tant que vous ne l'aurez pas réactivé.",
+	"mb.resent": "Renvoyé",
+	"mb.skippedHelp": "Courriels adressés à cet alias qui n'ont pas été transférés. Sélectionnez ceux que vous voulez recevoir malgré tout.",
+	"notice.mbResentCount": "Messages renvoyés : {count} sur {total}.",
+	"notice.nothingSelected": "Rien n'est sélectionné.",
+	"bulk.selectAll": "Tout sélectionner sur cette page",
 };
 
 export default dictionary;

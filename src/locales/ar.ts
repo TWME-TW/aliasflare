@@ -805,7 +805,7 @@ const dictionary: Dictionary = {
 	"conn.s3PathStyleHelp": "موصى به لـ Backblaze B2 وMinIO وGarage وR2 S3 API.",
 	"notice.badS3": "أدخل رابط نقطة نهاية S3 عامًا وصالحًا يبدأ بـ https://.",
 	"notice.mbResent": "تمت إعادة إرسال الرسالة.",
-	"notice.mbResendFailed": "تعذّرت إعادة إرسال هذه الرسالة.",
+	"notice.mbResendFailed": "تعذّرت إعادة إرسال هذه الرسالة: {reason}",
 	"notice.mbSent": "تم إرسال الرسالة.",
 	"notice.mbSendFailed": "تعذّر إرسال الرسالة. تحقق من الاسم المستعار وعنوان المستلم.",
 	"notice.mbMoved": "تم نقل الرسالة.",
@@ -1045,6 +1045,11 @@ const dictionary: Dictionary = {
 	"activity.allStatuses": "كل الحالات",
 	"activity.exportLimit": "أحدث {count} سجل",
 	"alias.confirmOff": "إيقاف إعادة التوجيه؟ لن يُعاد توجيه الرسائل الواردة إليك حتى تعيد تفعيلها.",
+	"mb.resent": "أُعيد إرسالها",
+	"mb.skippedHelp": "رسائل وصلت إلى هذا الاسم المستعار ولم يُعَد توجيهها إليك. حدّد ما تريد استلامه رغم ذلك.",
+	"notice.mbResentCount": "أُعيد إرسال {count} من {total} من الرسائل.",
+	"notice.nothingSelected": "لم يتم تحديد أي شيء.",
+	"bulk.selectAll": "تحديد كل ما في هذه الصفحة",
 };
 
 export default dictionary;

@@ -790,7 +790,7 @@ const dictionary: Dictionary = {
 	"conn.s3PathStyleHelp": "Consigliato per Backblaze B2, MinIO, Garage e API S3 di R2.",
 	"notice.badS3": "Inserisci un URL endpoint S3 pubblico https:// valido.",
 	"notice.mbResent": "Messaggio inviato di nuovo.",
-	"notice.mbResendFailed": "Impossibile inviare di nuovo questo messaggio.",
+	"notice.mbResendFailed": "Impossibile inviare di nuovo questo messaggio: {reason}",
 	"notice.mbSent": "Messaggio inviato.",
 	"notice.mbSendFailed": "Impossibile inviare il messaggio. Controlla l'alias e l'indirizzo del destinatario.",
 	"notice.mbMoved": "Messaggio spostato.",
@@ -1030,6 +1030,11 @@ const dictionary: Dictionary = {
 	"activity.allStatuses": "Tutti gli stati",
 	"activity.exportLimit": "le {count} voci più recenti",
 	"alias.confirmOff": "Interrompere l'inoltro? I messaggi in arrivo non ti verranno inoltrati finché non lo riattivi.",
+	"mb.resent": "Inviato di nuovo",
+	"mb.skippedHelp": "Posta per questo alias che non è stata inoltrata. Seleziona ciò che vuoi ricevere comunque.",
+	"notice.mbResentCount": "Messaggi inviati di nuovo: {count} di {total}.",
+	"notice.nothingSelected": "Non è selezionato nulla.",
+	"bulk.selectAll": "Seleziona tutto in questa pagina",
 };
 
 export default dictionary;

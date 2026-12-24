@@ -790,7 +790,7 @@ const dictionary: Dictionary = {
 	"conn.s3PathStyleHelp": "Backblaze B2, MinIO, Garage ve R2 S3 API için önerilir.",
 	"notice.badS3": "Geçerli bir genel https:// S3 uç nokta URL'si girin.",
 	"notice.mbResent": "İleti yeniden gönderildi.",
-	"notice.mbResendFailed": "Bu ileti yeniden gönderilemedi.",
+	"notice.mbResendFailed": "Bu ileti yeniden gönderilemedi: {reason}",
 	"notice.mbSent": "İleti gönderildi.",
 	"notice.mbSendFailed": "İleti gönderilemedi. Takma adı ve alıcı adresini kontrol edin.",
 	"notice.mbMoved": "İleti taşındı.",
@@ -1030,6 +1030,11 @@ const dictionary: Dictionary = {
 	"activity.allStatuses": "Tüm durumlar",
 	"activity.exportLimit": "en yeni {count} kayıt",
 	"alias.confirmOff": "Yönlendirme durdurulsun mu? Siz yeniden açana kadar gelen e-postalar size yönlendirilmez.",
+	"mb.resent": "Yeniden gönderildi",
+	"mb.skippedHelp": "Bu takma ada gelen ama yönlendirilmeyen e-postalar. Yine de almak istediklerinizi seçin.",
+	"notice.mbResentCount": "{total} iletiden {count} tanesi yeniden gönderildi.",
+	"notice.nothingSelected": "Hiçbir şey seçilmedi.",
+	"bulk.selectAll": "Bu sayfadaki her şeyi seç",
 };
 
 export default dictionary;

@@ -7,7 +7,7 @@ import { html } from "hono/html";
 import type { HtmlEscapedString } from "hono/utils/html";
 import type { Email } from "postal-mime";
 import type { Translate } from "./i18n";
-import { MAILBOX_FOLDERS, type MailboxFolder, type MailboxFolderStats, type MailboxMessage } from "./mailbox";
+import { canResend, MAILBOX_FOLDERS, RESENT_FLAG, type MailboxFolder, type MailboxFolderStats, type MailboxMessage } from "./mailbox";
 import type { MailflareEmailSummary } from "./mailflare";
 import { ALIAS_PAGE_SIZES, noticeBox, page, type Notice } from "./ui";
 
@@ -36,6 +36,54 @@ function fmtBytes(bytes: number): string {
 	if (bytes < 1024) return `${bytes} B`;
 	if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
 	return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+/** What can be picked to be sent on. Not what went out already: that is still offered on the message's own page. */
+const pickable = (msg: MailboxMessage): boolean => canResend(msg) && !msg.flags.includes(RESENT_FLAG);
+
+/** Forwards the messages picked in the list below it. The page's script asks for them one at a time and marks each that went out. */
+function resendBar(t: Translate, back: string): Html {
+	return html`<form id="bulk" class="toolbar bulk" method="post" action="/mailbox/resend" data-bulk data-each="/mailbox/{id}/resend"
+ data-msg-done="${t("notice.mbResentCount", { count: "{count}", total: "{total}" })}" data-msg-failed="${t("link.error")}" data-none-selected="${t("notice.nothingSelected")}">
+<input type="hidden" name="back" value="${back}" />
+<span class="muted" data-selected-count data-template="${t("bulk.selected", { count: "{count}" })}">${t("bulk.selected", { count: "0" })}</span>
+<button class="primary">${t("mb.resend")}</button>
+</form>`;
+}
+
+/**
+ * `back` offers to send on the messages one picks, and is where that returns to. `oneAlias` leaves out the
+ * columns that would say the same in every row.
+ */
+function messageTable(t: Translate, messages: MailboxMessage[], { back, oneAlias }: { back?: string; oneAlias?: boolean }): Html {
+	const pick = back !== undefined && messages.some(pickable);
+	return html`${pick ? resendBar(t, back) : ""}
+<div class="table-wrap"><table class="rt mailbox mt12"><thead><tr>${pick ? html`<th class="pick"><input type="checkbox" aria-label="${t("bulk.selectAll")}" data-select-all /></th>` : ""}<th class="mb-from">${t("mb.colFrom")}</th><th class="mb-subject">${t("mb.colSubject")}</th>${oneAlias ? "" : html`<th class="mb-alias">${t("mb.colAlias")}</th><th class="mb-folder">${t("mb.colFolder")}</th>`}<th class="mb-when">${t("dash.colWhen")}</th></tr></thead><tbody>
+${messages.map((msg) => {
+	const unread = !msg.flags.includes("\\Seen");
+	const resent = msg.flags.includes(RESENT_FLAG);
+	const offered = pick && pickable(msg);
+	return html`<tr>
+${pick ? html`<td class="pick">${offered ? html`<input type="checkbox" form="bulk" name="ids" value="${msg.id}" aria-label="${t("dash.select", { alias: msg.subject })}" data-pick />` : ""}</td>` : ""}
+<td class="mb-from" data-label="${t("mb.colFrom")}">${unread ? html`<b>${msg.from_name || msg.from_address || "—"}</b>` : (msg.from_name || msg.from_address || "—")}</td>
+<td class="mb-subject" data-label="${t("mb.colSubject")}"><div class="mb-subj"><div class="mb-subj-head"><a class="mb-subj-link" href="/mailbox/${encodeURIComponent(msg.id)}">${unread ? html`<b>${msg.subject}</b>` : msg.subject}</a>${msg.reason_detail ? html`<span class="pill mb-reason ${msg.folder === "Failed" ? "bad" : ""}" title="${msg.reason_detail}">${msg.reason_detail.slice(0, 80)}</span>` : ""}${resent || offered ? html`<span class="pill ok" data-done${resent ? "" : html` hidden`}>${t("mb.resent")}</span>` : ""}</div>${msg.snippet ? html`<div class="muted mb-snippet">${msg.snippet.slice(0, 120)}</div>` : ""}</div></td>
+${oneAlias ? "" : html`<td class="mb-alias" data-label="${t("mb.colAlias")}">${msg.alias_address ? html`<code>${msg.alias_address}</code>` : "—"}</td>
+<td class="mb-folder" data-label="${t("mb.colFolder")}"><span class="pill">${t(`mb.folder.${msg.folder}`)}</span></td>`}
+<td class="mb-when" data-label="${t("dash.colWhen")}">${fmtTime(msg.created_at, t.locale)}</td>
+</tr>`;
+})}
+</tbody></table></div>`;
+}
+
+/** What was held back from one alias, the latest first, to be sent on after all. Nothing when there is none. */
+export function skippedSection(t: Translate, alias: string, { messages, total }: { messages: MailboxMessage[]; total: number }): Html | "" {
+	if (!messages.length) return "";
+	return html`<section id="skipped">
+<h2>${t("mb.folder.Skipped")}</h2>
+<p class="help">${t("mb.skippedHelp")}</p>
+${messageTable(t, messages, { back: `/aliases/${encodeURIComponent(alias)}`, oneAlias: true })}
+<p><a href="/mailbox?folder=Skipped&amp;q=${encodeURIComponent(`alias:${alias}`)}">${t("mb.title")} (${total}) <span class="arrow" aria-hidden="true">→</span></a></p>
+</section>`;
 }
 
 export function mailboxListPage(
@@ -121,18 +169,7 @@ ${folder === "Trash" || folder === "Skipped"
 
 ${messages.length === 0
 	? html`<p class="muted mt12">${t("mb.empty")}</p>`
-	: html`<div class="table-wrap"><table class="rt mailbox mt12"><thead><tr><th class="mb-from">${t("mb.colFrom")}</th><th class="mb-subject">${t("mb.colSubject")}</th><th class="mb-alias">${t("mb.colAlias")}</th><th class="mb-folder">${t("mb.colFolder")}</th><th class="mb-when">${t("dash.colWhen")}</th></tr></thead><tbody>
-${messages.map((msg) => {
-	const unread = !msg.flags.includes("\\Seen");
-	return html`<tr>
-<td class="mb-from" data-label="${t("mb.colFrom")}">${unread ? html`<b>${msg.from_name || msg.from_address || "—"}</b>` : (msg.from_name || msg.from_address || "—")}</td>
-<td class="mb-subject" data-label="${t("mb.colSubject")}"><div class="mb-subj"><div class="mb-subj-head"><a class="mb-subj-link" href="/mailbox/${encodeURIComponent(msg.id)}">${unread ? html`<b>${msg.subject}</b>` : msg.subject}</a>${msg.reason_detail ? html`<span class="pill mb-reason ${msg.folder === "Failed" ? "bad" : ""}" title="${msg.reason_detail}">${msg.reason_detail.slice(0, 80)}</span>` : ""}</div>${msg.snippet ? html`<div class="muted mb-snippet">${msg.snippet.slice(0, 120)}</div>` : ""}</div></td>
-<td class="mb-alias" data-label="${t("mb.colAlias")}">${msg.alias_address ? html`<code>${msg.alias_address}</code>` : "—"}</td>
-<td class="mb-folder" data-label="${t("mb.colFolder")}"><span class="pill">${t(`mb.folder.${msg.folder}`)}</span></td>
-<td class="mb-when" data-label="${t("dash.colWhen")}">${fmtTime(msg.created_at, t.locale)}</td>
-</tr>`;
-})}
-</tbody></table></div>
+	: html`${messageTable(t, messages, { back: folder === "Skipped" || folder === "Failed" ? listHref(folder, { page: cur }) : undefined })}
 ${lastPage > 1
 	? html`<nav class="pager" aria-label="${t("dash.pages")}">
 ${cur > 1 ? html`<a class="pg" href="${listHref(folder, { page: cur - 1 })}">← ${t("dash.prev")}</a>` : html`<span class="pg" aria-disabled="true">← ${t("dash.prev")}</span>`}
@@ -178,9 +215,10 @@ ${noticeBox(notice)}
 <b>${fmtBytes(message.size_bytes)}</b> (${message.storage_kind})
 </p>
 ${message.reason_detail ? html`<p class="notice ${message.folder === "Failed" ? "bad" : ""}">${t(`mb.folder.${message.folder}`)}: ${message.reason_detail}</p>` : ""}
+${message.flags.includes(RESENT_FLAG) ? html`<p><span class="pill ok">${t("mb.resent")}</span></p>` : ""}
 
 <div class="row mt12">
-${hasRaw && message.alias_address && message.folder !== "Sent" ? html`<form class="inline" method="post" action="${base}/resend"><button class="primary">${t("mb.resend")}</button></form>` : ""}
+${hasRaw && canResend(message) ? html`<form class="inline" method="post" action="${base}/resend"><button class="primary">${t("mb.resend")}</button></form>` : ""}
 <a href="${replyHref}"><button type="button">${t("mb.reply")}</button></a>
 <form class="inline" method="post" action="${base}/read"><input type="hidden" name="seen" value="${seen ? "0" : "1"}" /><button>${seen ? t("mb.markUnread") : t("mb.markRead")}</button></form>
 ${hasRaw ? html`<a href="${base}/raw"><button type="button">${t("mb.downloadEml")}</button></a>` : ""}

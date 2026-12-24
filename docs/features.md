@@ -35,7 +35,7 @@ With ideas from addy.io, Firefox Relay, DuckDuckGo Email Protection and SimpleLo
 
 ## Mailbox
 
-- **Built-in mailbox** (on by default). Keeps mail that was not forwarded (blocked, forwarding off), mail that could not be delivered, and copies of what you send from the dashboard or a mail app, for 30 days and up to 100 MB unless you change that. Search and download it, send failed mail again, or write a new message. It is stored in D1, in R2 (uncomment `r2_buckets` in `wrangler.jsonc`) or in S3-compatible storage (**Connection**).
+- **Built-in mailbox** (on by default). Keeps mail that was not forwarded (blocked, forwarding off), mail that could not be delivered, and copies of what you send from the dashboard or a mail app, for 30 days and up to 100 MB unless you change that. Search and download it, or write a new message. Mail that was held back or failed can still be forwarded, one message or several at once, in the mailbox or on the page of its alias: it goes out even while the alias is off or the sender blocked, and nothing changes for the next message. It is stored in D1, in R2 (uncomment `r2_buckets` in `wrangler.jsonc`) or in S3-compatible storage (**Connection**).
 - **Mail apps** (off by default). Read that mail over IMAP or POP3 and send from your aliases over SMTP, through a small [bridge](../bridge/README.md) you run yourself with Docker. Each app gets a password of its own.
 
 ## Apps and browser extensions

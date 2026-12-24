@@ -790,7 +790,7 @@ const dictionary: Dictionary = {
 	"conn.s3PathStyleHelp": "Zalecane dla Backblaze B2, MinIO, Garage i R2 S3 API.",
 	"notice.badS3": "Wpisz prawidłowy publiczny adres URL punktu końcowego S3 zaczynający się od https://.",
 	"notice.mbResent": "Wiadomość wysłana ponownie.",
-	"notice.mbResendFailed": "Nie udało się ponownie wysłać tej wiadomości.",
+	"notice.mbResendFailed": "Nie udało się ponownie wysłać tej wiadomości: {reason}",
 	"notice.mbSent": "Wiadomość wysłana.",
 	"notice.mbSendFailed": "Nie udało się wysłać wiadomości. Sprawdź alias i adres odbiorcy.",
 	"notice.mbMoved": "Wiadomość przeniesiona.",
@@ -1030,6 +1030,11 @@ const dictionary: Dictionary = {
 	"activity.allStatuses": "Wszystkie statusy",
 	"activity.exportLimit": "najnowsze wpisy: {count}",
 	"alias.confirmOff": "Wyłączyć przekazywanie? Przychodzące e-maile nie będą do ciebie przekazywane, dopóki nie włączysz go ponownie.",
+	"mb.resent": "Wysłano ponownie",
+	"mb.skippedHelp": "Wiadomości do tego aliasu, które nie zostały przekazane. Zaznacz te, które mimo to chcesz otrzymać.",
+	"notice.mbResentCount": "Wysłano ponownie wiadomości: {count} z {total}.",
+	"notice.nothingSelected": "Nic nie zaznaczono.",
+	"bulk.selectAll": "Zaznacz wszystko na tej stronie",
 };
 
 export default dictionary;

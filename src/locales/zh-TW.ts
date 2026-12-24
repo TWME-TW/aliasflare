@@ -784,7 +784,7 @@ const dictionary: Dictionary = {
 	"conn.s3PathStyleHelp": "Backblaze B2、MinIO、Garage 與 R2 S3 API 建議勾選。",
 	"notice.badS3": "請輸入有效的公開 https:// S3 端點網址。",
 	"notice.mbResent": "信件已重新轉寄。",
-	"notice.mbResendFailed": "無法重新轉寄此信件。",
+	"notice.mbResendFailed": "無法重新轉寄此信件：{reason}",
 	"notice.mbSent": "信件已寄出。",
 	"notice.mbSendFailed": "寄信失敗，請檢查別名與收件人地址。",
 	"notice.mbMoved": "信件已移動。",
@@ -1024,6 +1024,11 @@ const dictionary: Dictionary = {
 	"activity.allStatuses": "所有狀態",
 	"activity.exportLimit": "最新的 {count} 筆",
 	"alias.confirmOff": "要停止轉寄嗎？在你重新開啟之前，收到的信不會轉寄給你。",
+	"mb.resent": "已重新轉寄",
+	"mb.skippedHelp": "寄到這個別名、但沒有轉寄給你的信。選取你還是想收到的信。",
+	"notice.mbResentCount": "已重新轉寄 {count} 封信（共選取 {total} 封）。",
+	"notice.nothingSelected": "還沒有選取任何項目。",
+	"bulk.selectAll": "選取這一頁的所有項目",
 };
 
 export default dictionary;

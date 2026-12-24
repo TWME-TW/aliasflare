@@ -541,6 +541,39 @@ export const APP_SCRIPT = `(() => {
     if (action) action.addEventListener("change", () => showValue(true));
     showValue(false);
     refresh();
+    // One request for each row picked, where a single one for all could take more than the Workers Free plan
+    // gives it. What is done is marked in its row and can no longer be picked; what failed stays picked.
+    const askForEach = async (path) => {
+      const chosen = picks().filter((box) => box.checked);
+      const button = bulk.querySelector("button");
+      const label = button.textContent;
+      button.disabled = true;
+      button.setAttribute("aria-busy", "true");
+      let count = 0;
+      let problem = "";
+      for (const [index, box] of chosen.entries()) {
+        button.textContent = label + " " + (index + 1) + " / " + chosen.length;
+        const result = await fetch(path.replace("{id}", encodeURIComponent(box.value)), {
+          method: "POST",
+          headers: { "X-Autosave": "1", Accept: "application/json" },
+          credentials: "same-origin",
+        }).then((response) => response.json()).catch(() => null);
+        if (result && result.ok) {
+          count += 1;
+          box.closest("tr").querySelector("[data-done]").hidden = false;
+          box.remove();
+          refresh();
+        } else {
+          problem = (result && (result.message || result.error)) || bulk.dataset.msgFailed;
+          // Not an answer of this page's: signed out, or offline. The next one would not fare better.
+          if (!result) break;
+        }
+      }
+      button.textContent = label;
+      button.disabled = false;
+      button.removeAttribute("aria-busy");
+      show(bulk.dataset.msgDone.replace("{count}", String(count)).replace("{total}", String(chosen.length)) + (problem ? " " + problem : ""), !problem);
+    };
     bulk.addEventListener("submit", (event) => {
       if (!picks().some((box) => box.checked)) {
         event.preventDefault();
@@ -558,7 +591,14 @@ export const APP_SCRIPT = `(() => {
       }
       // data-confirm-delete is the question before the action "delete", and so on.
       const question = chosen && bulk.dataset["confirm" + chosen[0].toUpperCase() + chosen.slice(1)];
-      if (question && !confirm(question)) event.preventDefault();
+      if (question && !confirm(question)) {
+        event.preventDefault();
+        return;
+      }
+      if (bulk.dataset.each) {
+        event.preventDefault();
+        return askForEach(bulk.dataset.each);
+      }
     });
   }
 

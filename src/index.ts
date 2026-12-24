@@ -58,7 +58,7 @@ import {
 	updateMailboxFlags,
 	type MailboxFolder,
 } from "./mailbox";
-import { DEFAULT_MAILBOX_PAGE_SIZE, mailboxComposePage, mailboxDetailPage, mailboxListPage } from "./mailbox-ui";
+import { DEFAULT_MAILBOX_PAGE_SIZE, mailboxComposePage, mailboxDetailPage, mailboxListPage, skippedSection } from "./mailbox-ui";
 import { listMailflareEmails, mailflareConfig, sendViaMailflare } from "./mailflare";
 import { buildMime, newMessageId } from "./mime";
 import { sendOutbound } from "./outbound";
@@ -1191,8 +1191,31 @@ app.get("/mailbox/:id/attachment/:index", async (c) => {
 
 app.post("/mailbox/:id/resend", async (c) => {
 	const id = c.req.param("id");
-	const outcome = await resendMailboxMessage(c.env, c.get("config"), id);
-	return redirectWithNotice(c, `/mailbox/${encodeURIComponent(id)}`, outcome.ok ? "notice.mbResent" : "notice.mbResendFailed");
+	const { ok, detail } = await resendMailboxMessage(c.env, c.get("config"), id);
+	return savedNotice(c, `/mailbox/${encodeURIComponent(id)}`, ok ? "notice.mbResent" : "notice.mbResendFailed", ok, ok ? undefined : { reason: detail.slice(0, 200) });
+});
+
+/**
+ * Messages one request forwards. Each takes about a dozen queries and has to be read, and a request on the Free
+ * plan has room for little more. The page's script sends a request for each message, so this is for browsers without it.
+ */
+const RESEND_AT_ONCE = { free: 2, paid: 25 };
+
+app.post("/mailbox/resend", async (c) => {
+	const form = await c.req.parseBody({ all: true });
+	const back = safeLocalPath(typeof form.back === "string" ? form.back : "/mailbox");
+	const ids = [...new Set([form.ids].flat().filter((id): id is string => typeof id === "string" && !!id))];
+	if (!ids.length) return redirectWithNotice(c, back, "notice.nothingSelected");
+	const config = c.get("config");
+	let count = 0;
+	let reason = "";
+	for (const id of ids.slice(0, RESEND_AT_ONCE[config.workersPlan])) {
+		const { ok, detail } = await resendMailboxMessage(c.env, config, id);
+		if (ok) count += 1;
+		else reason = detail;
+	}
+	if (!count) return redirectWithNotice(c, back, "notice.mbResendFailed", { reason });
+	return redirectWithNotice(c, back, "notice.mbResentCount", { count: String(count), total: String(ids.length) });
 });
 
 app.post("/mailbox/:id/read", async (c) => {
@@ -2915,11 +2938,14 @@ app.post("/aliases/:address/note", async (c) => {
 	return redirectWithNotice(c, back, result.meta.changes > 0 ? "notice.noteSaved" : "notice.aliasMissing");
 });
 
+/** Of the mail held back from an alias, its page shows the latest. The mailbox has all of it. */
+const SKIPPED_ON_ALIAS_PAGE = 10;
+
 app.get("/aliases/:address", async (c) => {
 	const db = c.env.DB;
 	const address = normalizeEmail(c.req.param("address"));
 	// Everything on the page at once: the alias, its contacts and labels, and all labels.
-	const [alias, { results: contacts }, labels, chosen, { defaultDestination }, wkd, totals] = await Promise.all([
+	const [alias, { results: contacts }, labels, chosen, { defaultDestination }, wkd, totals, skipped] = await Promise.all([
 		db.prepare(`SELECT aliases.*, ${RECIPIENTS_OF_ALIAS} AS recipients FROM aliases WHERE address = ?`).bind(address).first<AliasRow & { recipients: string | null }>(),
 		db.prepare("SELECT * FROM contacts WHERE alias_address = ? ORDER BY COALESCE(last_forward_at, created_at) DESC LIMIT 1000").bind(address).all<ContactRow>(),
 		listLabels(db),
@@ -2927,10 +2953,14 @@ app.get("/aliases/:address", async (c) => {
 		pageSettings(c),
 		wkdKeyOf(db, address),
 		aliasTotals(db, address),
+		listMailboxMessages(db, { folder: "Skipped", alias: address, limit: SKIPPED_ON_ALIAS_PAGE, offset: 0 }),
 	]);
 	if (!alias || !totals) return c.notFound();
+	const t = c.get("t");
 	const aliasLabels = (chosen.get(address) ?? []).map((label) => label.id);
-	return c.html(aliasPage(c.get("t"), { alias, totals, contacts, defaultDestination, labels, aliasLabels, wkd, notice: noticeFrom(c) }));
+	// Nothing goes out for a deleted alias, so there is nothing to pick from before it is restored.
+	const heldBack = alias.deleted_at ? "" : skippedSection(t, address, skipped);
+	return c.html(aliasPage(t, { alias, totals, contacts, defaultDestination, labels, aliasLabels, wkd, skipped: heldBack, notice: noticeFrom(c) }));
 });
 
 const WKD_NOTICES: Record<PgpError["reason"] | WkdError["reason"], MessageKey> = {

@@ -87,6 +87,8 @@ export type ForwardRow = {
 	attempts?: number;
 	recipient_email?: string | null;
 	mailbox_message_id?: string | null;
+	/** 1 keeps a failed one off the apps' list of failed deliveries. */
+	dismissed?: number;
 	created_at: number;
 	updated_at: number;
 };

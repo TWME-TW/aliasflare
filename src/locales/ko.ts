@@ -805,7 +805,7 @@ const dictionary: Dictionary = {
 	"conn.s3PathStyleHelp": "Backblaze B2, MinIO, Garage 및 R2 S3 API에 권장됩니다.",
 	"notice.badS3": "유효한 공개 https:// S3 엔드포인트 URL을 입력하세요.",
 	"notice.mbResent": "메시지를 다시 보냈습니다.",
-	"notice.mbResendFailed": "이 메시지를 다시 보낼 수 없습니다.",
+	"notice.mbResendFailed": "이 메시지를 다시 보낼 수 없습니다: {reason}",
 	"notice.mbSent": "메시지를 보냈습니다.",
 	"notice.mbSendFailed": "메시지를 보낼 수 없습니다. 별칭과 받는 사람 주소를 확인하세요.",
 	"notice.mbMoved": "메시지를 이동했습니다.",
@@ -1045,6 +1045,11 @@ const dictionary: Dictionary = {
 	"activity.allStatuses": "모든 상태",
 	"activity.exportLimit": "최근 {count}개 항목",
 	"alias.confirmOff": "전달을 중지하시겠습니까? 다시 켤 때까지 도착한 메일이 전달되지 않습니다.",
+	"mb.resent": "다시 보냄",
+	"mb.skippedHelp": "이 별칭으로 왔지만 전달되지 않은 메일입니다. 그래도 받고 싶은 메일을 선택하세요.",
+	"notice.mbResentCount": "메시지 {total}개 중 {count}개를 다시 보냈습니다.",
+	"notice.nothingSelected": "선택한 항목이 없습니다.",
+	"bulk.selectAll": "이 페이지의 모든 항목 선택",
 };
 
 export default dictionary;

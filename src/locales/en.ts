@@ -808,7 +808,7 @@ export const en = {
 	"conn.s3PathStyleHelp": "Recommended for Backblaze B2, MinIO, Garage, and R2 S3 API.",
 	"notice.badS3": "Enter a valid public https:// S3 endpoint URL.",
 	"notice.mbResent": "Message resent.",
-	"notice.mbResendFailed": "Could not resend this message.",
+	"notice.mbResendFailed": "Could not resend this message: {reason}",
 	"notice.mbSent": "Message sent.",
 	"notice.mbSendFailed": "Could not send message. Check the alias and recipient address.",
 	"notice.mbMoved": "Message moved.",
@@ -1048,6 +1048,11 @@ export const en = {
 	"activity.allStatuses": "All statuses",
 	"activity.exportLimit": "the newest {count} entries",
 	"alias.confirmOff": "Stop forwarding? Mail that arrives will not be forwarded to you until you turn it back on.",
+	"mb.resent": "Resent",
+	"mb.skippedHelp": "Mail for this alias that was not forwarded. Select what you want to receive after all.",
+	"notice.mbResentCount": "Messages resent: {count} of {total}.",
+	"notice.nothingSelected": "Nothing is selected.",
+	"bulk.selectAll": "Select everything on this page",
 };
 
 export type MessageKey = keyof typeof en;

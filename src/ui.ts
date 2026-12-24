@@ -103,7 +103,12 @@ const NARROW_PAGE = `	.topbar { padding:8px 14px; min-height:56px; }
 	table.rt.mailbox { table-layout:auto; }
 	table.rt.mailbox td { align-items:flex-start; }
 	table.rt.mailbox td > * { min-width:0; }
-	table.rt.mailbox td.mb-subject > .mb-subj { flex:1 1 0; min-width:0; text-align:start; }`;
+	table.rt.mailbox td.mb-subject > .mb-subj { flex:1 1 0; min-width:0; text-align:start; }
+	table.rt.mailbox tr { position:relative; }
+	table.rt.mailbox td.pick { position:absolute; width:auto; }
+	table.rt.mailbox td.pick::before { content:none; }
+	table.rt.mailbox td.pick + td { border-top:none; }
+	table.rt.mailbox td.pick:not(:empty) + td::before { padding-inline-start:30px; }`;
 
 export const STYLE = raw(`
 :root { color-scheme: light dark;
@@ -392,7 +397,7 @@ form.inline-save input, form.inline-save select { width:100%; min-width:12ch; }
 /* How many addresses there are besides the first, which is all the column has room for. */
 form.inline-save[data-more]:not([data-more=""])::after { content:attr(data-more); color:var(--muted); font-size:12px; }
 form[data-saving] input, form[data-saving] select { border-color:var(--primary); opacity:.75; }
-table.aliases tbody tr:has(input[data-pick]:checked) { background:var(--soft); }
+table.aliases tbody tr:has(input[data-pick]:checked), table.mailbox tbody tr:has(input[data-pick]:checked) { background:var(--soft); }
 table.aliases tbody tr[data-mode="none"] td.c-alias code { opacity:.65; }
 table.aliases tbody tr[data-deleted] { opacity:.78; }
 table.aliases td.c-alias code { white-space:nowrap; }
@@ -1816,7 +1821,7 @@ ${entries.map(
 
 export function aliasPage(
 	t: Translate,
-	input: { alias: AliasRow & { recipients?: string | null }; totals: AliasStats; contacts: ContactRow[]; defaultDestination: string; labels?: LabelRow[]; aliasLabels?: string[]; wkd?: Pick<WkdKeyRow, "fingerprint"> | null; notice?: Notice },
+	input: { alias: AliasRow & { recipients?: string | null }; totals: AliasStats; contacts: ContactRow[]; defaultDestination: string; labels?: LabelRow[]; aliasLabels?: string[]; wkd?: Pick<WkdKeyRow, "fingerprint"> | null; /** Mail held back from it (skippedSection). */ skipped?: Html | ""; notice?: Notice },
 ): Html {
 	const { alias, totals, contacts, defaultDestination, notice } = input;
 	const wkd = input.wkd ?? null;
@@ -1891,6 +1896,7 @@ ${tiles(t, [
 ])}
 <p><a href="${activityUrl("/activity", { alias: alias.address })}">${t("nav.activity")} <span class="arrow" aria-hidden="true">→</span></a></p>
 </section>
+${input.skipped ?? ""}
 ${importedHistory(t, alias)}
 <section>
 <h2>${t("alias.contacts")}</h2>

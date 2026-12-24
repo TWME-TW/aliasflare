@@ -805,7 +805,7 @@ const dictionary: Dictionary = {
 	"conn.s3PathStyleHelp": "Backblaze B2, MinIO, Garage, සහ R2 S3 API සඳහා නිර්දේශ කෙරේ.",
 	"notice.badS3": "වලංගු පොදු https:// S3 අන්ත ලක්ෂ්‍ය URL එකක් ඇතුළත් කරන්න.",
 	"notice.mbResent": "පණිවිඩය නැවත යවන ලදී.",
-	"notice.mbResendFailed": "මෙම පණිවිඩය නැවත යැවීමට නොහැකි විය.",
+	"notice.mbResendFailed": "මෙම පණිවිඩය නැවත යැවීමට නොහැකි විය: {reason}",
 	"notice.mbSent": "පණිවිඩය යවන ලදී.",
 	"notice.mbSendFailed": "පණිවිඩය යැවීමට නොහැකි විය. අන්වර්ථය සහ ලබන්නාගේ ලිපිනය පරීක්ෂා කරන්න.",
 	"notice.mbMoved": "පණිවිඩය ගෙන යන ලදී.",
@@ -1045,6 +1045,11 @@ const dictionary: Dictionary = {
 	"activity.allStatuses": "සියලු තත්ත්ව",
 	"activity.exportLimit": "නවතම සටහන් {count}",
 	"alias.confirmOff": "යොමු කිරීම නවත්වන්නද? ඔබ එය නැවත සක්‍රිය කරන තුරු ලැබෙන තැපෑල ඔබට යොමු නොකෙරේ.",
+	"mb.resent": "නැවත යවන ලදී",
+	"mb.skippedHelp": "මෙම අන්වර්ථයට ලැබී යොමු නොකළ තැපෑල. එසේ වුවත් ඔබට ලබා ගැනීමට අවශ්‍ය දේ තෝරන්න.",
+	"notice.mbResentCount": "නැවත යැවූ පණිවිඩ: {total} න් {count}.",
+	"notice.nothingSelected": "කිසිවක් තෝරා නැත.",
+	"bulk.selectAll": "මෙම පිටුවේ සියල්ල තෝරන්න",
 };
 
 export default dictionary;

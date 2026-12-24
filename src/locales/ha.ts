@@ -805,7 +805,7 @@ const dictionary: Dictionary = {
 	"conn.s3PathStyleHelp": "Ana ba da shawarar ga Backblaze B2, MinIO, Garage, da R2 S3 API.",
 	"notice.badS3": "Shigar da ingantaccen URL na jama'a na https:// S3.",
 	"notice.mbResent": "An sake aika saƙo.",
-	"notice.mbResendFailed": "Ba a iya sake aika wannan saƙon ba.",
+	"notice.mbResendFailed": "Ba a iya sake aika wannan saƙon ba: {reason}",
 	"notice.mbSent": "An aika saƙo.",
 	"notice.mbSendFailed": "Ba a iya aika saƙon ba. Duba laƙabi da adireshin mai karɓa.",
 	"notice.mbMoved": "An motsa saƙo.",
@@ -1045,6 +1045,11 @@ const dictionary: Dictionary = {
 	"activity.allStatuses": "Duk matsayi",
 	"activity.exportLimit": "bayanai {count} mafi sababbi",
 	"alias.confirmOff": "A daina tura saƙo? Ba za a tura maka imel da ya iso ba har sai ka sake kunnawa.",
+	"mb.resent": "An sake aikawa",
+	"mb.skippedHelp": "Saƙonnin wannan laƙabi da ba a tura maka ba. Zaɓi waɗanda kake so ka karɓa duk da haka.",
+	"notice.mbResentCount": "An sake aika saƙonni: {count} cikin {total}.",
+	"notice.nothingSelected": "Ba a zaɓi komai ba.",
+	"bulk.selectAll": "Zaɓi komai a wannan shafin",
 };
 
 export default dictionary;

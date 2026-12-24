@@ -790,7 +790,7 @@ const dictionary: Dictionary = {
 	"conn.s3PathStyleHelp": "Direkomendasikan untuk Backblaze B2, MinIO, Garage, dan API S3 R2.",
 	"notice.badS3": "Masukkan URL endpoint S3 https:// publik yang valid.",
 	"notice.mbResent": "Pesan dikirim ulang.",
-	"notice.mbResendFailed": "Tidak dapat mengirim ulang pesan ini.",
+	"notice.mbResendFailed": "Tidak dapat mengirim ulang pesan ini: {reason}",
 	"notice.mbSent": "Pesan terkirim.",
 	"notice.mbSendFailed": "Tidak dapat mengirim pesan. Periksa alias dan alamat penerima.",
 	"notice.mbMoved": "Pesan dipindahkan.",
@@ -1030,6 +1030,11 @@ const dictionary: Dictionary = {
 	"activity.allStatuses": "Semua status",
 	"activity.exportLimit": "{count} entri terbaru",
 	"alias.confirmOff": "Hentikan penerusan? Email yang masuk tidak akan diteruskan kepada Anda sampai Anda mengaktifkannya lagi.",
+	"mb.resent": "Dikirim ulang",
+	"mb.skippedHelp": "Email untuk alias ini yang tidak diteruskan. Pilih yang tetap ingin Anda terima.",
+	"notice.mbResentCount": "Pesan dikirim ulang: {count} dari {total}.",
+	"notice.nothingSelected": "Belum ada yang dipilih.",
+	"bulk.selectAll": "Pilih semua di halaman ini",
 };
 
 export default dictionary;

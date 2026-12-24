@@ -790,7 +790,7 @@ const dictionary: Dictionary = {
 	"conn.s3PathStyleHelp": "Khuyên dùng cho Backblaze B2, MinIO, Garage và R2 S3 API.",
 	"notice.badS3": "Hãy nhập URL điểm cuối S3 https:// công khai hợp lệ.",
 	"notice.mbResent": "Đã gửi lại thư.",
-	"notice.mbResendFailed": "Không thể gửi lại thư này.",
+	"notice.mbResendFailed": "Không thể gửi lại thư này: {reason}",
 	"notice.mbSent": "Đã gửi thư.",
 	"notice.mbSendFailed": "Không thể gửi thư. Hãy kiểm tra lại bí danh và địa chỉ người nhận.",
 	"notice.mbMoved": "Đã di chuyển thư.",
@@ -1030,6 +1030,11 @@ const dictionary: Dictionary = {
 	"activity.allStatuses": "Tất cả trạng thái",
 	"activity.exportLimit": "{count} mục mới nhất",
 	"alias.confirmOff": "Ngừng chuyển tiếp? Thư đến sẽ không được chuyển tiếp cho bạn cho đến khi bạn bật lại.",
+	"mb.resent": "Đã gửi lại",
+	"mb.skippedHelp": "Thư gửi đến bí danh này nhưng không được chuyển tiếp. Hãy chọn những thư bạn vẫn muốn nhận.",
+	"notice.mbResentCount": "Đã gửi lại {count} trên {total} thư.",
+	"notice.nothingSelected": "Chưa chọn mục nào.",
+	"bulk.selectAll": "Chọn tất cả trên trang này",
 };
 
 export default dictionary;

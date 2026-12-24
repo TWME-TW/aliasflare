@@ -805,7 +805,7 @@ const dictionary: Dictionary = {
 	"conn.s3PathStyleHelp": "برای Backblaze B2، MinIO، Garage و R2 S3 API توصیه می‌شود.",
 	"notice.badS3": "یک نشانی نقطه پایانی عمومی معتبر با https:// برای S3 وارد کنید.",
 	"notice.mbResent": "پیام دوباره ارسال شد.",
-	"notice.mbResendFailed": "امکان ارسال مجدد این پیام وجود نداشت.",
+	"notice.mbResendFailed": "امکان ارسال مجدد این پیام وجود نداشت: {reason}",
 	"notice.mbSent": "پیام ارسال شد.",
 	"notice.mbSendFailed": "ارسال پیام انجام نشد. نام مستعار و نشانی گیرنده را بررسی کنید.",
 	"notice.mbMoved": "پیام منتقل شد.",
@@ -1045,6 +1045,11 @@ const dictionary: Dictionary = {
 	"activity.allStatuses": "همه وضعیت‌ها",
 	"activity.exportLimit": "جدیدترین {count} مورد",
 	"alias.confirmOff": "ارسال متوقف شود؟ تا وقتی دوباره آن را روشن نکنید، ایمیل‌های رسیده برایتان ارسال نمی‌شوند.",
+	"mb.resent": "دوباره ارسال شد",
+	"mb.skippedHelp": "ایمیل‌های این نام مستعار که برایتان ارسال نشدند. آنچه را با این حال می‌خواهید دریافت کنید انتخاب کنید.",
+	"notice.mbResentCount": "پیام‌های دوباره ارسال‌شده: {count} از {total}.",
+	"notice.nothingSelected": "چیزی انتخاب نشده است.",
+	"bulk.selectAll": "انتخاب همه موارد این صفحه",
 };
 
 export default dictionary;

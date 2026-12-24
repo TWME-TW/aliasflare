@@ -805,7 +805,7 @@ const dictionary: Dictionary = {
 	"conn.s3PathStyleHelp": "Backblaze B2، MinIO، Garage اور R2 S3 API کے لیے تجویز کردہ۔",
 	"notice.badS3": "ایک درست عوامی https:// S3 اینڈ پوائنٹ URL درج کریں۔",
 	"notice.mbResent": "پیغام دوبارہ بھیج دیا گیا۔",
-	"notice.mbResendFailed": "یہ پیغام دوبارہ نہیں بھیجا جا سکا۔",
+	"notice.mbResendFailed": "یہ پیغام دوبارہ نہیں بھیجا جا سکا: {reason}",
 	"notice.mbSent": "پیغام بھیج دیا گیا۔",
 	"notice.mbSendFailed": "پیغام نہیں بھیجا جا سکا۔ عرف اور وصول کنندہ کا پتہ چیک کریں۔",
 	"notice.mbMoved": "پیغام منتقل ہو گیا۔",
@@ -1045,6 +1045,11 @@ const dictionary: Dictionary = {
 	"activity.allStatuses": "تمام حالتیں",
 	"activity.exportLimit": "تازہ ترین {count} اندراجات",
 	"alias.confirmOff": "فارورڈ کرنا بند کریں؟ جب تک آپ اسے دوبارہ آن نہیں کرتے، آنے والی میل آپ کو فارورڈ نہیں ہوگی۔",
+	"mb.resent": "دوبارہ بھیجا گیا",
+	"mb.skippedHelp": "اس عرف کی وہ میل جو فارورڈ نہیں ہوئی۔ جو آپ پھر بھی وصول کرنا چاہتے ہیں اسے منتخب کریں۔",
+	"notice.mbResentCount": "دوبارہ بھیجے گئے پیغامات: {total} میں سے {count}۔",
+	"notice.nothingSelected": "کچھ بھی منتخب نہیں کیا گیا۔",
+	"bulk.selectAll": "اس صفحے پر سب کچھ منتخب کریں",
 };
 
 export default dictionary;

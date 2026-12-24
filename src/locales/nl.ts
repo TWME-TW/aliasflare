@@ -790,7 +790,7 @@ const dictionary: Dictionary = {
 	"conn.s3PathStyleHelp": "Aanbevolen voor Backblaze B2, MinIO, Garage en R2 S3 API.",
 	"notice.badS3": "Voer een geldige openbare https:// S3-endpoint-URL in.",
 	"notice.mbResent": "Bericht opnieuw verzonden.",
-	"notice.mbResendFailed": "Kon dit bericht niet opnieuw verzenden.",
+	"notice.mbResendFailed": "Kon dit bericht niet opnieuw verzenden: {reason}",
 	"notice.mbSent": "Bericht verzonden.",
 	"notice.mbSendFailed": "Kon bericht niet verzenden. Controleer het alias en het adres van de ontvanger.",
 	"notice.mbMoved": "Bericht verplaatst.",
@@ -1030,6 +1030,11 @@ const dictionary: Dictionary = {
 	"activity.allStatuses": "Alle statussen",
 	"activity.exportLimit": "de nieuwste {count} vermeldingen",
 	"alias.confirmOff": "Stoppen met doorsturen? E-mail die binnenkomt wordt niet naar je doorgestuurd totdat je het weer aanzet.",
+	"mb.resent": "Opnieuw verzonden",
+	"mb.skippedHelp": "E-mail voor dit alias die niet is doorgestuurd. Selecteer wat je toch wilt ontvangen.",
+	"notice.mbResentCount": "Berichten opnieuw verzonden: {count} van {total}.",
+	"notice.nothingSelected": "Er is niets geselecteerd.",
+	"bulk.selectAll": "Alles op deze pagina selecteren",
 };
 
 export default dictionary;

@@ -790,7 +790,7 @@ const dictionary: Dictionary = {
 	"conn.s3PathStyleHelp": "Backblaze B2, MinIO, Garage এবং R2 S3 API-এর জন্য সুপারিশকৃত।",
 	"notice.badS3": "একটি বৈধ সর্বজনীন https:// S3 এন্ডপয়েন্ট URL দিন।",
 	"notice.mbResent": "বার্তা পুনরায় পাঠানো হয়েছে।",
-	"notice.mbResendFailed": "এই বার্তাটি পুনরায় পাঠানো যায়নি।",
+	"notice.mbResendFailed": "এই বার্তাটি পুনরায় পাঠানো যায়নি: {reason}",
 	"notice.mbSent": "বার্তা পাঠানো হয়েছে।",
 	"notice.mbSendFailed": "বার্তা পাঠানো যায়নি। অ্যালিয়াস এবং প্রাপকের ঠিকানা পরীক্ষা করুন।",
 	"notice.mbMoved": "বার্তা সরানো হয়েছে।",
@@ -1030,6 +1030,11 @@ const dictionary: Dictionary = {
 	"activity.allStatuses": "সব অবস্থা",
 	"activity.exportLimit": "সবচেয়ে নতুন {count}টি এন্ট্রি",
 	"alias.confirmOff": "ফরোয়ার্ড করা বন্ধ করবেন? আবার চালু না করা পর্যন্ত আসা মেল আপনার কাছে ফরোয়ার্ড হবে না।",
+	"mb.resent": "পুনরায় পাঠানো হয়েছে",
+	"mb.skippedHelp": "এই অ্যালিয়াসে আসা যে মেইল ফরোয়ার্ড হয়নি। তবুও যা পেতে চান তা বেছে নিন।",
+	"notice.mbResentCount": "বার্তা পুনরায় পাঠানো হয়েছে: {total}টির মধ্যে {count}টি।",
+	"notice.nothingSelected": "কিছুই বেছে নেওয়া হয়নি।",
+	"bulk.selectAll": "এই পেজের সবকিছু বেছে নিন",
 };
 
 export default dictionary;

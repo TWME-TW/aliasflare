@@ -790,7 +790,7 @@ const dictionary: Dictionary = {
 	"conn.s3PathStyleHelp": "แนะนำสำหรับ Backblaze B2, MinIO, Garage และ R2 S3 API",
 	"notice.badS3": "โปรดกรอก URL เอนด์พอยต์ S3 แบบ https:// สาธารณะที่ถูกต้อง",
 	"notice.mbResent": "ส่งข้อความซ้ำแล้ว",
-	"notice.mbResendFailed": "ไม่สามารถส่งข้อความนี้ซ้ำได้",
+	"notice.mbResendFailed": "ไม่สามารถส่งข้อความนี้ซ้ำได้: {reason}",
 	"notice.mbSent": "ส่งข้อความแล้ว",
 	"notice.mbSendFailed": "ไม่สามารถส่งข้อความได้ โปรดตรวจสอบนามแฝงและที่อยู่ผู้รับ",
 	"notice.mbMoved": "ย้ายข้อความแล้ว",
@@ -1030,6 +1030,11 @@ const dictionary: Dictionary = {
 	"activity.allStatuses": "ทุกสถานะ",
 	"activity.exportLimit": "{count} รายการล่าสุด",
 	"alias.confirmOff": "หยุดส่งต่อหรือไม่ อีเมลที่เข้ามาจะไม่ถูกส่งต่อถึงคุณจนกว่าคุณจะเปิดอีกครั้ง",
+	"mb.resent": "ส่งซ้ำแล้ว",
+	"mb.skippedHelp": "อีเมลถึงนามแฝงนี้ที่ไม่ได้ส่งต่อ เลือกรายการที่คุณยังต้องการรับ",
+	"notice.mbResentCount": "ส่งข้อความซ้ำแล้ว {count} จาก {total} รายการ",
+	"notice.nothingSelected": "ยังไม่ได้เลือกรายการใด",
+	"bulk.selectAll": "เลือกทั้งหมดในหน้านี้",
 };
 
 export default dictionary;

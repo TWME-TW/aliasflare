@@ -784,7 +784,7 @@ const dictionary: Dictionary = {
 	"conn.s3PathStyleHelp": "Backblaze B2、MinIO、Garage、および R2 S3 API で推奨されます。",
 	"notice.badS3": "有効な公開 https:// S3 エンドポイント URL を入力してください。",
 	"notice.mbResent": "メッセージを再送信しました。",
-	"notice.mbResendFailed": "このメッセージを再送信できませんでした。",
+	"notice.mbResendFailed": "このメッセージを再送信できませんでした: {reason}",
 	"notice.mbSent": "メッセージを送信しました。",
 	"notice.mbSendFailed": "メッセージを送信できませんでした。エイリアスと宛先アドレスを確認してください。",
 	"notice.mbMoved": "メッセージを移動しました。",
@@ -1024,6 +1024,11 @@ const dictionary: Dictionary = {
 	"activity.allStatuses": "すべての状態",
 	"activity.exportLimit": "新しいものから {count} 件",
 	"alias.confirmOff": "転送を停止しますか？ 再びオンにするまで、届いたメールは転送されません。",
+	"mb.resent": "再送信済み",
+	"mb.skippedHelp": "このエイリアス宛てのメールのうち、転送されなかったものです。受け取りたいものを選択してください。",
+	"notice.mbResentCount": "{total} 件中 {count} 件のメッセージを再送信しました。",
+	"notice.nothingSelected": "何も選択されていません。",
+	"bulk.selectAll": "このページの項目をすべて選択",
 };
 
 export default dictionary;

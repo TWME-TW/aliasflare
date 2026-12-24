@@ -570,6 +570,11 @@ export function evaluateRules(rules: Rule[], kind: RuleKind, message: RuleMessag
 	return outcome;
 }
 
+/** The rules with these actions left out of them. */
+export function withoutActions(rules: Rule[], types: ActionType[]): Rule[] {
+	return rules.map((rule) => ({ ...rule, actions: rule.actions.filter((action) => !types.includes(action.type)) }));
+}
+
 /** Records rule usage counts for a set of applied rule IDs (deduplicated). */
 export async function recordRuleApplications(db: D1Database, appliedIds: string[]): Promise<void> {
 	const unique = [...new Set(appliedIds)];

@@ -799,7 +799,7 @@ const dictionary: Dictionary = {
 	"conn.s3PathStyleHelp": "Backblaze B2, MinIO, Garage, ಮತ್ತು R2 S3 API ಗೆ ಶಿಫಾರಸು ಮಾಡಲಾಗಿದೆ.",
 	"notice.badS3": "ಮಾನ್ಯವಾದ ಸಾರ್ವಜನಿಕ https:// S3 ಎಂಡ್‌ಪಾಯಿಂಟ್ URL ನಮೂದಿಸಿ.",
 	"notice.mbResent": "ಸಂದೇಶವನ್ನು ಮರುಕಳುಹಿಸಲಾಗಿದೆ.",
-	"notice.mbResendFailed": "ಈ ಸಂದೇಶವನ್ನು ಮರುಕಳುಹಿಸಲು ಸಾಧ್ಯವಾಗಲಿಲ್ಲ.",
+	"notice.mbResendFailed": "ಈ ಸಂದೇಶವನ್ನು ಮರುಕಳುಹಿಸಲು ಸಾಧ್ಯವಾಗಲಿಲ್ಲ: {reason}",
 	"notice.mbSent": "ಸಂದೇಶವನ್ನು ಕಳುಹಿಸಲಾಗಿದೆ.",
 	"notice.mbSendFailed": "ಸಂದೇಶವನ್ನು ಕಳುಹಿಸಲು ಸಾಧ್ಯವಾಗಲಿಲ್ಲ. ಅಲಿಯಾಸ್ ಮತ್ತು ಸ್ವೀಕರಿಸುವವರ ವಿಳಾಸವನ್ನು ಪರಿಶೀಲಿಸಿ.",
 	"notice.mbMoved": "ಸಂದೇಶವನ್ನು ಸರಿಸಲಾಗಿದೆ.",
@@ -1039,6 +1039,11 @@ const dictionary: Dictionary = {
 	"activity.allStatuses": "ಎಲ್ಲಾ ಸ್ಥಿತಿಗಳು",
 	"activity.exportLimit": "ಇತ್ತೀಚಿನ {count} ನಮೂದುಗಳು",
 	"alias.confirmOff": "ಫಾರ್ವರ್ಡ್ ಮಾಡುವುದನ್ನು ನಿಲ್ಲಿಸಬೇಕೆ? ನೀವು ಮತ್ತೆ ಆನ್ ಮಾಡುವವರೆಗೆ ಬರುವ ಮೇಲ್ ನಿಮಗೆ ಫಾರ್ವರ್ಡ್ ಆಗುವುದಿಲ್ಲ.",
+	"mb.resent": "ಮರುಕಳುಹಿಸಲಾಗಿದೆ",
+	"mb.skippedHelp": "ಈ ಅಲಿಯಾಸ್‌ಗೆ ಬಂದು ಫಾರ್ವರ್ಡ್ ಆಗದ ಮೇಲ್. ಆದರೂ ನೀವು ಪಡೆಯಲು ಬಯಸುವುದನ್ನು ಆಯ್ಕೆಮಾಡಿ.",
+	"notice.mbResentCount": "ಸಂದೇಶಗಳನ್ನು ಮರುಕಳುಹಿಸಲಾಗಿದೆ: {total} ರಲ್ಲಿ {count}.",
+	"notice.nothingSelected": "ಏನನ್ನೂ ಆಯ್ಕೆಮಾಡಿಲ್ಲ.",
+	"bulk.selectAll": "ಈ ಪುಟದಲ್ಲಿರುವ ಎಲ್ಲವನ್ನೂ ಆಯ್ಕೆಮಾಡಿ",
 };
 
 export default dictionary;

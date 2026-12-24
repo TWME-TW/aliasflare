@@ -805,7 +805,7 @@ const dictionary: Dictionary = {
 	"conn.s3PathStyleHelp": "Inapendekezwa kwa Backblaze B2, MinIO, Garage, na R2 S3 API.",
 	"notice.badS3": "Ingiza URL halali ya umma ya https:// ya mwisho wa S3.",
 	"notice.mbResent": "Ujumbe umetumwa tena.",
-	"notice.mbResendFailed": "Haikuweza kutuma tena ujumbe huu.",
+	"notice.mbResendFailed": "Haikuweza kutuma tena ujumbe huu: {reason}",
 	"notice.mbSent": "Ujumbe umetumwa.",
 	"notice.mbSendFailed": "Haikuweza kutuma ujumbe. Angalia lakabu na anwani ya mpokeaji.",
 	"notice.mbMoved": "Ujumbe umehamishwa.",
@@ -1045,6 +1045,11 @@ const dictionary: Dictionary = {
 	"activity.allStatuses": "Hali zote",
 	"activity.exportLimit": "rekodi {count} za hivi karibuni zaidi",
 	"alias.confirmOff": "Simamisha kutuma? Barua pepe zinazofika hazitatumwa kwako hadi uwashe tena.",
+	"mb.resent": "Umetumwa tena",
+	"mb.skippedHelp": "Barua pepe za lakabu hii ambazo hazikutumwa kwako. Chagua unazotaka kupokea hata hivyo.",
+	"notice.mbResentCount": "Ujumbe uliotumwa tena: {count} kati ya {total}.",
+	"notice.nothingSelected": "Hakuna kilichochaguliwa.",
+	"bulk.selectAll": "Chagua vyote kwenye ukurasa huu",
 };
 
 export default dictionary;
